@@ -7,7 +7,7 @@ Do not quietly settle these choices in code. The blueprint labels them pending a
 | PD-01 | Authentication engine | Better Auth self-hosted on Workers + Neon vs Clerk | **Accepted (`$0` MVP):** Better Auth on Workers + Neon PostgreSQL (`users`, `sessions`, `invitations`). |
 | PD-02 | Malware scanning vendor/process for uploads | Async Worker + VirusTotal/ClamAV-compatible scanner vs defer scan in initial pilot with strict magic-byte validation | **Pending (M1):** Strict PDF/image magic-byte validation enforced in M0; async malware scanner pending before M1 pilot. |
 | PD-03 | PDF report generation | Client-side print/lightweight JS PDF (`pdf-lib`) vs dedicated headless browser container | **Pending (M1):** Resolve before M1 reporting. |
-| PD-04 | Primary Neon cloud region | `ap-south-1` Mumbai vs `ap-southeast-1` Singapore | **Accepted:** `ap-south-1` Mumbai for Indian Tier 2/3 latency. |
+| PD-04 | Primary Neon cloud region | `ap-south-1` Mumbai vs `ap-southeast-1` Singapore | **Accepted:** `ap-southeast-1` Singapore (provisioned in Neon Free Tier). |
 | PD-05 | Graduated student data retention | Archive 3 years vs 5 years post-graduation before anonymization/purge | **Pending:** Resolve before first college onboarding. |
 | OB-01 | Object Storage (`$0` MVP vs Scale) | Neon Object Storage (S3 API) vs Cloudflare R2 | **Accepted:** S3-compatible `S3StorageAdapter` using **Neon Object Storage (`$0`, no card)** for MVP, switchable to **Cloudflare R2** via 4 S3 env vars. |
 

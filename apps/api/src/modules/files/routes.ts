@@ -12,15 +12,21 @@ export const filesRouter = new Hono<AppEnv>();
 filesRouter.use("/*", requireAuth);
 
 function getStorage(c: { env: AppEnv["Bindings"] }) {
-  if (!c.env.S3_ENDPOINT || !c.env.S3_BUCKET || !c.env.S3_ACCESS_KEY_ID || !c.env.S3_SECRET_ACCESS_KEY) {
+  const endpoint = c.env.S3_ENDPOINT ?? c.env.AWS_ENDPOINT_URL_S3;
+  const bucket = c.env.S3_BUCKET ?? "resumes";
+  const accessKeyId = c.env.S3_ACCESS_KEY_ID ?? c.env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = c.env.S3_SECRET_ACCESS_KEY ?? c.env.AWS_SECRET_ACCESS_KEY;
+  const region = c.env.S3_REGION ?? c.env.AWS_REGION ?? "ap-southeast-1";
+
+  if (!endpoint || !accessKeyId || !secretAccessKey) {
     throw new Error("S3 object storage bindings (Neon Object Storage / R2) are not configured.");
   }
   return new S3StorageAdapter({
-    endpoint: c.env.S3_ENDPOINT,
-    region: c.env.S3_REGION ?? "us-east-1",
-    bucket: c.env.S3_BUCKET,
-    accessKeyId: c.env.S3_ACCESS_KEY_ID,
-    secretAccessKey: c.env.S3_SECRET_ACCESS_KEY,
+    endpoint,
+    region,
+    bucket,
+    accessKeyId,
+    secretAccessKey,
   });
 }
 

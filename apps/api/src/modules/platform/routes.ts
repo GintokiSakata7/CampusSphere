@@ -1,0 +1,226 @@
+import {
+  collegeRegistrationRequests,
+  invitations,
+  tenantSettings,
+  tenants,
+} from "@campusbridge/db";
+import {
+  CollegeRegistrationRequestSchema,
+  ERROR_CODES,
+  RejectCollegeRequestSchema,
+} from "@campusbridge/shared";
+import { desc, eq } from "drizzle-orm";
+import { Hono } from "hono";
+import { jsonError } from "../../lib/http.js";
+import { requireAuth } from "../../middleware/auth.js";
+import { requirePermission } from "../../middleware/rbac.js";
+import type { AppEnv } from "../../types.js";
+import { recordPlatformAudit } from "../audit/service.js";
+
+function toSlug(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 60);
+}
+
+export const platformRouter = new Hono<AppEnv>();
+
+// Public intake endpoint for prospective college registration requests
+platformRouter.post("/college-requests", async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = CollegeRegistrationRequestSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid college registration payload.", parsed.error.flatten());
+  }
+
+  const db = c.get("db");
+  const data = parsed.data;
+
+  const existing = await db
+    .select({ id: collegeRegistrationRequests.id })
+    .from(collegeRegistrationRequests)
+    .where(eq(collegeRegistrationRequests.aisheCode, data.aishe_code))
+    .limit(1);
+
+  if (existing.length > 0) {
+    return jsonError(c, 409, ERROR_CODES.CONFLICT, "A college registration request with this AISHE code already exists.");
+  }
+
+  const [created] = await db
+    .insert(collegeRegistrationRequests)
+    .values({
+      collegeName: data.college_name,
+      aisheCode: data.aishe_code,
+      officialDomain: data.official_domain,
+      city: data.city,
+      state: data.state,
+      tpoName: data.tpo_name,
+      tpoEmail: data.tpo_email,
+      tpoPhone: data.tpo_phone,
+      status: "submitted",
+    })
+    .returning();
+
+  return c.json({ data: created }, 201);
+});
+
+platformRouter.use("/*", requireAuth);
+
+platformRouter.get("/college-requests", requirePermission("platform:tenants:manage"), async (c) => {
+  const db = c.get("db");
+  const rows = await db
+    .select()
+    .from(collegeRegistrationRequests)
+    .orderBy(desc(collegeRegistrationRequests.createdAt))
+    .limit(50);
+  return c.json({ data: rows });
+});
+
+platformRouter.post("/college-requests/:id/approve", requirePermission("platform:tenants:manage"), async (c) => {
+  const requestId = c.req.param("id");
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const [reqRow] = await db
+    .select()
+    .from(collegeRegistrationRequests)
+    .where(eq(collegeRegistrationRequests.id, requestId))
+    .limit(1);
+
+  if (!reqRow) {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "College registration request not found.");
+  }
+  if (reqRow.status === "approved") {
+    return jsonError(c, 409, ERROR_CODES.CONFLICT, "College registration request is already approved.");
+  }
+
+  const rawToken = crypto.randomUUID() + crypto.randomUUID().replace(/-/g, "");
+  const tokenDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawToken));
+  const tokenHash = Array.from(new Uint8Array(tokenDigest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+
+  const result = await db.transaction(async (tx) => {
+    const [tenant] = await tx
+      .insert(tenants)
+      .values({
+        requestId: reqRow.id,
+        name: reqRow.collegeName,
+        slug: `${toSlug(reqRow.collegeName)}-${reqRow.aisheCode.toLowerCase().slice(0, 8)}`,
+        aisheCode: reqRow.aisheCode,
+        officialDomain: reqRow.officialDomain,
+        status: "active",
+        onboardingStage: "tpo_invited",
+      })
+      .returning();
+
+    if (!tenant) {
+      throw new Error("Failed to provision tenant");
+    }
+
+    await tx.insert(tenantSettings).values({ tenantId: tenant.id });
+
+    await tx.insert(invitations).values({
+      tenantId: tenant.id,
+      email: reqRow.tpoEmail,
+      role: "tpo",
+      tokenHash,
+      metadata: { is_primary_owner: true, full_name: reqRow.tpoName },
+      expiresAt,
+      invitedBy: actor.userId,
+    });
+
+    await tx
+      .update(collegeRegistrationRequests)
+      .set({
+        status: "approved",
+        reviewedBy: actor.userId,
+        reviewedAt: new Date(),
+      })
+      .where(eq(collegeRegistrationRequests.id, reqRow.id));
+
+    await recordPlatformAudit(tx, {
+      actorUserId: actor.userId,
+      action: "platform.college_approved",
+      targetTenantId: tenant.id,
+      resourceType: "tenant",
+      resourceId: tenant.id,
+      newState: { aisheCode: reqRow.aisheCode, tpoEmail: reqRow.tpoEmail },
+    });
+
+    return tenant;
+  });
+
+  return c.json({
+    data: {
+      tenant: result,
+      primary_tpo_invite_expires_at: expiresAt.toISOString(),
+    },
+  });
+});
+
+platformRouter.post("/college-requests/:id/reject", requirePermission("platform:tenants:manage"), async (c) => {
+  const requestId = c.req.param("id");
+  const raw = await c.req.json().catch(() => null);
+  const parsed = RejectCollegeRequestSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Rejection reason is required.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const [updated] = await db
+    .update(collegeRegistrationRequests)
+    .set({
+      status: "rejected",
+      rejectionReason: parsed.data.reason,
+      reviewedBy: actor.userId,
+      reviewedAt: new Date(),
+    })
+    .where(eq(collegeRegistrationRequests.id, requestId))
+    .returning();
+
+  if (!updated) {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "College registration request not found.");
+  }
+
+  await recordPlatformAudit(db, {
+    actorUserId: actor.userId,
+    action: "platform.college_rejected",
+    resourceType: "college_registration_request",
+    resourceId: requestId,
+    reason: parsed.data.reason,
+  });
+
+  return c.json({ data: updated });
+});
+
+platformRouter.post("/tenants/:id/suspend", requirePermission("platform:tenants:manage"), async (c) => {
+  const tenantId = c.req.param("id");
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const [updated] = await db
+    .update(tenants)
+    .set({ status: "suspended", updatedAt: new Date() })
+    .where(eq(tenants.id, tenantId))
+    .returning();
+
+  if (!updated) {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Tenant not found.");
+  }
+
+  await recordPlatformAudit(db, {
+    actorUserId: actor.userId,
+    action: "platform.tenant_suspended",
+    targetTenantId: tenantId,
+    resourceType: "tenant",
+    resourceId: tenantId,
+  });
+
+  return c.json({ data: updated });
+});

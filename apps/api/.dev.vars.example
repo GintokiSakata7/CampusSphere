@@ -1,0 +1,11 @@
+APP_ENV=development
+WEB_ORIGIN=http://localhost:5173
+DATABASE_URL=postgresql://user:password@ep-example.ap-south-1.aws.neon.tech/campusbridge?sslmode=require
+AUTH_SECRET=replace-with-32-plus-byte-random-secret
+
+# S3-Compatible Object Storage (Neon Object Storage for $0 MVP / Cloudflare R2 for Scale)
+S3_ENDPOINT=https://your-project-id.storage.neon.tech
+S3_REGION=us-east-1
+S3_BUCKET=campusbridge-files
+S3_ACCESS_KEY_ID=your-s3-access-key
+S3_SECRET_ACCESS_KEY=your-s3-secret-key

@@ -1,0 +1,103 @@
+import {
+  bigint,
+  foreignKey,
+  index,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  unique,
+  uuid,
+  varchar,
+} from "drizzle-orm/pg-core";
+import { tenants, users } from "./platform.js";
+
+export const fileMetadata = pgTable(
+  "file_metadata",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    ownerUserId: uuid("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    category: varchar("category", { length: 30 }).notNull(),
+    r2ObjectKey: text("r2_object_key").notNull().unique(),
+    originalFilename: varchar("original_filename", { length: 200 }).notNull(),
+    mimeType: varchar("mime_type", { length: 100 }).notNull(),
+    sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
+    uploadStatus: varchar("upload_status", { length: 20 }).notNull().default("pending"),
+    scanStatus: varchar("scan_status", { length: 20 }).notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("uq_file_tenant_id").on(t.tenantId, t.id),
+    index("idx_file_tenant_owner_cat").on(t.tenantId, t.ownerUserId, t.category),
+  ]
+);
+
+export const fileAccessLogs = pgTable(
+  "file_access_logs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    fileId: uuid("file_id").notNull(),
+    actorUserId: uuid("actor_user_id")
+      .notNull()
+      .references(() => users.id),
+    action: varchar("action", { length: 20 }).notNull(),
+    ipAddress: varchar("ip_address", { length: 64 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.tenantId, t.fileId],
+      foreignColumns: [fileMetadata.tenantId, fileMetadata.id],
+      name: "fk_file_access_tenant_file",
+    }).onDelete("cascade"),
+    index("idx_file_access_tenant_created").on(t.tenantId, t.createdAt),
+  ]
+);
+
+export const auditLogs = pgTable(
+  "audit_logs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    actorUserId: uuid("actor_user_id").references(() => users.id),
+    actorRole: varchar("actor_role", { length: 20 }).notNull(),
+    action: varchar("action", { length: 80 }).notNull(),
+    resourceType: varchar("resource_type", { length: 40 }).notNull(),
+    resourceId: uuid("resource_id"),
+    prevState: jsonb("prev_state"),
+    newState: jsonb("new_state"),
+    reason: text("reason"),
+    ipAddress: varchar("ip_address", { length: 64 }),
+    requestId: varchar("request_id", { length: 64 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_audit_tenant_created").on(t.tenantId, t.createdAt)]
+);
+
+export const platformAuditLogs = pgTable(
+  "platform_audit_logs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    actorUserId: uuid("actor_user_id").references(() => users.id),
+    action: varchar("action", { length: 80 }).notNull(),
+    targetTenantId: uuid("target_tenant_id"),
+    resourceType: varchar("resource_type", { length: 40 }).notNull(),
+    resourceId: uuid("resource_id"),
+    prevState: jsonb("prev_state"),
+    newState: jsonb("new_state"),
+    reason: text("reason"),
+    ipAddress: varchar("ip_address", { length: 64 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_platform_audit_created").on(t.createdAt)]
+);

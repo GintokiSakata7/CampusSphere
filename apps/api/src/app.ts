@@ -1,0 +1,105 @@
+import { createDatabase } from "@campusbridge/db";
+import { API_ERROR_CODES } from "@campusbridge/shared";
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { requestId } from "hono/request-id";
+import { secureHeaders } from "hono/secure-headers";
+import { jsonError } from "./lib/http.js";
+import { requireAuth } from "./middleware/auth.js";
+import { filesRouter } from "./modules/files/routes.js";
+import { orgRouter } from "./modules/org/routes.js";
+import { platformRouter } from "./modules/platform/routes.js";
+import { studentsRouter } from "./modules/students/routes.js";
+import type { AppEnv } from "./types.js";
+
+export const app = new Hono<AppEnv>();
+
+app.use("*", requestId());
+app.use("*", secureHeaders());
+app.use(
+  "/api/*",
+  cors({
+    origin: (origin, context) => {
+      const allowedOrigin = context.env.WEB_ORIGIN ?? "http://localhost:5173";
+      return origin === allowedOrigin ? origin : "";
+    },
+    allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Authorization", "Idempotency-Key", "X-CSRF-Token", "X-Tenant-ID"],
+    credentials: true,
+    maxAge: 600,
+  })
+);
+
+app.use("/api/*", async (c, next) => {
+  const connStr = c.env.HYPERDRIVE?.connectionString ?? c.env.DATABASE_URL;
+  if (!connStr) {
+    await next();
+    return;
+  }
+  const { client, db } = createDatabase(connStr);
+  c.set("db", db);
+  try {
+    await next();
+  } finally {
+    await client.end({ timeout: 2 }).catch(() => undefined);
+  }
+});
+
+app.get("/health", (context) =>
+  context.json({
+    data: {
+      status: "ok",
+      service: "campusbridge-api",
+      environment: context.env.APP_ENV ?? "development",
+    },
+  })
+);
+
+app.get("/api/v1/health", (context) =>
+  context.json({
+    data: {
+      status: "ok",
+      service: "campusbridge-api",
+      version: "v1",
+      environment: context.env.APP_ENV ?? "development",
+    },
+  })
+);
+
+const v1 = new Hono<AppEnv>();
+v1.get("/auth/me", requireAuth, (c) =>
+  c.json({
+    data: {
+      actor: c.get("actor"),
+      coordinator_scopes: c.get("coordinatorScopes") ?? [],
+    },
+  })
+);
+v1.route("/platform", platformRouter);
+v1.route("/org", orgRouter);
+v1.route("/students", studentsRouter);
+v1.route("/files", filesRouter);
+
+app.route("/api/v1", v1);
+
+app.notFound((context) =>
+  context.json(
+    {
+      error: {
+        code: API_ERROR_CODES.NOT_FOUND,
+        message: "The requested resource was not found.",
+        request_id: context.get("requestId"),
+      },
+    },
+    404
+  )
+);
+
+app.onError((error, context) => {
+  console.error("Unhandled API error", {
+    request_id: context.get("requestId"),
+    message: error.message,
+  });
+
+  return jsonError(context, 500, API_ERROR_CODES.INTERNAL_ERROR, "An unexpected error occurred.");
+});

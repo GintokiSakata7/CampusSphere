@@ -1,0 +1,17 @@
+export interface Bindings {
+  APP_ENV?: "development" | "test" | "staging" | "production";
+  WEB_ORIGIN?: string;
+  DATABASE_URL?: string;
+  AUTH_SECRET?: string;
+  HYPERDRIVE?: { connectionString: string };
+  FILES_BUCKET?: R2Bucket;
+  BACKGROUND_QUEUE?: Queue;
+  S3_ENDPOINT?: string;
+  S3_REGION?: string;
+  S3_BUCKET?: string;
+  S3_ACCESS_KEY_ID?: string;
+  S3_SECRET_ACCESS_KEY?: string;
+  TOKEN_ENCRYPTION_KEY?: string;
+  RESEND_API_KEY?: string;
+  GROQ_API_KEY?: string;
+}

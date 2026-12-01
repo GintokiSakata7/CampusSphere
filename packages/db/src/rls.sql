@@ -1,0 +1,43 @@
+-- CampusBridge PostgreSQL Row-Level Security (RLS) & Audit Immutability Script
+-- Apply after Drizzle migrations using an administrative/migration role.
+
+DO $$
+DECLARE
+  tbl TEXT;
+  tenant_tables TEXT[] := ARRAY[
+    'tenant_settings',
+    'tenant_memberships',
+    'invitations',
+    'academic_years',
+    'departments',
+    'branches',
+    'batches',
+    'coordinator_scopes',
+    'student_profiles',
+    'student_academic_records',
+    'semester_records',
+    'student_custom_field_definitions',
+    'file_metadata',
+    'file_access_logs',
+    'audit_logs'
+  ];
+BEGIN
+  FOREACH tbl IN ARRAY tenant_tables LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY;', tbl);
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY;', tbl);
+    EXECUTE format('DROP POLICY IF EXISTS tenant_isolation_%I ON %I;', tbl, tbl);
+    EXECUTE format(
+      'CREATE POLICY tenant_isolation_%I ON %I USING (tenant_id = NULLIF(current_setting(''app.current_tenant_id'', true), '''')::uuid) WITH CHECK (tenant_id = NULLIF(current_setting(''app.current_tenant_id'', true), '''')::uuid);',
+      tbl,
+      tbl
+    );
+  END LOOP;
+END $$;
+
+-- Enforce append-only immutability for audit logs when app role `cb_app` exists
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cb_app') THEN
+    REVOKE UPDATE, DELETE ON audit_logs, platform_audit_logs FROM cb_app;
+  END IF;
+END $$;

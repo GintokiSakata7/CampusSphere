@@ -1,0 +1,171 @@
+import {
+  studentAcademicRecords,
+  studentProfiles,
+  tenantMemberships,
+  users,
+  withTenantTx,
+} from "@campusbridge/db";
+import { ERROR_CODES, PaginationQuerySchema, StudentCreateSchema, hasPermission } from "@campusbridge/shared";
+import { and, eq } from "drizzle-orm";
+import { Hono } from "hono";
+import { jsonError } from "../../lib/http.js";
+import { requireAuth } from "../../middleware/auth.js";
+import { isStudentInCoordinatorScopes, requirePermission } from "../../middleware/rbac.js";
+import type { AppEnv } from "../../types.js";
+import { recordTenantAudit } from "../audit/service.js";
+
+export const studentsRouter = new Hono<AppEnv>();
+
+studentsRouter.use("/*", requireAuth);
+
+studentsRouter.get("/", async (c) => {
+  const actor = c.get("actor")!;
+  const canReadAll = hasPermission(actor, "students:read_all");
+  const canReadScoped = hasPermission(actor, "students:read_scoped");
+
+  if (!canReadAll && !canReadScoped) {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Not authorized to list students.");
+  }
+
+  const queryParsed = PaginationQuerySchema.safeParse(c.req.query());
+  const { page, limit } = queryParsed.success ? queryParsed.data : { page: 1, limit: 25 };
+  const offset = (page - 1) * limit;
+
+  const db = c.get("db");
+  const rows = await withTenantTx(db, actor.tenantId!, (tx) =>
+    tx
+      .select({
+        id: studentProfiles.id,
+        rollNumber: studentProfiles.rollNumber,
+        departmentId: studentProfiles.departmentId,
+        branchId: studentProfiles.branchId,
+        batchId: studentProfiles.batchId,
+        classSection: studentProfiles.classSection,
+        placementStatus: studentProfiles.placementStatus,
+        currentCgpa: studentAcademicRecords.currentCgpa,
+        activeBacklogs: studentAcademicRecords.activeBacklogs,
+        fullName: users.fullName,
+        email: users.email,
+      })
+      .from(studentProfiles)
+      .innerJoin(users, eq(studentProfiles.userId, users.id))
+      .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+      .where(eq(studentProfiles.tenantId, actor.tenantId!))
+      .limit(limit)
+      .offset(offset)
+  );
+
+  // Enforce Coordinator scope boundary when caller is not TPO
+  const scopes = c.get("coordinatorScopes") ?? [];
+  const filtered = canReadAll ? rows : rows.filter((r) => isStudentInCoordinatorScopes(r, scopes));
+
+  return c.json({ data: filtered, meta: { page, limit } });
+});
+
+studentsRouter.get("/:id", async (c) => {
+  const actor = c.get("actor")!;
+  const targetStudentId = c.req.param("id");
+  const db = c.get("db");
+
+  const [student] = await withTenantTx(db, actor.tenantId!, (tx) =>
+    tx
+      .select()
+      .from(studentProfiles)
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.id, targetStudentId)))
+      .limit(1)
+  );
+
+  if (!student) {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Student record not found.");
+  }
+
+  if (actor.role === "student" && student.userId !== actor.userId) {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Students can only access their own records.");
+  }
+
+  if (actor.role === "coordinator") {
+    const scopes = c.get("coordinatorScopes") ?? [];
+    if (!isStudentInCoordinatorScopes(student, scopes)) {
+      return jsonError(c, 403, ERROR_CODES.OUT_OF_SCOPE, "Student is outside your assigned coordinator scope.");
+    }
+  } else if (actor.role !== "tpo" && actor.role !== "student") {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Not authorized to inspect student profile.");
+  }
+
+  return c.json({ data: student });
+});
+
+studentsRouter.post("/", requirePermission("students:write_all"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = StudentCreateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid student payload.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const input = parsed.data;
+
+  const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [existingUser] = await tx.select().from(users).where(eq(users.email, input.email)).limit(1);
+    const userId =
+      existingUser?.id ??
+      (
+        await tx
+          .insert(users)
+          .values({
+            email: input.email,
+            fullName: input.full_name,
+            phone: input.phone ?? null,
+          })
+          .returning({ id: users.id })
+      )[0]!.id;
+
+    await tx
+      .insert(tenantMemberships)
+      .values({
+        tenantId: actor.tenantId!,
+        userId,
+        role: "student",
+        isPrimaryOwner: false,
+      })
+      .onConflictDoNothing();
+
+    const [profile] = await tx
+      .insert(studentProfiles)
+      .values({
+        tenantId: actor.tenantId!,
+        userId,
+        rollNumber: input.roll_number,
+        departmentId: input.department_id,
+        branchId: input.branch_id,
+        batchId: input.batch_id,
+        classSection: input.class_section ?? null,
+        customAttributes: input.custom_attributes,
+      })
+      .returning();
+
+    await tx.insert(studentAcademicRecords).values({
+      studentId: profile!.id,
+      tenantId: actor.tenantId!,
+      currentCgpa: input.current_cgpa.toFixed(2),
+      activeBacklogs: input.active_backlogs,
+      totalBacklogs: input.total_backlogs,
+      verifiedBy: actor.userId,
+    });
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "student.created",
+      resourceType: "student_profile",
+      resourceId: profile!.id,
+      newState: { rollNumber: input.roll_number, email: input.email },
+      requestId: c.get("requestId"),
+    });
+
+    return profile;
+  });
+
+  return c.json({ data: created }, 201);
+});

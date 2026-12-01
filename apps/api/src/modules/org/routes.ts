@@ -1,0 +1,134 @@
+import { batches, branches, departments, withTenantTx } from "@campusbridge/db";
+import {
+  BatchCreateSchema,
+  BranchCreateSchema,
+  DepartmentCreateSchema,
+  ERROR_CODES,
+} from "@campusbridge/shared";
+import { eq } from "drizzle-orm";
+import { Hono } from "hono";
+import { jsonError } from "../../lib/http.js";
+import { requireAuth } from "../../middleware/auth.js";
+import { requirePermission } from "../../middleware/rbac.js";
+import type { AppEnv } from "../../types.js";
+import { recordTenantAudit } from "../audit/service.js";
+
+export const orgRouter = new Hono<AppEnv>();
+
+orgRouter.use("/*", requireAuth);
+
+orgRouter.get("/departments", requirePermission("org:structure:read"), async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const rows = await withTenantTx(db, actor.tenantId!, (tx) =>
+    tx.select().from(departments).where(eq(departments.tenantId, actor.tenantId!))
+  );
+  return c.json({ data: rows });
+});
+
+orgRouter.post("/departments", requirePermission("org:structure:write"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = DepartmentCreateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid department input.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [row] = await tx
+      .insert(departments)
+      .values({
+        tenantId: actor.tenantId!,
+        code: parsed.data.code,
+        name: parsed.data.name,
+      })
+      .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "org.department_created",
+      resourceType: "department",
+      resourceId: row?.id,
+      newState: row,
+      requestId: c.get("requestId"),
+    });
+    return row;
+  });
+
+  return c.json({ data: created }, 201);
+});
+
+orgRouter.get("/branches", requirePermission("org:structure:read"), async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const rows = await withTenantTx(db, actor.tenantId!, (tx) =>
+    tx.select().from(branches).where(eq(branches.tenantId, actor.tenantId!))
+  );
+  return c.json({ data: rows });
+});
+
+orgRouter.post("/branches", requirePermission("org:structure:write"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = BranchCreateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid branch input.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [row] = await tx
+      .insert(branches)
+      .values({
+        tenantId: actor.tenantId!,
+        departmentId: parsed.data.department_id,
+        code: parsed.data.code,
+        name: parsed.data.name,
+        degreeType: parsed.data.degree_type,
+      })
+      .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "org.branch_created",
+      resourceType: "branch",
+      resourceId: row?.id,
+      newState: row,
+      requestId: c.get("requestId"),
+    });
+    return row;
+  });
+
+  return c.json({ data: created }, 201);
+});
+
+orgRouter.post("/batches", requirePermission("org:structure:write"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = BatchCreateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid batch input.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [row] = await tx
+      .insert(batches)
+      .values({
+        tenantId: actor.tenantId!,
+        academicYearId: parsed.data.academic_year_id,
+        graduationYear: parsed.data.graduation_year,
+        label: parsed.data.label,
+      })
+      .returning();
+    return row;
+  });
+
+  return c.json({ data: created }, 201);
+});

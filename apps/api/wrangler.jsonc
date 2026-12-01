@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "campusbridge-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "APP_ENV": "development",
+    "WEB_ORIGIN": "http://localhost:5173"
+  },
+  "observability": {
+    "enabled": true
+  },
+  "dev": {
+    "port": 8787,
+    "local_protocol": "http"
+  }
+  // Add production resource bindings only after provisioning real resources:
+  // `hyperdrive`: HYPERDRIVE -> Neon connection pool ID (PD-04 must be resolved).
+  // `r2_buckets`: FILES_BUCKET -> private bucket; use separate dev/staging/prod buckets.
+  // `queues.producers/consumers`: BACKGROUND_QUEUE -> queue and dead-letter queue.
+  // Keep secret values in `wrangler secret put`, never in this file.
+}

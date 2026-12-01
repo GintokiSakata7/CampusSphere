@@ -1,0 +1,11 @@
+---
+description: CampusBridge product, architecture and security rules
+alwaysApply: true
+---
+Read the root AGENTS.md before making changes. Preserve DECIDED product and architecture commitments from CampusBridge Blueprint v1.0. Keep pending decisions PD-01 through PD-05 open until approved and recorded in an ADR.
+
+CampusBridge is a college-controlled multi-tenant placement OS, not a public recruiter marketplace. Use four internal roles (super_admin, tpo, coordinator, student) and restricted external recruiter access. TPO controls official offers and placement statistics. Eligibility, application state and hiring outcomes are distinct.
+
+Use one TypeScript modular-monolith API with Hono under /api/v1, one responsive React SPA, shared Zod contracts, PostgreSQL shared schema with tenant_id + composite tenant-aware foreign keys + FORCE RLS, and private R2 files. Never trust client tenant_id or frontend route guards as security. Enforce membership, role, coordinator scope, recruiter drive assignment and resource ownership on the server. Add negative isolation tests with every tenant-owned feature.
+
+AI is advisory and optional only; it must never gate eligibility/hiring or block core workflows. PostgreSQL is authoritative; Google Sheets sync is controlled import/export, not unrestricted bidirectional sync. Update docs and traceability with behavior/schema/API changes.

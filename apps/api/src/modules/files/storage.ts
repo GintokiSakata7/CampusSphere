@@ -1,0 +1,80 @@
+import { AwsClient } from "aws4fetch";
+
+export interface S3StorageConfig {
+  endpoint: string;
+  region: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+}
+
+/**
+ * S3-compatible object storage adapter.
+ * Works identically with Neon Object Storage (MVP) and Cloudflare R2 (Scale) via env vars.
+ */
+export class S3StorageAdapter {
+  private client: AwsClient;
+  private endpoint: string;
+  private bucket: string;
+
+  constructor(cfg: S3StorageConfig) {
+    this.endpoint = cfg.endpoint.replace(/\/$/, "");
+    this.bucket = cfg.bucket;
+    this.client = new AwsClient({
+      accessKeyId: cfg.accessKeyId,
+      secretAccessKey: cfg.secretAccessKey,
+      region: cfg.region || "us-east-1",
+      service: "s3",
+    });
+  }
+
+  private objectUrl(key: string): string {
+    return `${this.endpoint}/${this.bucket}/${key}`;
+  }
+
+  async createSignedUploadUrl(key: string, mimeType: string, expiresSeconds = 300): Promise<string> {
+    const url = new URL(this.objectUrl(key));
+    url.searchParams.set("X-Amz-Expires", String(expiresSeconds));
+    const signed = await this.client.sign(url.toString(), {
+      method: "PUT",
+      headers: { "Content-Type": mimeType },
+      aws: { signQuery: true },
+    });
+    return signed.url;
+  }
+
+  async createSignedDownloadUrl(key: string, expiresSeconds = 120): Promise<string> {
+    const url = new URL(this.objectUrl(key));
+    url.searchParams.set("X-Amz-Expires", String(expiresSeconds));
+    const signed = await this.client.sign(url.toString(), {
+      method: "GET",
+      aws: { signQuery: true },
+    });
+    return signed.url;
+  }
+
+  async headObjectMagicBytes(key: string): Promise<Uint8Array | null> {
+    const res = await this.client.fetch(this.objectUrl(key), {
+      method: "GET",
+      headers: { Range: "bytes=0-7" },
+    });
+    if (!res.ok) return null;
+    const buf = await res.arrayBuffer();
+    return new Uint8Array(buf);
+  }
+}
+
+export function matchesExpectedMagicBytes(mimeType: string, header: Uint8Array): boolean {
+  if (header.length < 4) return false;
+  if (mimeType === "application/pdf") {
+    // %PDF-
+    return header[0] === 0x25 && header[1] === 0x50 && header[2] === 0x44 && header[3] === 0x46;
+  }
+  if (mimeType === "image/png") {
+    return header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47;
+  }
+  if (mimeType === "image/jpeg") {
+    return header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+  }
+  return mimeType === "text/csv";
+}

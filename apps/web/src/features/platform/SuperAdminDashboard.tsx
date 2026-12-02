@@ -63,7 +63,7 @@ export function SuperAdminDashboard() {
       const mailNote =
         res.data.email_delivery.status === "sent"
           ? "Activation email sent to Primary TPO."
-          : `Email ${res.data.email_delivery.status} (${res.data.email_delivery.error ?? "configure RESEND_API_KEY"}).`;
+          : `Email ${res.data.email_delivery.status} (${res.data.email_delivery.error ?? "configure SMTP in .dev.vars"}).`;
       setActivationNotice(`Approved ${res.data.tenant.name}. ${mailNote} Link: ${url}`);
       load();
     } catch (err) {

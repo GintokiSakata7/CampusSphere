@@ -10,7 +10,12 @@ S3_BUCKET=campusbridge-files
 S3_ACCESS_KEY_ID=your-s3-access-key
 S3_SECRET_ACCESS_KEY=your-s3-secret-key
 
-# Transactional Email (Resend free tier: 3,000 emails/month)
-RESEND_API_KEY=re_your_resend_api_key
-EMAIL_FROM="CampusBridge <onboarding@resend.dev>"
+# Transactional Email — SMTP (Gmail App Password / Any SMTP) or Resend
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=majinstudios03@gmail.com
+SMTP_PASS=your-16-char-google-app-password
+EMAIL_FROM="CampusBridge <majinstudios03@gmail.com>"
 EMAIL_REPLY_TO=majinstudios03@gmail.com
+RESEND_API_KEY=

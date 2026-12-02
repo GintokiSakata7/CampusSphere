@@ -100,7 +100,7 @@ export function StaffPage() {
       const mailNote =
         res.data.email_delivery.status === "sent"
           ? "Invitation email sent."
-          : `Email ${res.data.email_delivery.status} (${res.data.email_delivery.error ?? "set RESEND_API_KEY"}).`;
+          : `Email ${res.data.email_delivery.status} (${res.data.email_delivery.error ?? "set SMTP_PASS in .dev.vars"}).`;
       setInviteNotice(
         `Invited ${res.data.invitation.email} (${res.data.invitation.role}). ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`
       );

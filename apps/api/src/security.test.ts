@@ -4,6 +4,7 @@ import { hashPassword, verifyPassword } from "./lib/crypto.js";
 import { isStudentInCoordinatorScopes } from "./middleware/rbac.js";
 import { matchesExpectedMagicBytes } from "./modules/files/storage.js";
 import { buildPrimaryTpoAcceptedEmail, buildStaffInviteEmail, buildStudentInviteEmail } from "./modules/notifications/templates.js";
+import { parseFromAddress } from "./modules/notifications/email.js";
 
 const primaryTpo: ActorContext = {
   userId: "u1",
@@ -152,5 +153,16 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
   it("grants coordinators scoped student creation but never college-wide writes", () => {
     expect(hasPermission(coordinator, "students:write_scoped")).toBe(true);
     expect(hasPermission(coordinator, "students:write_all")).toBe(false);
+  });
+
+  it("parses SMTP From addresses cleanly", () => {
+    expect(parseFromAddress('CampusBridge <majinstudios03@gmail.com>', "fallback@test.com")).toEqual({
+      name: "CampusBridge",
+      email: "majinstudios03@gmail.com",
+    });
+    expect(parseFromAddress(undefined, "fallback@test.com")).toEqual({
+      name: "CampusBridge",
+      email: "fallback@test.com",
+    });
   });
 });

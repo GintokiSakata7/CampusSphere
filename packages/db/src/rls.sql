@@ -22,7 +22,13 @@ DECLARE
     'drives',
     'recruiter_drive_assignments',
     'drive_eligibility_rules',
+    'eligibility_overrides',
+    'drive_student_eligibility',
+    'drive_stages',
     'applications',
+    'application_stage_history',
+    'offers',
+    'offer_status_history',
     'file_metadata',
     'file_access_logs',
     'audit_logs'
@@ -40,10 +46,10 @@ BEGIN
   END LOOP;
 END $$;
 
--- Enforce append-only immutability for audit logs when app role `cb_app` exists
+-- Enforce append-only immutability for audit & history logs when app role `cb_app` exists
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cb_app') THEN
-    REVOKE UPDATE, DELETE ON audit_logs, platform_audit_logs FROM cb_app;
+    REVOKE UPDATE, DELETE ON audit_logs, platform_audit_logs, application_stage_history, offer_status_history FROM cb_app;
   END IF;
 END $$;

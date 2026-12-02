@@ -9,6 +9,8 @@ export const TPO_NAV = [
   { label: "Organization Setup", to: "/tpo/organization" },
   { label: "Staff & Coordinators", to: "/tpo/staff" },
   { label: "Students", to: "/tpo/students" },
+  { label: "Companies & Recruiters", to: "/tpo/companies" },
+  { label: "Drives & Offers", to: "/tpo/drives" },
 ];
 
 interface TpoDashboardData {

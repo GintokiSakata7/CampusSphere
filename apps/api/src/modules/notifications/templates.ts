@@ -164,3 +164,80 @@ export function buildCollegeRejectedEmail(input: {
   const text = `Hello ${input.tpoName},\n\nYour institutional onboarding request for ${input.collegeName} was not approved.\nReason: ${input.reason}\n\n- Majin Studios`;
   return { subject, html, text };
 }
+
+export function buildRecruiterInviteEmail(input: {
+  collegeName: string;
+  companyName: string;
+  recruiterName: string;
+  inviterName: string;
+  activationUrl: string;
+}) {
+  const subject = `Recruiter Invitation: ${input.collegeName} Placement Cell (${input.companyName})`;
+  const content = renderInvitationShell({
+    eyebrow: `${input.collegeName} • Placement Cell`,
+    heading: `Partner Recruiter access for ${input.companyName}`,
+    badgeText: "Authorized External Recruiter",
+    intro: `Hello ${input.recruiterName}, ${input.collegeName} has authorized your recruiter account for ${input.companyName}. Set your password below to view drives assigned to you by the Placement Cell.`,
+    details: [
+      { label: "Institution", value: input.collegeName },
+      { label: "Company", value: input.companyName },
+      { label: "Authorized By", value: input.inviterName },
+    ],
+    ctaLabel: "Set Password & Access Portal",
+    ctaUrl: input.activationUrl,
+    expiryNote: "This invitation expires in 7 days. Access is limited strictly to TPO-assigned drives.",
+  });
+  return { subject, ...content };
+}
+
+export function buildDrivePublishedEmail(input: {
+  collegeName: string;
+  studentName: string;
+  companyName: string;
+  driveTitle: string;
+  deadlineText: string;
+  portalUrl: string;
+}) {
+  const subject = `Eligible Drive: ${input.companyName} — ${input.driveTitle}`;
+  const content = renderInvitationShell({
+    eyebrow: `${input.collegeName} • Placement Opportunity Radar`,
+    heading: `${input.companyName} is hiring: ${input.driveTitle}`,
+    badgeText: "You Are Eligible",
+    intro: `Hello ${input.studentName}, your academic profile matches the eligibility criteria for ${input.companyName}. Review the job details and submit your registration before the deadline.`,
+    details: [
+      { label: "Company", value: input.companyName },
+      { label: "Role", value: input.driveTitle },
+      { label: "Registration Cutoff", value: input.deadlineText },
+    ],
+    ctaLabel: "Review & Apply on CampusBridge",
+    ctaUrl: input.portalUrl,
+    expiryNote: "Please verify your primary PDF resume before submitting your application.",
+  });
+  return { subject, ...content };
+}
+
+export function buildOfferReleasedEmail(input: {
+  collegeName: string;
+  studentName: string;
+  companyName: string;
+  driveTitle: string;
+  offerType: string;
+  portalUrl: string;
+}) {
+  const subject = `Official Placement Offer: ${input.companyName} (${input.driveTitle})`;
+  const content = renderInvitationShell({
+    eyebrow: `${input.collegeName} • Official Placement Outcome`,
+    heading: `Congratulations! Official offer released from ${input.companyName}`,
+    badgeText: "TPO Confirmed Offer",
+    intro: `Hello ${input.studentName}, the Placement Cell has confirmed and released your official offer from ${input.companyName}. Sign in to accept or decline the offer.`,
+    details: [
+      { label: "Company", value: input.companyName },
+      { label: "Role", value: input.driveTitle },
+      { label: "Offer Type", value: input.offerType.toUpperCase() },
+    ],
+    ctaLabel: "Respond to Offer",
+    ctaUrl: input.portalUrl,
+    expiryNote: "Your response updates your official institutional placement record.",
+  });
+  return { subject, ...content };
+}

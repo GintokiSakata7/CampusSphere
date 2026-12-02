@@ -1,9 +1,18 @@
-import { fileAccessLogs, fileMetadata, withTenantTx } from "@campusbridge/db";
+import {
+  applications,
+  fileAccessLogs,
+  fileMetadata,
+  recruiterDriveAssignments,
+  recruiters,
+  studentProfiles,
+  withTenantTx,
+} from "@campusbridge/db";
 import { ERROR_CODES, FileUploadIntentSchema } from "@campusbridge/shared";
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
+import { isStudentInCoordinatorScopes } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { S3StorageAdapter, matchesExpectedMagicBytes } from "./storage.js";
 
@@ -109,28 +118,79 @@ filesRouter.get("/:id/download-url", async (c) => {
   const fileId = c.req.param("id");
   const db = c.get("db");
 
-  const [meta] = await withTenantTx(db, actor.tenantId!, (tx) =>
-    tx
+  const check = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [meta] = await tx
       .select()
       .from(fileMetadata)
       .where(and(eq(fileMetadata.tenantId, actor.tenantId!), eq(fileMetadata.id, fileId)))
-      .limit(1)
-  );
+      .limit(1);
 
-  if (!meta || meta.uploadStatus !== "active") {
+    if (!meta || meta.uploadStatus !== "active") {
+      return { status: "not_found" as const };
+    }
+
+    if (actor.role === "student" && meta.ownerUserId !== actor.userId) {
+      return { status: "forbidden" as const, reason: "Students cannot download peer files." };
+    }
+
+    if (actor.role === "coordinator") {
+      const [stu] = await tx
+        .select()
+        .from(studentProfiles)
+        .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, meta.ownerUserId)))
+        .limit(1);
+      const scopes = c.get("coordinatorScopes") ?? [];
+      if (!stu || !isStudentInCoordinatorScopes(stu, scopes)) {
+        return { status: "forbidden" as const, reason: "File is outside your assigned coordinator scope." };
+      }
+    }
+
+    if (actor.role === "recruiter") {
+      const [rec] = await tx
+        .select()
+        .from(recruiters)
+        .where(and(eq(recruiters.tenantId, actor.tenantId!), eq(recruiters.membershipId, actor.membershipId!)))
+        .limit(1);
+      if (!rec) return { status: "forbidden" as const, reason: "Recruiter profile not found." };
+
+      // Verify this file is attached to an application in a drive assigned to this recruiter
+      const matching = await tx
+        .select({ appId: applications.id })
+        .from(applications)
+        .innerJoin(recruiterDriveAssignments, eq(applications.driveId, recruiterDriveAssignments.driveId))
+        .where(
+          and(
+            eq(applications.tenantId, actor.tenantId!),
+            eq(recruiterDriveAssignments.recruiterId, rec.id),
+            eq(applications.resumeFileId, meta.id)
+          )
+        )
+        .limit(1);
+
+      if (matching.length === 0) {
+        return {
+          status: "forbidden" as const,
+          reason: "Recruiters can only access resumes of applicants on assigned drives.",
+        };
+      }
+    }
+
+    return { status: "ok" as const, meta };
+  });
+
+  if (check.status === "not_found") {
     return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Active file not found.");
   }
-
-  if (actor.role === "student" && meta.ownerUserId !== actor.userId) {
-    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Students cannot download peer files.");
+  if (check.status === "forbidden") {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, check.reason);
   }
 
-  const downloadUrl = await getStorage(c).createSignedDownloadUrl(meta.r2ObjectKey, 120);
+  const downloadUrl = await getStorage(c).createSignedDownloadUrl(check.meta.r2ObjectKey, 120);
 
   await withTenantTx(db, actor.tenantId!, (tx) =>
     tx.insert(fileAccessLogs).values({
       tenantId: actor.tenantId!,
-      fileId: meta.id,
+      fileId: check.meta.id,
       actorUserId: actor.userId,
       action: "download_url",
     })

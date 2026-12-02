@@ -11,6 +11,8 @@ import { CoordinatorDashboard } from "../features/coordinator/CoordinatorDashboa
 import { SuperAdminDashboard } from "../features/platform/SuperAdminDashboard.js";
 import { RecruiterDashboard } from "../features/recruiter/RecruiterDashboard.js";
 import { StudentDashboard } from "../features/student/StudentDashboard.js";
+import { CompaniesPage } from "../features/tpo/CompaniesPage.js";
+import { DrivesPage } from "../features/tpo/DrivesPage.js";
 import { OrgSetupPage } from "../features/tpo/OrgSetupPage.js";
 import { StaffPage } from "../features/tpo/StaffPage.js";
 import { StudentsPage } from "../features/tpo/StudentsPage.js";
@@ -78,6 +80,22 @@ export function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={["tpo"]}>
             <StudentsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/tpo/companies"
+        element={
+          <ProtectedRoute allowedRoles={["tpo"]}>
+            <CompaniesPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/tpo/drives"
+        element={
+          <ProtectedRoute allowedRoles={["tpo"]}>
+            <DrivesPage />
           </ProtectedRoute>
         }
       />

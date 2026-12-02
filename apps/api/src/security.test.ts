@@ -1,9 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { InviteStaffSchema, LoginSchema, hasPermission, type ActorContext } from "@campusbridge/shared";
+import {
+  ConfirmOffersSchema,
+  DriveCreateSchema,
+  EligibilityOverrideSchema,
+  InviteRecruiterSchema,
+  InviteStaffSchema,
+  LoginSchema,
+  hasPermission,
+  type ActorContext,
+} from "@campusbridge/shared";
 import { hashPassword, verifyPassword } from "./lib/crypto.js";
 import { isStudentInCoordinatorScopes } from "./middleware/rbac.js";
 import { matchesExpectedMagicBytes } from "./modules/files/storage.js";
-import { buildPrimaryTpoAcceptedEmail, buildStaffInviteEmail, buildStudentInviteEmail } from "./modules/notifications/templates.js";
+import {
+  buildDrivePublishedEmail,
+  buildOfferReleasedEmail,
+  buildPrimaryTpoAcceptedEmail,
+  buildRecruiterInviteEmail,
+  buildStaffInviteEmail,
+  buildStudentInviteEmail,
+} from "./modules/notifications/templates.js";
 import { parseFromAddress } from "./modules/notifications/email.js";
 
 const primaryTpo: ActorContext = {
@@ -164,5 +180,107 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
       name: "CampusBridge",
       email: "fallback@test.com",
     });
+  });
+
+  it("enforces M1 boundaries between TPO, Recruiter, and Student for drives and offers", () => {
+    const student: ActorContext = {
+      userId: "u5",
+      email: "stu@college.edu.in",
+      role: "student",
+      tenantId: "t1",
+      membershipId: "m5",
+      isPrimaryOwner: false,
+    };
+
+    expect(hasPermission(primaryTpo, "companies:manage")).toBe(true);
+    expect(hasPermission(primaryTpo, "drives:manage")).toBe(true);
+    expect(hasPermission(primaryTpo, "eligibility:override")).toBe(true);
+    expect(hasPermission(primaryTpo, "offers:confirm_official")).toBe(true);
+
+    expect(hasPermission(recruiter, "drives:read_assigned")).toBe(true);
+    expect(hasPermission(recruiter, "offers:submit_results")).toBe(true);
+    expect(hasPermission(recruiter, "offers:confirm_official")).toBe(false);
+    expect(hasPermission(recruiter, "drives:manage")).toBe(false);
+    expect(hasPermission(recruiter, "eligibility:override")).toBe(false);
+    expect(hasPermission(recruiter, "companies:manage")).toBe(false);
+
+    expect(hasPermission(student, "applications:create_own")).toBe(true);
+    expect(hasPermission(student, "offers:respond_own")).toBe(true);
+    expect(hasPermission(student, "applications:manage")).toBe(false);
+    expect(hasPermission(student, "offers:confirm_official")).toBe(false);
+  });
+
+  it("requires an explicit audit reason for eligibility overrides and validates M1 schemas", () => {
+    const missingReason = EligibilityOverrideSchema.safeParse({
+      student_id: "00000000-0000-4000-8000-000000000001",
+      override_type: "force_eligible",
+      reason: "no",
+    });
+    expect(missingReason.success).toBe(false);
+
+    const validOverride = EligibilityOverrideSchema.safeParse({
+      student_id: "00000000-0000-4000-8000-000000000001",
+      override_type: "force_eligible",
+      reason: "Approved late grade update from controller of exams",
+    });
+    expect(validOverride.success).toBe(true);
+
+    expect(
+      InviteRecruiterSchema.safeParse({
+        company_id: "00000000-0000-4000-8000-000000000002",
+        email: "HR@ACME.COM",
+        full_name: "Priya HR",
+      }).success
+    ).toBe(true);
+
+    expect(
+      DriveCreateSchema.safeParse({
+        company_id: "00000000-0000-4000-8000-000000000002",
+        academic_year_id: "00000000-0000-4000-8000-000000000003",
+        title: "Software Engineer 2026",
+        min_cgpa: 7.5,
+      }).success
+    ).toBe(true);
+
+    expect(
+      ConfirmOffersSchema.safeParse({
+        application_ids: ["00000000-0000-4000-8000-000000000004"],
+        offer_type: "fte",
+        ctc_amount: 1200000,
+      }).success
+    ).toBe(true);
+  });
+
+  it("escapes HTML in M1 recruiter invite, drive publish, and offer release emails", () => {
+    const recMail = buildRecruiterInviteEmail({
+      collegeName: "NIT <Campus>",
+      companyName: "Acme & Co",
+      recruiterName: "Riya",
+      inviterName: "Dr. Rao",
+      activationUrl: "https://app.example.com/activate?token=rec1",
+    });
+    expect(recMail.html).toContain("NIT &lt;Campus&gt;");
+    expect(recMail.html).toContain("Acme &amp; Co");
+
+    const driveMail = buildDrivePublishedEmail({
+      collegeName: "NIT",
+      studentName: "Aarav",
+      companyName: "Acme",
+      driveTitle: "SDE <Intern>",
+      deadlineText: "20 Dec 2026",
+      portalUrl: "https://app.example.com/student",
+    });
+    expect(driveMail.html).toContain("SDE &lt;Intern&gt;");
+
+    const offerMail = buildOfferReleasedEmail({
+      collegeName: "NIT",
+      studentName: "Aarav",
+      companyName: "Acme & Co",
+      driveTitle: "SDE <FTE>",
+      offerType: "fte",
+      portalUrl: "https://app.example.com/student",
+    });
+    expect(offerMail.subject).toBe("Official Placement Offer: Acme & Co (SDE <FTE>)");
+    expect(offerMail.html).toContain("SDE &lt;FTE&gt;");
   });
 });

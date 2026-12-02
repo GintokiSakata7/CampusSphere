@@ -1,7 +1,20 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
-import { Alert, Badge, Card, StatCard } from "../../components/ui/primitives.js";
+import { Alert, Badge, Button, Card, StatCard } from "../../components/ui/primitives.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
+
+interface StudentOfferItem {
+  offer: {
+    id: string;
+    offerType: string;
+    ctcAmount: string | null;
+    stipendAmount: string | null;
+    status: string;
+    joiningDate: string | null;
+  };
+  companyName: string;
+  driveTitle: string;
+}
 
 interface StudentDashboardData {
   profile: {
@@ -26,11 +39,17 @@ interface StudentDashboardData {
     ctc_max: string | null;
     location: string | null;
     work_mode: string;
+    drive_status: string;
+    allow_withdrawal: boolean;
     registration_end_at: string | null;
     is_eligible: boolean;
     unmet_reasons: string[];
+    overridden: boolean;
+    application_id: string | null;
     application_status: string | null;
+    current_stage_name: string | null;
   }>;
+  offers: StudentOfferItem[];
 }
 
 export function StudentDashboard() {
@@ -38,6 +57,7 @@ export function StudentDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [uploadMsg, setUploadMsg] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const load = useCallback(() => {
     apiRequest<{ data: StudentDashboardData }>("/api/v1/dashboards/student")
@@ -90,6 +110,54 @@ export function StudentDashboard() {
     }
   }
 
+  async function handleApply(driveId: string) {
+    setError(null);
+    setUploadMsg(null);
+    setBusyId(driveId);
+    try {
+      await apiRequest(`/api/v1/applications/drives/${driveId}/apply`, { method: "POST" });
+      setUploadMsg("Application submitted.");
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to submit application.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleWithdraw(applicationId: string) {
+    setError(null);
+    setUploadMsg(null);
+    setBusyId(applicationId);
+    try {
+      await apiRequest(`/api/v1/applications/${applicationId}/withdraw`, { method: "POST" });
+      setUploadMsg("Application withdrawn.");
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to withdraw application.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleRespondOffer(offerId: string, decision: "accepted" | "declined") {
+    setError(null);
+    setUploadMsg(null);
+    setBusyId(offerId);
+    try {
+      await apiRequest(`/api/v1/offers/${offerId}/respond`, {
+        method: "POST",
+        body: JSON.stringify({ decision }),
+      });
+      setUploadMsg(decision === "accepted" ? "Offer accepted." : "Offer declined.");
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to record offer response.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const p = data?.profile;
   const eligibleCount = (data?.radar ?? []).filter((d) => d.is_eligible).length;
 
@@ -139,6 +207,63 @@ export function StudentDashboard() {
         </Card>
       </div>
 
+      {(data?.offers ?? []).length > 0 && (
+        <Card className="overflow-hidden mb-6">
+          <div className="px-4 py-3 border-b border-slate-200">
+            <h2 className="text-sm font-semibold text-slate-900">Official Offers</h2>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {data!.offers.map(({ offer, companyName, driveTitle }) => (
+              <div key={offer.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="font-medium text-slate-900">
+                    {companyName} &mdash; {driveTitle}
+                  </div>
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    {offer.offerType.replace("_", " ")}
+                    {offer.ctcAmount ? ` • CTC ${offer.ctcAmount}` : ""}
+                    {offer.stipendAmount ? ` • Stipend ${offer.stipendAmount}` : ""}
+                    {offer.joiningDate ? ` • Joining ${offer.joiningDate}` : ""}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge
+                    tone={
+                      offer.status === "accepted"
+                        ? "success"
+                        : offer.status === "declined"
+                          ? "danger"
+                          : "info"
+                    }
+                  >
+                    {offer.status}
+                  </Badge>
+                  {offer.status === "released" && (
+                    <>
+                      <Button
+                        type="button"
+                        disabled={busyId === offer.id}
+                        onClick={() => handleRespondOffer(offer.id, "accepted")}
+                      >
+                        Accept
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        disabled={busyId === offer.id}
+                        onClick={() => handleRespondOffer(offer.id, "declined")}
+                      >
+                        Decline
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       <Card className="overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200">
           <h2 className="text-sm font-semibold text-slate-900">Placement Opportunity Radar</h2>
@@ -158,19 +283,52 @@ export function StudentDashboard() {
                   <div className="text-xs text-slate-500 mt-0.5">
                     {d.job_type.replace("_", " ")} &bull; {d.work_mode}
                     {d.location ? ` • ${d.location}` : ""}
+                    {d.ctc_min || d.ctc_max ? ` • CTC ${d.ctc_min ?? "—"}${d.ctc_max ? `-${d.ctc_max}` : ""}` : ""}
                   </div>
                   {!d.is_eligible && d.unmet_reasons.length > 0 && (
                     <div className="text-xs text-rose-700 mt-1">{d.unmet_reasons.join(" • ")}</div>
                   )}
                 </div>
-                <div>
-                  {d.application_status ? (
-                    <Badge tone="success">Applied ({d.application_status})</Badge>
+                <div className="flex flex-wrap items-center gap-2">
+                  {d.overridden ? (
+                    <Badge tone="info">Eligible (TPO Override)</Badge>
                   ) : d.is_eligible ? (
                     <Badge tone="info">Eligible</Badge>
                   ) : (
                     <Badge tone="danger">Ineligible</Badge>
                   )}
+
+                  {d.application_status && (
+                    <Badge tone={d.application_status === "withdrawn" ? "warn" : "success"}>
+                      {d.application_status}
+                    </Badge>
+                  )}
+
+                  {d.current_stage_name && <Badge tone="neutral">{d.current_stage_name}</Badge>}
+
+                  {!d.application_id && d.is_eligible && d.drive_status === "registration_open" && (
+                    <Button
+                      type="button"
+                      disabled={busyId === d.drive_id}
+                      onClick={() => handleApply(d.drive_id)}
+                    >
+                      {busyId === d.drive_id ? "Applying..." : "Apply"}
+                    </Button>
+                  )}
+
+                  {d.application_id &&
+                    d.application_status !== "withdrawn" &&
+                    d.allow_withdrawal &&
+                    d.drive_status === "registration_open" && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={busyId === d.application_id}
+                        onClick={() => handleWithdraw(d.application_id!)}
+                      >
+                        Withdraw
+                      </Button>
+                    )}
                 </div>
               </div>
             ))}

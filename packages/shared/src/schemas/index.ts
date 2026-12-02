@@ -115,7 +115,41 @@ export const CompanyCreateSchema = z.object({
   name: z.string().trim().min(2).max(160),
   sector: z.string().trim().max(60).optional(),
   tier: z.enum(["Core", "IT Services", "Product", "Startup", "PSU", "Analytics"]).default("Product"),
-  website: z.string().trim().url().optional(),
+  website: z.string().trim().url().optional().or(z.literal("")),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const InviteRecruiterSchema = z.object({
+  company_id: z.string().uuid(),
+  email: z.string().trim().email().toLowerCase(),
+  full_name: z.string().trim().min(2).max(120),
+  designation: z.string().trim().max(120).optional(),
+});
+
+export const AssignRecruiterDriveSchema = z.object({
+  recruiter_id: z.string().uuid(),
+  can_update_stages: z.boolean().default(true),
+  can_schedule_interviews: z.boolean().default(false),
+  can_export_applicants: z.boolean().default(false),
+});
+
+export const STAGE_CATEGORIES = [
+  "registered",
+  "pre_placement_talk",
+  "aptitude_assessment",
+  "coding_assessment",
+  "group_discussion",
+  "technical_interview",
+  "hr_interview",
+  "final_interview",
+  "selected",
+  "rejected",
+] as const;
+
+export const DriveStageInputSchema = z.object({
+  stage_name: z.string().trim().min(2).max(80),
+  stage_category: z.enum(STAGE_CATEGORIES),
+  is_mandatory: z.boolean().default(true),
 });
 
 export const DriveCreateSchema = z.object({
@@ -128,9 +162,48 @@ export const DriveCreateSchema = z.object({
   stipend_monthly: z.number().min(0).optional(),
   work_mode: z.enum(["onsite", "hybrid", "remote"]).default("onsite"),
   location: z.string().trim().max(120).optional(),
-  registration_end_at: z.string().datetime().optional(),
+  vacancy_count: z.number().int().min(1).max(10000).optional(),
+  jd_markdown: z.string().trim().max(10000).optional(),
+  registration_end_at: z.string().optional(),
+  allow_withdrawal: z.boolean().default(true),
+  allowed_branch_ids: z.array(z.string().uuid()).default([]),
+  allowed_batch_ids: z.array(z.string().uuid()).default([]),
   min_cgpa: z.number().min(0).max(10).default(0),
   max_active_backlogs: z.number().int().min(0).max(20).default(0),
+  placed_student_policy: z.enum(["allow_all", "unplaced_only"]).default("allow_all"),
+  require_resume: z.boolean().default(true),
+  stages: z.array(DriveStageInputSchema).optional(),
+});
+
+export const EligibilityOverrideSchema = z.object({
+  student_id: z.string().uuid(),
+  override_type: z.enum(["force_eligible", "force_ineligible"]),
+  reason: z.string().trim().min(5, "Audit reason must be at least 5 characters").max(1000),
+});
+
+export const StageAdvanceSchema = z.object({
+  application_ids: z.array(z.string().uuid()).min(1).max(500),
+  target_stage_id: z.string().uuid(),
+  outcome: z.enum(["pending", "passed", "failed", "absent", "on_hold"]),
+  remarks: z.string().trim().max(500).optional(),
+});
+
+export const SubmitRecruiterResultsSchema = z.object({
+  selected_application_ids: z.array(z.string().uuid()).min(1).max(500),
+  notes: z.string().trim().max(1000).optional(),
+});
+
+export const ConfirmOffersSchema = z.object({
+  application_ids: z.array(z.string().uuid()).min(1).max(500),
+  offer_type: z.enum(["fte", "internship", "internship_plus_ppo"]).default("fte"),
+  ctc_amount: z.number().min(0).optional(),
+  stipend_amount: z.number().min(0).optional(),
+  joining_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+
+export const RespondOfferSchema = z.object({
+  decision: z.enum(["accepted", "declined"]),
+  reason: z.string().trim().max(500).optional(),
 });
 
 export const FileUploadIntentSchema = z.object({

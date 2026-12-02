@@ -1,0 +1,468 @@
+import {
+  applicationStageHistory,
+  applications,
+  driveEligibilityRules,
+  driveStages,
+  drives,
+  eligibilityOverrides,
+  recruiterDriveAssignments,
+  recruiters,
+  studentAcademicRecords,
+  studentProfiles,
+  users,
+  withTenantTx,
+} from "@campusbridge/db";
+import {
+  API_ERROR_CODES,
+  StageAdvanceSchema,
+  evaluateStudentEligibility,
+  hasPermission,
+} from "@campusbridge/shared";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { Hono } from "hono";
+import { jsonError } from "../../lib/http.js";
+import { requireAuth } from "../../middleware/auth.js";
+import { isStudentInCoordinatorScopes, requirePermission } from "../../middleware/rbac.js";
+import type { AppEnv } from "../../types.js";
+import { recordTenantAudit } from "../audit/service.js";
+
+export const applicationsRouter = new Hono<AppEnv>();
+
+applicationsRouter.use("/*", requireAuth);
+
+applicationsRouter.post("/drives/:driveId/apply", requirePermission("applications:create_own"), async (c) => {
+  const driveId = c.req.param("driveId");
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const result = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [drive] = await tx
+      .select()
+      .from(drives)
+      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+      .limit(1);
+
+    if (!drive) return { error: "drive_not_found" as const };
+    if (drive.status !== "registration_open") {
+      return { error: "registration_closed" as const };
+    }
+    if (drive.registrationEndAt && drive.registrationEndAt.getTime() < Date.now()) {
+      return { error: "deadline_passed" as const };
+    }
+
+    const [studentRow] = await tx
+      .select({
+        profile: studentProfiles,
+        academics: studentAcademicRecords,
+      })
+      .from(studentProfiles)
+      .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, actor.userId)))
+      .limit(1);
+
+    if (!studentRow) return { error: "student_not_found" as const };
+
+    const [existingApp] = await tx
+      .select({ id: applications.id })
+      .from(applications)
+      .where(
+        and(
+          eq(applications.tenantId, actor.tenantId!),
+          eq(applications.driveId, driveId),
+          eq(applications.studentId, studentRow.profile.id)
+        )
+      )
+      .limit(1);
+
+    if (existingApp) return { error: "duplicate" as const };
+
+    const [ruleRow] = await tx
+      .select()
+      .from(driveEligibilityRules)
+      .where(and(eq(driveEligibilityRules.tenantId, actor.tenantId!), eq(driveEligibilityRules.driveId, driveId)))
+      .limit(1);
+
+    const [overrideRow] = await tx
+      .select()
+      .from(eligibilityOverrides)
+      .where(
+        and(
+          eq(eligibilityOverrides.tenantId, actor.tenantId!),
+          eq(eligibilityOverrides.driveId, driveId),
+          eq(eligibilityOverrides.studentId, studentRow.profile.id)
+        )
+      )
+      .limit(1);
+
+    const cgpa = Number(studentRow.academics?.currentCgpa ?? 0);
+    const backlogs = studentRow.academics?.activeBacklogs ?? 0;
+
+    const evalRes = evaluateStudentEligibility(
+      {
+        branchId: studentRow.profile.branchId,
+        batchId: studentRow.profile.batchId,
+        currentCgpa: cgpa,
+        activeBacklogs: backlogs,
+        academicStatus: studentRow.profile.academicStatus,
+        participationStatus: studentRow.profile.participationStatus,
+        placementStatus: studentRow.profile.placementStatus,
+        hasPrimaryResume: Boolean(studentRow.profile.primaryResumeFileId),
+      },
+      ruleRow
+        ? {
+            minCgpa: Number(ruleRow.minCgpa),
+            maxActiveBacklogs: ruleRow.maxActiveBacklogs,
+            allowedBranchIds: ruleRow.allowedBranchIds ?? null,
+            allowedBatchIds: ruleRow.allowedBatchIds ?? null,
+            placedStudentPolicy: ruleRow.placedStudentPolicy,
+            requireResume: ruleRow.requireResume,
+          }
+        : null,
+      overrideRow
+        ? {
+            overrideType: overrideRow.overrideType as "force_eligible" | "force_ineligible",
+            reason: overrideRow.reason,
+          }
+        : null
+    );
+
+    if (!evalRes.isEligible) {
+      return { error: "ineligible" as const, reasons: evalRes.unmetReasons };
+    }
+
+    const [firstStage] = await tx
+      .select()
+      .from(driveStages)
+      .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId)))
+      .orderBy(asc(driveStages.sequenceOrder))
+      .limit(1);
+
+    const [createdApp] = await tx
+      .insert(applications)
+      .values({
+        tenantId: actor.tenantId!,
+        driveId,
+        studentId: studentRow.profile.id,
+        resumeFileId: studentRow.profile.primaryResumeFileId,
+        status: "submitted",
+        currentStageId: firstStage?.id ?? null,
+        eligibilitySnapshot: {
+          current_cgpa: cgpa,
+          active_backlogs: backlogs,
+          branch_id: studentRow.profile.branchId,
+          batch_id: studentRow.profile.batchId,
+          overridden: evalRes.overridden,
+          override_reason: evalRes.overrideReason,
+          evaluated_at: new Date().toISOString(),
+        },
+      })
+      .returning();
+
+    if (firstStage) {
+      await tx.insert(applicationStageHistory).values({
+        tenantId: actor.tenantId!,
+        applicationId: createdApp!.id,
+        driveStageId: firstStage.id,
+        outcome: "pending",
+        remarks: "Initial registration submitted",
+        updatedByUserId: actor.userId,
+        updatedByRole: actor.role,
+      });
+    }
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "application.submitted",
+      resourceType: "application",
+      resourceId: createdApp!.id,
+      newState: { driveId, studentId: studentRow.profile.id },
+      requestId: c.get("requestId"),
+    });
+
+    return { error: null, application: createdApp! };
+  });
+
+  if (result.error === "drive_not_found" || result.error === "student_not_found") {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive or student profile not found.");
+  }
+  if (result.error === "registration_closed" || result.error === "deadline_passed") {
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, "Drive registration is currently closed.");
+  }
+  if (result.error === "duplicate") {
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, "You have already applied to this drive.");
+  }
+  if (result.error === "ineligible") {
+    return jsonError(c, 422, API_ERROR_CODES.ELIGIBILITY_FAILED, "You do not meet drive eligibility.", {
+      unmet_reasons: result.reasons,
+    });
+  }
+
+  return c.json({ data: result.application }, 201);
+});
+
+applicationsRouter.post("/:id/withdraw", requirePermission("applications:create_own"), async (c) => {
+  const applicationId = c.req.param("id");
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const result = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [row] = await tx
+      .select({
+        app: applications,
+        drive: drives,
+        studentUserId: studentProfiles.userId,
+      })
+      .from(applications)
+      .innerJoin(drives, eq(applications.driveId, drives.id))
+      .innerJoin(studentProfiles, eq(applications.studentId, studentProfiles.id))
+      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.id, applicationId)))
+      .limit(1);
+
+    if (!row) return { error: "not_found" as const };
+    if (row.studentUserId !== actor.userId) return { error: "forbidden" as const };
+    if (row.drive.status !== "registration_open" || !row.drive.allowWithdrawal) {
+      return { error: "cannot_withdraw" as const };
+    }
+
+    const [updated] = await tx
+      .update(applications)
+      .set({ status: "withdrawn", withdrawnAt: new Date() })
+      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.id, applicationId)))
+      .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "application.withdrawn",
+      resourceType: "application",
+      resourceId: applicationId,
+      requestId: c.get("requestId"),
+    });
+
+    return { error: null, application: updated! };
+  });
+
+  if (result.error === "not_found") return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Application not found.");
+  if (result.error === "forbidden") return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not your application.");
+  if (result.error === "cannot_withdraw") {
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, "Withdrawal is closed for this drive.");
+  }
+
+  return c.json({ data: result.application });
+});
+
+applicationsRouter.get("/drives/:driveId", async (c) => {
+  const driveId = c.req.param("driveId");
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  if (actor.role === "student") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Students cannot view peer applications.");
+  }
+
+  const result = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    if (actor.role === "recruiter") {
+      const [rec] = await tx
+        .select()
+        .from(recruiters)
+        .where(and(eq(recruiters.tenantId, actor.tenantId!), eq(recruiters.membershipId, actor.membershipId!)))
+        .limit(1);
+      if (!rec) return { error: "forbidden" as const };
+
+      const [assign] = await tx
+        .select()
+        .from(recruiterDriveAssignments)
+        .where(
+          and(
+            eq(recruiterDriveAssignments.tenantId, actor.tenantId!),
+            eq(recruiterDriveAssignments.recruiterId, rec.id),
+            eq(recruiterDriveAssignments.driveId, driveId)
+          )
+        )
+        .limit(1);
+      if (!assign) return { error: "forbidden" as const };
+    }
+
+    const stages = await tx
+      .select()
+      .from(driveStages)
+      .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId)))
+      .orderBy(asc(driveStages.sequenceOrder));
+
+    const stageMap = new Map(stages.map((s) => [s.id, s]));
+
+    const rows = await tx
+      .select({
+        applicationId: applications.id,
+        status: applications.status,
+        currentStageId: applications.currentStageId,
+        resumeFileId: applications.resumeFileId,
+        appliedAt: applications.appliedAt,
+        eligibilitySnapshot: applications.eligibilitySnapshot,
+        studentId: studentProfiles.id,
+        rollNumber: studentProfiles.rollNumber,
+        departmentId: studentProfiles.departmentId,
+        branchId: studentProfiles.branchId,
+        batchId: studentProfiles.batchId,
+        classSection: studentProfiles.classSection,
+        fullName: users.fullName,
+        email: users.email,
+        currentCgpa: studentAcademicRecords.currentCgpa,
+        activeBacklogs: studentAcademicRecords.activeBacklogs,
+      })
+      .from(applications)
+      .innerJoin(studentProfiles, eq(applications.studentId, studentProfiles.id))
+      .innerJoin(users, eq(studentProfiles.userId, users.id))
+      .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.driveId, driveId)))
+      .orderBy(desc(applications.appliedAt));
+
+    const scopes = c.get("coordinatorScopes") ?? [];
+    const scoped =
+      actor.role === "coordinator" ? rows.filter((r) => isStudentInCoordinatorScopes(r, scopes)) : rows;
+
+    return {
+      error: null,
+      stages,
+      applicants: scoped.map((r) => ({
+        ...r,
+        current_stage_name: r.currentStageId ? stageMap.get(r.currentStageId)?.stageName ?? null : null,
+      })),
+    };
+  });
+
+  if (result.error === "forbidden") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "You are not assigned to this drive.");
+  }
+
+  return c.json({ data: { stages: result.stages, applicants: result.applicants } });
+});
+
+applicationsRouter.post("/drives/:driveId/stages/advance", async (c) => {
+  const driveId = c.req.param("driveId");
+  const actor = c.get("actor")!;
+  if (!hasPermission(actor, "applications:manage") && actor.role !== "recruiter") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not authorized to advance recruitment stages.");
+  }
+
+  const raw = await c.req.json().catch(() => null);
+  const parsed = StageAdvanceSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid stage progression input.", parsed.error.flatten());
+  }
+
+  const db = c.get("db");
+  const input = parsed.data;
+
+  const result = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    if (actor.role === "recruiter") {
+      const [rec] = await tx
+        .select()
+        .from(recruiters)
+        .where(and(eq(recruiters.tenantId, actor.tenantId!), eq(recruiters.membershipId, actor.membershipId!)))
+        .limit(1);
+      if (!rec) return { error: "forbidden" as const };
+
+      const [assign] = await tx
+        .select()
+        .from(recruiterDriveAssignments)
+        .where(
+          and(
+            eq(recruiterDriveAssignments.tenantId, actor.tenantId!),
+            eq(recruiterDriveAssignments.recruiterId, rec.id),
+            eq(recruiterDriveAssignments.driveId, driveId)
+          )
+        )
+        .limit(1);
+
+      if (!assign || !assign.canUpdateStages) {
+        return { error: "forbidden" as const };
+      }
+    }
+
+    const [stage] = await tx
+      .select()
+      .from(driveStages)
+      .where(
+        and(
+          eq(driveStages.tenantId, actor.tenantId!),
+          eq(driveStages.driveId, driveId),
+          eq(driveStages.id, input.target_stage_id)
+        )
+      )
+      .limit(1);
+
+    if (!stage) return { error: "stage_not_found" as const };
+
+    const matchingApps = await tx
+      .select({ id: applications.id })
+      .from(applications)
+      .where(
+        and(
+          eq(applications.tenantId, actor.tenantId!),
+          eq(applications.driveId, driveId),
+          inArray(applications.id, input.application_ids)
+        )
+      );
+
+    if (matchingApps.length === 0) return { error: "apps_not_found" as const };
+    const appIds = matchingApps.map((a) => a.id);
+
+    // Append-only stage history preservation (never overwrite previous history)
+    await tx.insert(applicationStageHistory).values(
+      appIds.map((appId) => ({
+        tenantId: actor.tenantId!,
+        applicationId: appId,
+        driveStageId: stage.id,
+        outcome: input.outcome,
+        remarks: input.remarks ?? null,
+        updatedByUserId: actor.userId,
+        updatedByRole: actor.role,
+      }))
+    );
+
+    const nextAppStatus =
+      input.outcome === "failed"
+        ? "rejected"
+        : stage.stageCategory === "selected" && input.outcome === "passed"
+          ? actor.role === "recruiter"
+            ? "provisional_selected"
+            : "selected"
+          : "in_process";
+
+    await tx
+      .update(applications)
+      .set({
+        currentStageId: stage.id,
+        status: nextAppStatus,
+      })
+      .where(and(eq(applications.tenantId, actor.tenantId!), inArray(applications.id, appIds)));
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "recruitment.stage_updated",
+      resourceType: "drive",
+      resourceId: driveId,
+      newState: {
+        stageName: stage.stageName,
+        outcome: input.outcome,
+        updatedCount: appIds.length,
+        nextAppStatus,
+      },
+      requestId: c.get("requestId"),
+    });
+
+    return { error: null, updated_count: appIds.length, next_status: nextAppStatus };
+  });
+
+  if (result.error === "forbidden") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not permitted to update stages for this drive.");
+  }
+  if (result.error === "stage_not_found" || result.error === "apps_not_found") {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive stage or applications not found.");
+  }
+
+  return c.json({ data: { updated_count: result.updated_count, status: result.next_status } });
+});

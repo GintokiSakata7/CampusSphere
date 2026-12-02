@@ -1,5 +1,6 @@
 import {
   boolean,
+  date,
   foreignKey,
   index,
   integer,
@@ -86,6 +87,8 @@ export const drives = pgTable(
     registrationStartAt: timestamp("registration_start_at", { withTimezone: true }),
     registrationEndAt: timestamp("registration_end_at", { withTimezone: true }),
     allowWithdrawal: boolean("allow_withdrawal").notNull().default(true),
+    resultsSubmittedAt: timestamp("results_submitted_at", { withTimezone: true }),
+    resultsConfirmedAt: timestamp("results_confirmed_at", { withTimezone: true }),
     createdBy: uuid("created_by").references(() => users.id),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -157,6 +160,91 @@ export const driveEligibilityRules = pgTable(
   ]
 );
 
+export const eligibilityOverrides = pgTable(
+  "eligibility_overrides",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    driveId: uuid("drive_id").notNull(),
+    studentId: uuid("student_id").notNull(),
+    overrideType: varchar("override_type", { length: 24 }).notNull(),
+    reason: text("reason").notNull(),
+    actorUserId: uuid("actor_user_id")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.tenantId, t.driveId],
+      foreignColumns: [drives.tenantId, drives.id],
+      name: "fk_override_tenant_drive",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.studentId],
+      foreignColumns: [studentProfiles.tenantId, studentProfiles.id],
+      name: "fk_override_tenant_student",
+    }).onDelete("cascade"),
+    unique("uq_override_tenant_drive_student").on(t.tenantId, t.driveId, t.studentId),
+  ]
+);
+
+export const driveStudentEligibility = pgTable(
+  "drive_student_eligibility",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    driveId: uuid("drive_id").notNull(),
+    studentId: uuid("student_id").notNull(),
+    isEligible: boolean("is_eligible").notNull(),
+    unmetReasons: jsonb("unmet_reasons").notNull().default([]),
+    overrideId: uuid("override_id"),
+    evaluatedAt: timestamp("evaluated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.tenantId, t.driveId],
+      foreignColumns: [drives.tenantId, drives.id],
+      name: "fk_dse_tenant_drive",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.studentId],
+      foreignColumns: [studentProfiles.tenantId, studentProfiles.id],
+      name: "fk_dse_tenant_student",
+    }).onDelete("cascade"),
+    unique("uq_dse_tenant_drive_student").on(t.tenantId, t.driveId, t.studentId),
+    index("idx_dse_tenant_student_elig").on(t.tenantId, t.studentId, t.isEligible),
+  ]
+);
+
+export const driveStages = pgTable(
+  "drive_stages",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    driveId: uuid("drive_id").notNull(),
+    sequenceOrder: smallint("sequence_order").notNull(),
+    stageName: text("stage_name").notNull(),
+    stageCategory: varchar("stage_category", { length: 40 }).notNull(),
+    isMandatory: boolean("is_mandatory").notNull().default(true),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.tenantId, t.driveId],
+      foreignColumns: [drives.tenantId, drives.id],
+      name: "fk_stage_tenant_drive",
+    }).onDelete("cascade"),
+    unique("uq_stage_tenant_drive_order").on(t.tenantId, t.driveId, t.sequenceOrder),
+    unique("uq_stage_tenant_id").on(t.tenantId, t.id),
+  ]
+);
+
 export const applications = pgTable(
   "applications",
   {
@@ -168,6 +256,7 @@ export const applications = pgTable(
     studentId: uuid("student_id").notNull(),
     resumeFileId: uuid("resume_file_id"),
     status: varchar("status", { length: 30 }).notNull().default("submitted"),
+    currentStageId: uuid("current_stage_id"),
     eligibilitySnapshot: jsonb("eligibility_snapshot").notNull().default({}),
     appliedAt: timestamp("applied_at", { withTimezone: true }).notNull().defaultNow(),
     withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
@@ -184,6 +273,116 @@ export const applications = pgTable(
       name: "fk_app_tenant_student",
     }).onDelete("cascade"),
     unique("uq_app_tenant_drive_student").on(t.tenantId, t.driveId, t.studentId),
+    unique("uq_app_tenant_id").on(t.tenantId, t.id),
     index("idx_app_tenant_drive_status").on(t.tenantId, t.driveId, t.status),
+  ]
+);
+
+export const applicationStageHistory = pgTable(
+  "application_stage_history",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    applicationId: uuid("application_id").notNull(),
+    driveStageId: uuid("drive_stage_id").notNull(),
+    outcome: varchar("outcome", { length: 20 }).notNull().default("pending"),
+    remarks: text("remarks"),
+    updatedByUserId: uuid("updated_by_user_id")
+      .notNull()
+      .references(() => users.id),
+    updatedByRole: varchar("updated_by_role", { length: 20 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.tenantId, t.applicationId],
+      foreignColumns: [applications.tenantId, applications.id],
+      name: "fk_ash_tenant_app",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.driveStageId],
+      foreignColumns: [driveStages.tenantId, driveStages.id],
+      name: "fk_ash_tenant_stage",
+    }).onDelete("cascade"),
+    index("idx_ash_tenant_app_created").on(t.tenantId, t.applicationId, t.createdAt),
+  ]
+);
+
+export const offers = pgTable(
+  "offers",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    driveId: uuid("drive_id").notNull(),
+    applicationId: uuid("application_id").notNull(),
+    studentId: uuid("student_id").notNull(),
+    companyId: uuid("company_id").notNull(),
+    offerType: varchar("offer_type", { length: 30 }).notNull().default("fte"),
+    ctcAmount: numeric("ctc_amount", { precision: 12, scale: 2 }),
+    stipendAmount: numeric("stipend_amount", { precision: 10, scale: 2 }),
+    joiningDate: date("joining_date"),
+    offerLetterFileId: uuid("offer_letter_file_id"),
+    status: varchar("status", { length: 30 }).notNull().default("released_to_student"),
+    tpoConfirmedBy: uuid("tpo_confirmed_by")
+      .notNull()
+      .references(() => users.id),
+    tpoConfirmedAt: timestamp("tpo_confirmed_at", { withTimezone: true }).notNull().defaultNow(),
+    respondedAt: timestamp("responded_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.tenantId, t.driveId],
+      foreignColumns: [drives.tenantId, drives.id],
+      name: "fk_offer_tenant_drive",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.applicationId],
+      foreignColumns: [applications.tenantId, applications.id],
+      name: "fk_offer_tenant_app",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.studentId],
+      foreignColumns: [studentProfiles.tenantId, studentProfiles.id],
+      name: "fk_offer_tenant_student",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.companyId],
+      foreignColumns: [companies.tenantId, companies.id],
+      name: "fk_offer_tenant_company",
+    }).onDelete("restrict"),
+    unique("uq_offer_tenant_app").on(t.tenantId, t.applicationId),
+    unique("uq_offer_tenant_id").on(t.tenantId, t.id),
+    index("idx_offer_tenant_student_status").on(t.tenantId, t.studentId, t.status),
+  ]
+);
+
+export const offerStatusHistory = pgTable(
+  "offer_status_history",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    offerId: uuid("offer_id").notNull(),
+    previousStatus: varchar("previous_status", { length: 30 }),
+    newStatus: varchar("new_status", { length: 30 }).notNull(),
+    actorUserId: uuid("actor_user_id")
+      .notNull()
+      .references(() => users.id),
+    reason: text("reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.tenantId, t.offerId],
+      foreignColumns: [offers.tenantId, offers.id],
+      name: "fk_osh_tenant_offer",
+    }).onDelete("cascade"),
+    index("idx_osh_tenant_offer_created").on(t.tenantId, t.offerId, t.createdAt),
   ]
 );

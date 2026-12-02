@@ -7,8 +7,11 @@ import {
   companies,
   departments,
   driveEligibilityRules,
+  driveStages,
   drives,
+  eligibilityOverrides,
   invitations,
+  offers,
   recruiterDriveAssignments,
   recruiters,
   studentAcademicRecords,
@@ -18,8 +21,8 @@ import {
   users,
   withTenantTx,
 } from "@campusbridge/db";
-import { API_ERROR_CODES } from "@campusbridge/shared";
-import { and, count, desc, eq, inArray, isNull } from "drizzle-orm";
+import { API_ERROR_CODES, evaluateStudentEligibility } from "@campusbridge/shared";
+import { and, asc, count, desc, eq, inArray, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -77,6 +80,10 @@ dashboardsRouter.get("/tpo", requirePermission("students:read_all"), async (c) =
       .select({ value: count() })
       .from(academicYears)
       .where(eq(academicYears.tenantId, actor.tenantId!));
+    const [offersAccepted] = await tx
+      .select({ value: count() })
+      .from(offers)
+      .where(and(eq(offers.tenantId, actor.tenantId!), eq(offers.status, "accepted")));
 
     const recentAudit = await tx
       .select({
@@ -103,6 +110,7 @@ dashboardsRouter.get("/tpo", requirePermission("students:read_all"), async (c) =
         pending_invitations: pendingInvites?.value ?? 0,
         companies: companyCount?.value ?? 0,
         drives: driveCount?.value ?? 0,
+        offers_accepted: offersAccepted?.value ?? 0,
       },
       recent_audit: recentAudit,
     };
@@ -203,6 +211,7 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
         profile: null,
         radar: [],
         applications: [],
+        offers: [],
       };
     }
 
@@ -215,34 +224,79 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       .from(drives)
       .innerJoin(companies, eq(drives.companyId, companies.id))
       .leftJoin(driveEligibilityRules, eq(drives.id, driveEligibilityRules.driveId))
-      .where(and(eq(drives.tenantId, actor.tenantId!), inArray(drives.status, ["published", "registration_open"])))
-      .orderBy(drives.registrationEndAt);
+      .where(
+        and(
+          eq(drives.tenantId, actor.tenantId!),
+          inArray(drives.status, ["published", "registration_open", "in_progress", "completed"])
+        )
+      )
+      .orderBy(desc(drives.createdAt));
+
+    const myOverrides = await tx
+      .select()
+      .from(eligibilityOverrides)
+      .where(and(eq(eligibilityOverrides.tenantId, actor.tenantId!), eq(eligibilityOverrides.studentId, profile.student.id)));
+    const overrideMap = new Map(myOverrides.map((o) => [o.driveId, o]));
 
     const myApps = await tx
       .select()
       .from(applications)
       .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.studentId, profile.student.id)));
-
     const appByDrive = new Map(myApps.map((a) => [a.driveId, a]));
+
+    const stages = await tx
+      .select()
+      .from(driveStages)
+      .where(eq(driveStages.tenantId, actor.tenantId!))
+      .orderBy(asc(driveStages.sequenceOrder));
+    const stageMap = new Map(stages.map((s) => [s.id, s]));
+
+    const myOffers = await tx
+      .select({
+        offer: offers,
+        companyName: companies.name,
+        driveTitle: drives.title,
+      })
+      .from(offers)
+      .innerJoin(companies, eq(offers.companyId, companies.id))
+      .innerJoin(drives, eq(offers.driveId, drives.id))
+      .where(and(eq(offers.tenantId, actor.tenantId!), eq(offers.studentId, profile.student.id)))
+      .orderBy(desc(offers.createdAt));
+
     const cgpa = Number(profile.academics?.currentCgpa ?? 0);
     const backlogs = profile.academics?.activeBacklogs ?? 0;
 
     const radar = activeDrives.map(({ drive, companyName, rules }) => {
-      const unmet: string[] = [];
-      if (rules) {
-        if (cgpa < Number(rules.minCgpa)) {
-          unmet.push(`CGPA ${cgpa.toFixed(2)} is below minimum ${Number(rules.minCgpa).toFixed(2)}`);
-        }
-        if (backlogs > rules.maxActiveBacklogs) {
-          unmet.push(`Active backlogs (${backlogs}) exceed max allowed (${rules.maxActiveBacklogs})`);
-        }
-        if (rules.allowedBranchIds?.length && !rules.allowedBranchIds.includes(profile.student.branchId)) {
-          unmet.push("Branch is outside eligible list");
-        }
-        if (rules.allowedBatchIds?.length && !rules.allowedBatchIds.includes(profile.student.batchId)) {
-          unmet.push("Batch is outside eligible list");
-        }
-      }
+      const ov = overrideMap.get(drive.id);
+      const evalRes = evaluateStudentEligibility(
+        {
+          branchId: profile.student.branchId,
+          batchId: profile.student.batchId,
+          currentCgpa: cgpa,
+          activeBacklogs: backlogs,
+          academicStatus: profile.student.academicStatus,
+          participationStatus: profile.student.participationStatus,
+          placementStatus: profile.student.placementStatus,
+          hasPrimaryResume: Boolean(profile.student.primaryResumeFileId),
+        },
+        rules
+          ? {
+              minCgpa: Number(rules.minCgpa),
+              maxActiveBacklogs: rules.maxActiveBacklogs,
+              allowedBranchIds: rules.allowedBranchIds ?? null,
+              allowedBatchIds: rules.allowedBatchIds ?? null,
+              placedStudentPolicy: rules.placedStudentPolicy,
+              requireResume: rules.requireResume,
+            }
+          : null,
+        ov
+          ? {
+              overrideType: ov.overrideType as "force_eligible" | "force_ineligible",
+              reason: ov.reason,
+            }
+          : null
+      );
+
       const existingApp = appByDrive.get(drive.id) ?? null;
       return {
         drive_id: drive.id,
@@ -253,10 +307,15 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
         ctc_max: drive.ctcMax,
         location: drive.location,
         work_mode: drive.workMode,
+        drive_status: drive.status,
+        allow_withdrawal: drive.allowWithdrawal,
         registration_end_at: drive.registrationEndAt,
-        is_eligible: unmet.length === 0,
-        unmet_reasons: unmet,
+        is_eligible: evalRes.isEligible,
+        unmet_reasons: evalRes.unmetReasons,
+        overridden: evalRes.overridden,
+        application_id: existingApp?.id ?? null,
         application_status: existingApp?.status ?? null,
+        current_stage_name: existingApp?.currentStageId ? stageMap.get(existingApp.currentStageId)?.stageName ?? null : null,
       };
     });
 
@@ -276,6 +335,7 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       },
       radar,
       applications: myApps,
+      offers: myOffers,
     };
   });
 
@@ -315,6 +375,13 @@ dashboardsRouter.get("/recruiter", requirePermission("drives:read_assigned"), as
         )
       );
 
+    const appCounts = await tx
+      .select({ driveId: applications.driveId, value: count() })
+      .from(applications)
+      .where(eq(applications.tenantId, actor.tenantId!))
+      .groupBy(applications.driveId);
+    const countMap = new Map(appCounts.map((a) => [a.driveId, a.value]));
+
     return {
       company_name: rec.companyName,
       designation: rec.recruiter.designation,
@@ -322,7 +389,10 @@ dashboardsRouter.get("/recruiter", requirePermission("drives:read_assigned"), as
         drive_id: a.drive.id,
         title: a.drive.title,
         status: a.drive.status,
+        results_submitted_at: a.drive.resultsSubmittedAt,
+        results_confirmed_at: a.drive.resultsConfirmedAt,
         registration_end_at: a.drive.registrationEndAt,
+        applicants_count: countMap.get(a.drive.id) ?? 0,
         can_update_stages: a.assignment.canUpdateStages,
         can_schedule_interviews: a.assignment.canScheduleInterviews,
         can_export_applicants: a.assignment.canExportApplicants,

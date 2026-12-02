@@ -1,4 +1,5 @@
 import {
+  invitations,
   studentAcademicRecords,
   studentProfiles,
   tenantMemberships,
@@ -8,6 +9,8 @@ import {
 import { ERROR_CODES, PaginationQuerySchema, StudentCreateSchema, hasPermission } from "@campusbridge/shared";
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
+import { z } from "zod";
+import { generateOpaqueToken, sha256Hex } from "../../lib/crypto.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { isStudentInCoordinatorScopes, requirePermission } from "../../middleware/rbac.js";
@@ -55,7 +58,6 @@ studentsRouter.get("/", async (c) => {
       .offset(offset)
   );
 
-  // Enforce Coordinator scope boundary when caller is not TPO
   const scopes = c.get("coordinatorScopes") ?? [];
   const filtered = canReadAll ? rows : rows.filter((r) => isStudentInCoordinatorScopes(r, scopes));
 
@@ -105,6 +107,9 @@ studentsRouter.post("/", requirePermission("students:write_all"), async (c) => {
   const actor = c.get("actor")!;
   const db = c.get("db");
   const input = parsed.data;
+  const rawToken = generateOpaqueToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
     const [existingUser] = await tx.select().from(users).where(eq(users.email, input.email)).limit(1);
@@ -154,6 +159,18 @@ studentsRouter.post("/", requirePermission("students:write_all"), async (c) => {
       verifiedBy: actor.userId,
     });
 
+    if (!existingUser?.passwordHash) {
+      await tx.insert(invitations).values({
+        tenantId: actor.tenantId!,
+        email: input.email,
+        role: "student",
+        tokenHash,
+        metadata: { full_name: input.full_name },
+        expiresAt,
+        invitedBy: actor.userId,
+      });
+    }
+
     await recordTenantAudit(tx, {
       tenantId: actor.tenantId!,
       actor,
@@ -164,8 +181,40 @@ studentsRouter.post("/", requirePermission("students:write_all"), async (c) => {
       requestId: c.get("requestId"),
     });
 
-    return profile;
+    return {
+      profile,
+      activation_path: existingUser?.passwordHash ? null : `/activate?token=${rawToken}`,
+    };
   });
 
   return c.json({ data: created }, 201);
+});
+
+const AttachResumeSchema = z.object({
+  file_id: z.string().uuid(),
+});
+
+studentsRouter.post("/me/primary-resume", requirePermission("students:passport_own"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = AttachResumeSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid file_id.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const [updated] = await withTenantTx(db, actor.tenantId!, (tx) =>
+    tx
+      .update(studentProfiles)
+      .set({ primaryResumeFileId: parsed.data.file_id, updatedAt: new Date() })
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, actor.userId)))
+      .returning()
+  );
+
+  if (!updated) {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Student profile not found.");
+  }
+
+  return c.json({ data: updated });
 });

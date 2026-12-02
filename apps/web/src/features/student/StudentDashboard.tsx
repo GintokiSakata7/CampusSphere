@@ -1,0 +1,182 @@
+import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { Alert, Badge, Card, StatCard } from "../../components/ui/primitives.js";
+import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
+import { apiRequest } from "../../lib/api.js";
+
+interface StudentDashboardData {
+  profile: {
+    id: string;
+    roll_number: string;
+    department: string | null;
+    branch: string | null;
+    branch_code: string | null;
+    batch: string | null;
+    graduation_year: number | null;
+    placement_status: string;
+    primary_resume_file_id: string | null;
+    current_cgpa: string;
+    active_backlogs: number;
+  } | null;
+  radar: Array<{
+    drive_id: string;
+    title: string;
+    company_name: string;
+    job_type: string;
+    ctc_min: string | null;
+    ctc_max: string | null;
+    location: string | null;
+    work_mode: string;
+    registration_end_at: string | null;
+    is_eligible: boolean;
+    unmet_reasons: string[];
+    application_status: string | null;
+  }>;
+}
+
+export function StudentDashboard() {
+  const [data, setData] = useState<StudentDashboardData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [uploadMsg, setUploadMsg] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+
+  const load = useCallback(() => {
+    apiRequest<{ data: StudentDashboardData }>("/api/v1/dashboards/student")
+      .then((res) => setData(res.data))
+      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load student dashboard."));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function handleResumeUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setUploadMsg(null);
+    setUploading(true);
+    try {
+      const intent = await apiRequest<{ data: { file: { id: string }; upload_url: string } }>("/api/v1/files/upload-url", {
+        method: "POST",
+        body: JSON.stringify({
+          category: "resume",
+          filename: file.name,
+          mime_type: "application/pdf",
+          size_bytes: file.size,
+        }),
+      });
+
+      const putRes = await fetch(intent.data.upload_url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/pdf" },
+        body: file,
+      });
+      if (!putRes.ok) {
+        throw new Error(`Object storage upload failed (${putRes.status})`);
+      }
+
+      await apiRequest(`/api/v1/files/${intent.data.file.id}/confirm`, { method: "POST" });
+      await apiRequest("/api/v1/students/me/primary-resume", {
+        method: "POST",
+        body: JSON.stringify({ file_id: intent.data.file.id }),
+      });
+
+      setUploadMsg("Primary resume PDF uploaded and verified.");
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Resume upload failed.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  const p = data?.profile;
+  const eligibleCount = (data?.radar ?? []).filter((d) => d.is_eligible).length;
+
+  return (
+    <WorkspaceLayout navItems={[{ label: "Opportunity Radar", to: "/student" }]}>
+      <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-900">Student Placement Portal</h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            {p ? `${p.roll_number} • ${p.branch ?? ""} • ${p.batch ?? ""}` : "Your personalized opportunity radar."}
+          </p>
+        </div>
+        {p && <Badge tone={p.placement_status === "unplaced" ? "info" : "success"}>{p.placement_status}</Badge>}
+      </div>
+
+      {error && (
+        <div className="mb-4">
+          <Alert tone="danger">{error}</Alert>
+        </div>
+      )}
+      {uploadMsg && (
+        <div className="mb-4">
+          <Alert tone="success">{uploadMsg}</Alert>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+        <StatCard label="Verified CGPA" value={p?.current_cgpa ?? "—"} hint={`${p?.active_backlogs ?? 0} active backlogs`} />
+        <StatCard label="Eligible Open Drives" value={eligibleCount} />
+        <Card className="p-4">
+          <div className="text-xs font-medium text-slate-500">Primary Resume (PDF)</div>
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <Badge tone={p?.primary_resume_file_id ? "success" : "warn"}>
+              {p?.primary_resume_file_id ? "Ready" : "Not Uploaded"}
+            </Badge>
+            <label className="text-xs font-medium text-blue-900 hover:underline cursor-pointer">
+              {uploading ? "Uploading..." : "Upload PDF"}
+              <input
+                type="file"
+                accept="application/pdf"
+                disabled={uploading}
+                onChange={handleResumeUpload}
+                className="hidden"
+              />
+            </label>
+          </div>
+        </Card>
+      </div>
+
+      <Card className="overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200">
+          <h2 className="text-sm font-semibold text-slate-900">Placement Opportunity Radar</h2>
+        </div>
+        {(data?.radar ?? []).length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500">
+            No active placement drives have been published by your Placement Cell yet.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {data!.radar.map((d) => (
+              <div key={d.drive_id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="font-medium text-slate-900">
+                    {d.company_name} &mdash; {d.title}
+                  </div>
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    {d.job_type.replace("_", " ")} &bull; {d.work_mode}
+                    {d.location ? ` • ${d.location}` : ""}
+                  </div>
+                  {!d.is_eligible && d.unmet_reasons.length > 0 && (
+                    <div className="text-xs text-rose-700 mt-1">{d.unmet_reasons.join(" • ")}</div>
+                  )}
+                </div>
+                <div>
+                  {d.application_status ? (
+                    <Badge tone="success">Applied ({d.application_status})</Badge>
+                  ) : d.is_eligible ? (
+                    <Badge tone="info">Eligible</Badge>
+                  ) : (
+                    <Badge tone="danger">Ineligible</Badge>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+    </WorkspaceLayout>
+  );
+}

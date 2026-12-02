@@ -1,0 +1,464 @@
+import {
+  coordinatorScopes,
+  invitations,
+  platformUsers,
+  recruiters,
+  sessions,
+  tenantMemberships,
+  tenants,
+  users,
+} from "@campusbridge/db";
+import {
+  API_ERROR_CODES,
+  AcceptInvitationSchema,
+  LoginSchema,
+  PlatformLoginSchema,
+  type Role,
+} from "@campusbridge/shared";
+import { and, eq, gt, isNull } from "drizzle-orm";
+import { Hono } from "hono";
+import { generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from "../../lib/crypto.js";
+import { jsonError } from "../../lib/http.js";
+import { requireAuth } from "../../middleware/auth.js";
+import type { AppEnv } from "../../types.js";
+import { recordPlatformAudit, recordTenantAudit } from "../audit/service.js";
+
+export const authRouter = new Hono<AppEnv>();
+
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface InvitationMetadata {
+  is_primary_owner?: boolean;
+  full_name?: string;
+  company_id?: string;
+  designation?: string;
+  scopes?: Array<{
+    scope_type: string;
+    department_id?: string | null;
+    branch_id?: string | null;
+    academic_year_id?: string | null;
+    batch_id?: string | null;
+    class_section?: string | null;
+  }>;
+}
+
+/**
+ * Public college portal login for Student, Staff (TPO / Coordinator), and Recruiter.
+ * Super Admin accounts are deliberately rejected here and must use /auth/platform/login.
+ */
+authRouter.post("/login", async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = LoginSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid login credentials format.", parsed.error.flatten());
+  }
+
+  const db = c.get("db");
+  const { email, password, portal, tenant_slug } = parsed.data;
+
+  const [userRow] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+  if (!userRow || userRow.status !== "active") {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid email or password.");
+  }
+
+  const passwordValid = await verifyPassword(password, userRow.passwordHash);
+  if (!passwordValid) {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid email or password.");
+  }
+
+  const memberships = await db
+    .select({
+      membershipId: tenantMemberships.id,
+      tenantId: tenantMemberships.tenantId,
+      role: tenantMemberships.role,
+      isPrimaryOwner: tenantMemberships.isPrimaryOwner,
+      membershipStatus: tenantMemberships.status,
+      tenantName: tenants.name,
+      tenantSlug: tenants.slug,
+      tenantStatus: tenants.status,
+    })
+    .from(tenantMemberships)
+    .innerJoin(tenants, eq(tenantMemberships.tenantId, tenants.id))
+    .where(eq(tenantMemberships.userId, userRow.id));
+
+  const allowedRoles: ReadonlySet<string> =
+    portal === "student"
+      ? new Set(["student"])
+      : portal === "staff"
+        ? new Set(["tpo", "coordinator"])
+        : new Set(["recruiter"]);
+
+  const filtered = memberships.filter(
+    (m) => allowedRoles.has(m.role) && (!tenant_slug || m.tenantSlug === tenant_slug)
+  );
+
+  const selected = filtered[0];
+  if (!selected) {
+    return jsonError(
+      c,
+      403,
+      API_ERROR_CODES.FORBIDDEN,
+      portal === "student"
+        ? "No active student account found. Staff members should use the Staff sign-in tab."
+        : portal === "staff"
+          ? "No active TPO or Coordinator staff membership found for this email."
+          : "No authorized recruiter membership found for this email."
+    );
+  }
+
+  if (selected.tenantStatus !== "active" || selected.membershipStatus !== "active") {
+    return jsonError(c, 403, API_ERROR_CODES.TENANT_SUSPENDED, "Your institution or account is currently suspended.");
+  }
+
+  const rawToken = generateOpaqueToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+
+  await db.insert(sessions).values({
+    userId: userRow.id,
+    tokenHash,
+    expiresAt,
+  });
+
+  const scopes =
+    selected.role === "coordinator"
+      ? await db
+          .select({
+            scopeType: coordinatorScopes.scopeType,
+            departmentId: coordinatorScopes.departmentId,
+            branchId: coordinatorScopes.branchId,
+            academicYearId: coordinatorScopes.academicYearId,
+            batchId: coordinatorScopes.batchId,
+            classSection: coordinatorScopes.classSection,
+          })
+          .from(coordinatorScopes)
+          .where(
+            and(
+              eq(coordinatorScopes.tenantId, selected.tenantId),
+              eq(coordinatorScopes.membershipId, selected.membershipId)
+            )
+          )
+      : [];
+
+  await recordTenantAudit(db, {
+    tenantId: selected.tenantId,
+    actor: {
+      userId: userRow.id,
+      email: userRow.email,
+      role: selected.role as Role,
+      tenantId: selected.tenantId,
+      membershipId: selected.membershipId,
+      isPrimaryOwner: selected.isPrimaryOwner,
+    },
+    action: "auth.login",
+    resourceType: "session",
+    requestId: c.get("requestId"),
+  });
+
+  return c.json({
+    data: {
+      token: rawToken,
+      expires_at: expiresAt.toISOString(),
+      user: {
+        id: userRow.id,
+        email: userRow.email,
+        full_name: userRow.fullName,
+      },
+      membership: {
+        id: selected.membershipId,
+        tenant_id: selected.tenantId,
+        tenant_name: selected.tenantName,
+        tenant_slug: selected.tenantSlug,
+        role: selected.role,
+        is_primary_owner: selected.isPrimaryOwner,
+      },
+      coordinator_scopes: scopes,
+    },
+  });
+});
+
+/**
+ * Restricted Majin Studios Super Admin login route (never linked in college UI).
+ */
+authRouter.post("/platform/login", async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = PlatformLoginSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid login payload.", parsed.error.flatten());
+  }
+
+  const db = c.get("db");
+  const { email, password } = parsed.data;
+
+  const [row] = await db
+    .select({
+      user: users,
+      platformRole: platformUsers.platformRole,
+      platformActive: platformUsers.isActive,
+    })
+    .from(users)
+    .innerJoin(platformUsers, eq(users.id, platformUsers.userId))
+    .where(eq(users.email, email))
+    .limit(1);
+
+  if (!row || !row.platformActive || row.user.status !== "active") {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid credentials.");
+  }
+
+  const valid = await verifyPassword(password, row.user.passwordHash);
+  if (!valid) {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid credentials.");
+  }
+
+  const rawToken = generateOpaqueToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+
+  await db.insert(sessions).values({
+    userId: row.user.id,
+    tokenHash,
+    expiresAt,
+  });
+
+  await recordPlatformAudit(db, {
+    actorUserId: row.user.id,
+    action: "platform.login",
+    resourceType: "session",
+  });
+
+  return c.json({
+    data: {
+      token: rawToken,
+      expires_at: expiresAt.toISOString(),
+      user: {
+        id: row.user.id,
+        email: row.user.email,
+        full_name: row.user.fullName,
+      },
+      role: "super_admin",
+    },
+  });
+});
+
+authRouter.post("/logout", requireAuth, async (c) => {
+  const authHeader = c.req.header("Authorization");
+  const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+  if (bearer) {
+    const db = c.get("db");
+    const tokenHash = await sha256Hex(bearer);
+    await db.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.tokenHash, tokenHash));
+  }
+  return c.json({ data: { logged_out: true } });
+});
+
+authRouter.get("/invitations/:token", async (c) => {
+  const rawToken = c.req.param("token");
+  const db = c.get("db");
+  const tokenHash = await sha256Hex(rawToken);
+  const now = new Date();
+
+  const [inv] = await db
+    .select({
+      id: invitations.id,
+      email: invitations.email,
+      role: invitations.role,
+      metadata: invitations.metadata,
+      expiresAt: invitations.expiresAt,
+      tenantName: tenants.name,
+      tenantSlug: tenants.slug,
+    })
+    .from(invitations)
+    .innerJoin(tenants, eq(invitations.tenantId, tenants.id))
+    .where(and(eq(invitations.tokenHash, tokenHash), isNull(invitations.acceptedAt), gt(invitations.expiresAt, now)))
+    .limit(1);
+
+  if (!inv) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Invitation link is invalid or has expired.");
+  }
+
+  return c.json({
+    data: {
+      email: inv.email,
+      role: inv.role,
+      tenant_name: inv.tenantName,
+      tenant_slug: inv.tenantSlug,
+      metadata: inv.metadata,
+      expires_at: inv.expiresAt.toISOString(),
+    },
+  });
+});
+
+authRouter.post("/invitations/accept", async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = AcceptInvitationSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid activation payload.", parsed.error.flatten());
+  }
+
+  const db = c.get("db");
+  const { token, password, full_name, phone } = parsed.data;
+  const tokenHash = await sha256Hex(token);
+  const now = new Date();
+
+  const [inv] = await db
+    .select({
+      invitation: invitations,
+      tenantName: tenants.name,
+      tenantSlug: tenants.slug,
+    })
+    .from(invitations)
+    .innerJoin(tenants, eq(invitations.tenantId, tenants.id))
+    .where(and(eq(invitations.tokenHash, tokenHash), isNull(invitations.acceptedAt), gt(invitations.expiresAt, now)))
+    .limit(1);
+
+  if (!inv) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Invitation link is invalid, already used, or expired.");
+  }
+
+  const meta = (inv.invitation.metadata ?? {}) as InvitationMetadata;
+  const passwordHash = await hashPassword(password);
+  const sessionToken = generateOpaqueToken();
+  const sessionTokenHash = await sha256Hex(sessionToken);
+  const sessionExpiresAt = new Date(Date.now() + SESSION_TTL_MS);
+
+  const activated = await db.transaction(async (tx) => {
+    const [existingUser] = await tx
+      .select()
+      .from(users)
+      .where(eq(users.email, inv.invitation.email))
+      .limit(1);
+
+    const resolvedName = full_name?.trim() || meta.full_name || existingUser?.fullName || inv.invitation.email.split("@")[0] || "User";
+
+    const userRow = existingUser
+      ? (
+          await tx
+            .update(users)
+            .set({
+              passwordHash,
+              fullName: resolvedName,
+              phone: phone ?? existingUser.phone,
+              emailVerifiedAt: now,
+              status: "active",
+              updatedAt: now,
+            })
+            .where(eq(users.id, existingUser.id))
+            .returning()
+        )[0]!
+      : (
+          await tx
+            .insert(users)
+            .values({
+              email: inv.invitation.email,
+              passwordHash,
+              fullName: resolvedName,
+              phone: phone ?? null,
+              emailVerifiedAt: now,
+              status: "active",
+            })
+            .returning()
+        )[0]!;
+
+    const [membership] = await tx
+      .insert(tenantMemberships)
+      .values({
+        tenantId: inv.invitation.tenantId,
+        userId: userRow.id,
+        role: inv.invitation.role,
+        isPrimaryOwner: Boolean(meta.is_primary_owner && inv.invitation.role === "tpo"),
+        status: "active",
+      })
+      .onConflictDoUpdate({
+        target: [tenantMemberships.tenantId, tenantMemberships.userId, tenantMemberships.role],
+        set: { status: "active" },
+      })
+      .returning();
+
+    if (inv.invitation.role === "coordinator" && Array.isArray(meta.scopes) && meta.scopes.length > 0) {
+      for (const s of meta.scopes) {
+        await tx.insert(coordinatorScopes).values({
+          tenantId: inv.invitation.tenantId,
+          membershipId: membership!.id,
+          scopeType: s.scope_type,
+          departmentId: s.department_id ?? null,
+          branchId: s.branch_id ?? null,
+          academicYearId: s.academic_year_id ?? null,
+          batchId: s.batch_id ?? null,
+          classSection: s.class_section ?? null,
+        });
+      }
+    }
+
+    if (inv.invitation.role === "recruiter" && meta.company_id) {
+      await tx.insert(recruiters).values({
+        tenantId: inv.invitation.tenantId,
+        membershipId: membership!.id,
+        companyId: meta.company_id,
+        designation: meta.designation ?? null,
+      });
+    }
+
+    if (inv.invitation.role === "tpo" && meta.is_primary_owner) {
+      await tx
+        .update(tenants)
+        .set({ onboardingStage: "org_setup", updatedAt: now })
+        .where(eq(tenants.id, inv.invitation.tenantId));
+    }
+
+    await tx.update(invitations).set({ acceptedAt: now }).where(eq(invitations.id, inv.invitation.id));
+
+    await tx.insert(sessions).values({
+      userId: userRow.id,
+      tokenHash: sessionTokenHash,
+      expiresAt: sessionExpiresAt,
+    });
+
+    await recordTenantAudit(tx, {
+      tenantId: inv.invitation.tenantId,
+      actor: {
+        userId: userRow.id,
+        email: userRow.email,
+        role: inv.invitation.role as Role,
+        tenantId: inv.invitation.tenantId,
+        membershipId: membership!.id,
+        isPrimaryOwner: membership!.isPrimaryOwner,
+      },
+      action: "auth.invitation_accepted",
+      resourceType: "tenant_membership",
+      resourceId: membership!.id,
+      requestId: c.get("requestId"),
+    });
+
+    return { userRow, membership: membership! };
+  });
+
+  return c.json({
+    data: {
+      token: sessionToken,
+      expires_at: sessionExpiresAt.toISOString(),
+      user: {
+        id: activated.userRow.id,
+        email: activated.userRow.email,
+        full_name: activated.userRow.fullName,
+      },
+      membership: {
+        id: activated.membership.id,
+        tenant_id: activated.membership.tenantId,
+        tenant_name: inv.tenantName,
+        tenant_slug: inv.tenantSlug,
+        role: activated.membership.role,
+        is_primary_owner: activated.membership.isPrimaryOwner,
+      },
+      coordinator_scopes: meta.scopes ?? [],
+    },
+  });
+});
+
+authRouter.get("/me", requireAuth, (c) =>
+  c.json({
+    data: {
+      actor: c.get("actor"),
+      coordinator_scopes: c.get("coordinatorScopes") ?? [],
+    },
+  })
+);

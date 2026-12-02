@@ -17,6 +17,12 @@ DECLARE
     'student_academic_records',
     'semester_records',
     'student_custom_field_definitions',
+    'companies',
+    'recruiters',
+    'drives',
+    'recruiter_drive_assignments',
+    'drive_eligibility_rules',
+    'applications',
     'file_metadata',
     'file_access_logs',
     'audit_logs'

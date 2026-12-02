@@ -6,6 +6,25 @@ export const PaginationQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 
+export const LoginSchema = z.object({
+  email: z.string().trim().email().toLowerCase(),
+  password: z.string().min(8).max(128),
+  portal: z.enum(["student", "staff", "recruiter"]),
+  tenant_slug: z.string().trim().toLowerCase().optional(),
+});
+
+export const PlatformLoginSchema = z.object({
+  email: z.string().trim().email().toLowerCase(),
+  password: z.string().min(8).max(128),
+});
+
+export const AcceptInvitationSchema = z.object({
+  token: z.string().trim().min(16).max(256),
+  full_name: z.string().trim().min(2).max(120).optional(),
+  password: z.string().min(8, "Password must be at least 8 characters").max(128),
+  phone: z.string().trim().min(8).max(20).optional(),
+});
+
 export const CollegeRegistrationRequestSchema = z.object({
   college_name: z.string().trim().min(3).max(200),
   aishe_code: z.string().trim().min(2).max(50),
@@ -23,6 +42,13 @@ export const CollegeRegistrationRequestSchema = z.object({
 
 export const RejectCollegeRequestSchema = z.object({
   reason: z.string().trim().min(5).max(1000),
+});
+
+export const AcademicYearCreateSchema = z.object({
+  label: z.string().trim().min(4).max(24),
+  starts_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  ends_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  is_current: z.boolean().default(true),
 });
 
 export const DepartmentCreateSchema = z.object({
@@ -52,6 +78,18 @@ export const CoordinatorScopeInputSchema = z.object({
   class_section: z.string().trim().max(20).nullable().optional(),
 });
 
+export const InviteStaffSchema = z
+  .object({
+    email: z.string().trim().email().toLowerCase(),
+    full_name: z.string().trim().min(2).max(120),
+    role: z.enum(["tpo", "coordinator"]),
+    scopes: z.array(CoordinatorScopeInputSchema).default([]),
+  })
+  .refine((v) => v.role === "tpo" || v.scopes.length >= 1, {
+    message: "Coordinator invitations require at least one assigned scope.",
+    path: ["scopes"],
+  });
+
 export const InviteCoordinatorSchema = z.object({
   email: z.string().trim().email().toLowerCase(),
   full_name: z.string().trim().min(2).max(120),
@@ -71,6 +109,28 @@ export const StudentCreateSchema = z.object({
   active_backlogs: z.number().int().min(0).max(50).default(0),
   total_backlogs: z.number().int().min(0).max(100).default(0),
   custom_attributes: z.record(z.unknown()).default({}),
+});
+
+export const CompanyCreateSchema = z.object({
+  name: z.string().trim().min(2).max(160),
+  sector: z.string().trim().max(60).optional(),
+  tier: z.enum(["Core", "IT Services", "Product", "Startup", "PSU", "Analytics"]).default("Product"),
+  website: z.string().trim().url().optional(),
+});
+
+export const DriveCreateSchema = z.object({
+  company_id: z.string().uuid(),
+  academic_year_id: z.string().uuid(),
+  title: z.string().trim().min(2).max(180),
+  job_type: z.enum(["full_time", "internship", "internship_plus_ppo"]).default("full_time"),
+  ctc_min: z.number().min(0).optional(),
+  ctc_max: z.number().min(0).optional(),
+  stipend_monthly: z.number().min(0).optional(),
+  work_mode: z.enum(["onsite", "hybrid", "remote"]).default("onsite"),
+  location: z.string().trim().max(120).optional(),
+  registration_end_at: z.string().datetime().optional(),
+  min_cgpa: z.number().min(0).max(10).default(0),
+  max_active_backlogs: z.number().int().min(0).max(20).default(0),
 });
 
 export const FileUploadIntentSchema = z.object({

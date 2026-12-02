@@ -12,8 +12,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src",
     "test": "vitest run",
-    "db:generate": "drizzle-kit generate --config drizzle.config.ts",
+    "db:generate": "tsc -p tsconfig.json && drizzle-kit generate --config drizzle.config.ts",
     "db:migrate": "drizzle-kit migrate --config drizzle.config.ts",
+    "db:rls": "node src/apply-rls.mjs",
+    "db:seed-admin": "node src/seed-admin.mjs",
     "db:studio": "drizzle-kit studio --config drizzle.config.ts",
     "clean": "rimraf dist"
   },

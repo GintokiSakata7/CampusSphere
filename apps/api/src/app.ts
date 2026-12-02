@@ -5,10 +5,12 @@ import { cors } from "hono/cors";
 import { requestId } from "hono/request-id";
 import { secureHeaders } from "hono/secure-headers";
 import { jsonError } from "./lib/http.js";
-import { requireAuth } from "./middleware/auth.js";
+import { authRouter } from "./modules/auth/routes.js";
+import { dashboardsRouter } from "./modules/dashboards/routes.js";
 import { filesRouter } from "./modules/files/routes.js";
 import { orgRouter } from "./modules/org/routes.js";
 import { platformRouter } from "./modules/platform/routes.js";
+import { staffRouter } from "./modules/staff/routes.js";
 import { studentsRouter } from "./modules/students/routes.js";
 import type { AppEnv } from "./types.js";
 
@@ -67,18 +69,13 @@ app.get("/api/v1/health", (context) =>
 );
 
 const v1 = new Hono<AppEnv>();
-v1.get("/auth/me", requireAuth, (c) =>
-  c.json({
-    data: {
-      actor: c.get("actor"),
-      coordinator_scopes: c.get("coordinatorScopes") ?? [],
-    },
-  })
-);
+v1.route("/auth", authRouter);
 v1.route("/platform", platformRouter);
 v1.route("/org", orgRouter);
+v1.route("/staff", staffRouter);
 v1.route("/students", studentsRouter);
 v1.route("/files", filesRouter);
+v1.route("/dashboards", dashboardsRouter);
 
 app.route("/api/v1", v1);
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { hasPermission, type ActorContext } from "@campusbridge/shared";
+import { InviteStaffSchema, LoginSchema, hasPermission, type ActorContext } from "@campusbridge/shared";
+import { hashPassword, verifyPassword } from "./lib/crypto.js";
 import { isStudentInCoordinatorScopes } from "./middleware/rbac.js";
 import { matchesExpectedMagicBytes } from "./modules/files/storage.js";
 
@@ -36,7 +37,7 @@ const recruiter: ActorContext = {
   isPrimaryOwner: false,
 };
 
-describe("CampusBridge Permission Matrix & Scope Isolation", () => {
+describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
   it("restricts primary ownership transfer strictly to Primary TPO", () => {
     expect(hasPermission(primaryTpo, "org:ownership:transfer")).toBe(true);
     expect(hasPermission(additionalTpo, "org:ownership:transfer")).toBe(false);
@@ -73,6 +74,40 @@ describe("CampusBridge Permission Matrix & Scope Isolation", () => {
         scopes
       )
     ).toBe(false);
+  });
+
+  it("requires at least one assigned scope when inviting a Coordinator", () => {
+    const emptyCoord = InviteStaffSchema.safeParse({
+      email: "coord@college.edu.in",
+      full_name: "Coord One",
+      role: "coordinator",
+      scopes: [],
+    });
+    expect(emptyCoord.success).toBe(false);
+
+    const validAdditionalTpo = InviteStaffSchema.safeParse({
+      email: "tpo2@college.edu.in",
+      full_name: "TPO Two",
+      role: "tpo",
+      scopes: [],
+    });
+    expect(validAdditionalTpo.success).toBe(true);
+  });
+
+  it("rejects super_admin as a public portal login option", () => {
+    const attempt = LoginSchema.safeParse({
+      email: "admin@majinstudios.com",
+      password: "password123",
+      portal: "super_admin",
+    });
+    expect(attempt.success).toBe(false);
+  });
+
+  it("hashes and verifies passwords via WebCrypto PBKDF2", async () => {
+    const digest = await hashPassword("CampusBridge#2026");
+    expect(digest.startsWith("pbkdf2_sha256$")).toBe(true);
+    await expect(verifyPassword("CampusBridge#2026", digest)).resolves.toBe(true);
+    await expect(verifyPassword("WrongPassword", digest)).resolves.toBe(false);
   });
 
   it("rejects spoofed PDF uploads whose magic bytes do not start with %PDF", () => {

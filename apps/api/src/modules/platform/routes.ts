@@ -1,16 +1,18 @@
 import {
   collegeRegistrationRequests,
   invitations,
+  platformAuditLogs,
   tenantSettings,
   tenants,
 } from "@campusbridge/db";
 import {
+  API_ERROR_CODES,
   CollegeRegistrationRequestSchema,
-  ERROR_CODES,
   RejectCollegeRequestSchema,
 } from "@campusbridge/shared";
-import { desc, eq } from "drizzle-orm";
+import { count, desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
+import { generateOpaqueToken, sha256Hex } from "../../lib/crypto.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
@@ -32,7 +34,13 @@ platformRouter.post("/college-requests", async (c) => {
   const raw = await c.req.json().catch(() => null);
   const parsed = CollegeRegistrationRequestSchema.safeParse(raw);
   if (!parsed.success) {
-    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid college registration payload.", parsed.error.flatten());
+    return jsonError(
+      c,
+      422,
+      API_ERROR_CODES.VALIDATION_ERROR,
+      "Invalid college registration payload.",
+      parsed.error.flatten()
+    );
   }
 
   const db = c.get("db");
@@ -45,7 +53,12 @@ platformRouter.post("/college-requests", async (c) => {
     .limit(1);
 
   if (existing.length > 0) {
-    return jsonError(c, 409, ERROR_CODES.CONFLICT, "A college registration request with this AISHE code already exists.");
+    return jsonError(
+      c,
+      409,
+      API_ERROR_CODES.CONFLICT,
+      "A college registration request with this AISHE code already exists."
+    );
   }
 
   const [created] = await db
@@ -67,6 +80,46 @@ platformRouter.post("/college-requests", async (c) => {
 });
 
 platformRouter.use("/*", requireAuth);
+
+platformRouter.get("/overview", requirePermission("platform:tenants:manage"), async (c) => {
+  const db = c.get("db");
+  const [totalTenants] = await db.select({ value: count() }).from(tenants);
+  const [activeTenants] = await db
+    .select({ value: count() })
+    .from(tenants)
+    .where(eq(tenants.status, "active"));
+  const [pendingReqs] = await db
+    .select({ value: count() })
+    .from(collegeRegistrationRequests)
+    .where(eq(collegeRegistrationRequests.status, "submitted"));
+
+  const requests = await db
+    .select()
+    .from(collegeRegistrationRequests)
+    .orderBy(desc(collegeRegistrationRequests.createdAt))
+    .limit(25);
+
+  const tenantRows = await db.select().from(tenants).orderBy(desc(tenants.createdAt)).limit(25);
+
+  const auditRows = await db
+    .select()
+    .from(platformAuditLogs)
+    .orderBy(desc(platformAuditLogs.createdAt))
+    .limit(15);
+
+  return c.json({
+    data: {
+      metrics: {
+        total_tenants: totalTenants?.value ?? 0,
+        active_tenants: activeTenants?.value ?? 0,
+        pending_requests: pendingReqs?.value ?? 0,
+      },
+      requests,
+      tenants: tenantRows,
+      audit_logs: auditRows,
+    },
+  });
+});
 
 platformRouter.get("/college-requests", requirePermission("platform:tenants:manage"), async (c) => {
   const db = c.get("db");
@@ -90,17 +143,14 @@ platformRouter.post("/college-requests/:id/approve", requirePermission("platform
     .limit(1);
 
   if (!reqRow) {
-    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "College registration request not found.");
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "College registration request not found.");
   }
   if (reqRow.status === "approved") {
-    return jsonError(c, 409, ERROR_CODES.CONFLICT, "College registration request is already approved.");
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, "College registration request is already approved.");
   }
 
-  const rawToken = crypto.randomUUID() + crypto.randomUUID().replace(/-/g, "");
-  const tokenDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawToken));
-  const tokenHash = Array.from(new Uint8Array(tokenDigest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  const rawToken = generateOpaqueToken();
+  const tokenHash = await sha256Hex(rawToken);
   const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
 
   const result = await db.transaction(async (tx) => {
@@ -158,6 +208,7 @@ platformRouter.post("/college-requests/:id/approve", requirePermission("platform
     data: {
       tenant: result,
       primary_tpo_invite_expires_at: expiresAt.toISOString(),
+      activation_path: `/activate?token=${rawToken}`,
     },
   });
 });
@@ -167,7 +218,7 @@ platformRouter.post("/college-requests/:id/reject", requirePermission("platform:
   const raw = await c.req.json().catch(() => null);
   const parsed = RejectCollegeRequestSchema.safeParse(raw);
   if (!parsed.success) {
-    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Rejection reason is required.", parsed.error.flatten());
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Rejection reason is required.", parsed.error.flatten());
   }
 
   const actor = c.get("actor")!;
@@ -185,7 +236,7 @@ platformRouter.post("/college-requests/:id/reject", requirePermission("platform:
     .returning();
 
   if (!updated) {
-    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "College registration request not found.");
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "College registration request not found.");
   }
 
   await recordPlatformAudit(db, {
@@ -211,12 +262,38 @@ platformRouter.post("/tenants/:id/suspend", requirePermission("platform:tenants:
     .returning();
 
   if (!updated) {
-    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Tenant not found.");
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Tenant not found.");
   }
 
   await recordPlatformAudit(db, {
     actorUserId: actor.userId,
     action: "platform.tenant_suspended",
+    targetTenantId: tenantId,
+    resourceType: "tenant",
+    resourceId: tenantId,
+  });
+
+  return c.json({ data: updated });
+});
+
+platformRouter.post("/tenants/:id/reactivate", requirePermission("platform:tenants:manage"), async (c) => {
+  const tenantId = c.req.param("id");
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const [updated] = await db
+    .update(tenants)
+    .set({ status: "active", updatedAt: new Date() })
+    .where(eq(tenants.id, tenantId))
+    .returning();
+
+  if (!updated) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Tenant not found.");
+  }
+
+  await recordPlatformAudit(db, {
+    actorUserId: actor.userId,
+    action: "platform.tenant_reactivated",
     targetTenantId: tenantId,
     resourceType: "tenant",
     resourceId: tenantId,

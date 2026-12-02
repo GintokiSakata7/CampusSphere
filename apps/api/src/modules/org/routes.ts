@@ -1,9 +1,10 @@
-import { batches, branches, departments, withTenantTx } from "@campusbridge/db";
+import { academicYears, batches, branches, departments, withTenantTx } from "@campusbridge/db";
 import {
+  API_ERROR_CODES,
+  AcademicYearCreateSchema,
   BatchCreateSchema,
   BranchCreateSchema,
   DepartmentCreateSchema,
-  ERROR_CODES,
 } from "@campusbridge/shared";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
@@ -16,6 +17,52 @@ import { recordTenantAudit } from "../audit/service.js";
 export const orgRouter = new Hono<AppEnv>();
 
 orgRouter.use("/*", requireAuth);
+
+orgRouter.get("/academic-years", requirePermission("org:structure:read"), async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const rows = await withTenantTx(db, actor.tenantId!, (tx) =>
+    tx.select().from(academicYears).where(eq(academicYears.tenantId, actor.tenantId!))
+  );
+  return c.json({ data: rows });
+});
+
+orgRouter.post("/academic-years", requirePermission("org:structure:write"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = AcademicYearCreateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid academic year input.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [row] = await tx
+      .insert(academicYears)
+      .values({
+        tenantId: actor.tenantId!,
+        label: parsed.data.label,
+        startsOn: parsed.data.starts_on,
+        endsOn: parsed.data.ends_on,
+        isCurrent: parsed.data.is_current,
+      })
+      .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "org.academic_year_created",
+      resourceType: "academic_year",
+      resourceId: row?.id,
+      newState: row,
+      requestId: c.get("requestId"),
+    });
+    return row;
+  });
+
+  return c.json({ data: created }, 201);
+});
 
 orgRouter.get("/departments", requirePermission("org:structure:read"), async (c) => {
   const actor = c.get("actor")!;
@@ -30,7 +77,7 @@ orgRouter.post("/departments", requirePermission("org:structure:write"), async (
   const raw = await c.req.json().catch(() => null);
   const parsed = DepartmentCreateSchema.safeParse(raw);
   if (!parsed.success) {
-    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid department input.", parsed.error.flatten());
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid department input.", parsed.error.flatten());
   }
 
   const actor = c.get("actor")!;
@@ -74,7 +121,7 @@ orgRouter.post("/branches", requirePermission("org:structure:write"), async (c) 
   const raw = await c.req.json().catch(() => null);
   const parsed = BranchCreateSchema.safeParse(raw);
   if (!parsed.success) {
-    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid branch input.", parsed.error.flatten());
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid branch input.", parsed.error.flatten());
   }
 
   const actor = c.get("actor")!;
@@ -107,11 +154,20 @@ orgRouter.post("/branches", requirePermission("org:structure:write"), async (c) 
   return c.json({ data: created }, 201);
 });
 
+orgRouter.get("/batches", requirePermission("org:structure:read"), async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const rows = await withTenantTx(db, actor.tenantId!, (tx) =>
+    tx.select().from(batches).where(eq(batches.tenantId, actor.tenantId!))
+  );
+  return c.json({ data: rows });
+});
+
 orgRouter.post("/batches", requirePermission("org:structure:write"), async (c) => {
   const raw = await c.req.json().catch(() => null);
   const parsed = BatchCreateSchema.safeParse(raw);
   if (!parsed.success) {
-    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid batch input.", parsed.error.flatten());
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid batch input.", parsed.error.flatten());
   }
 
   const actor = c.get("actor")!;

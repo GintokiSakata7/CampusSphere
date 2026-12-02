@@ -10,7 +10,7 @@ import {
   CollegeRegistrationRequestSchema,
   RejectCollegeRequestSchema,
 } from "@campusbridge/shared";
-import { count, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { generateOpaqueToken, sha256Hex } from "../../lib/crypto.js";
 import { jsonError } from "../../lib/http.js";
@@ -18,6 +18,8 @@ import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordPlatformAudit } from "../audit/service.js";
+import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
+import { buildCollegeRejectedEmail, buildPrimaryTpoAcceptedEmail } from "../notifications/templates.js";
 
 function toSlug(name: string): string {
   return name
@@ -204,13 +206,92 @@ platformRouter.post("/college-requests/:id/approve", requirePermission("platform
     return tenant;
   });
 
+  const activationPath = `/activate?token=${rawToken}`;
+  const emailPayload = buildPrimaryTpoAcceptedEmail({
+    collegeName: reqRow.collegeName,
+    aisheCode: reqRow.aisheCode,
+    tpoName: reqRow.tpoName,
+    activationUrl: buildPublicAppUrl(c.env, activationPath),
+  });
+  const emailDelivery = await sendTrackedEmail(db, c.env, {
+    tenantId: result.id,
+    to: reqRow.tpoEmail,
+    templateKey: "platform.primary_tpo_accepted",
+    ...emailPayload,
+  });
+
   return c.json({
     data: {
       tenant: result,
       primary_tpo_invite_expires_at: expiresAt.toISOString(),
-      activation_path: `/activate?token=${rawToken}`,
+      activation_path: activationPath,
+      email_delivery: emailDelivery,
     },
   });
+});
+
+platformRouter.post("/tenants/:id/resend-tpo-invite", requirePermission("platform:tenants:manage"), async (c) => {
+  const tenantId = c.req.param("id");
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const [tenantRow] = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  if (!tenantRow || !tenantRow.requestId) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Tenant or original registration request not found.");
+  }
+
+  const [reqRow] = await db
+    .select()
+    .from(collegeRegistrationRequests)
+    .where(eq(collegeRegistrationRequests.id, tenantRow.requestId))
+    .limit(1);
+
+  if (!reqRow) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Original TPO contact not found.");
+  }
+
+  const rawToken = generateOpaqueToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(invitations)
+      .where(
+        and(
+          eq(invitations.tenantId, tenantRow.id),
+          eq(invitations.email, reqRow.tpoEmail),
+          eq(invitations.role, "tpo"),
+          isNull(invitations.acceptedAt)
+        )
+      );
+
+    await tx.insert(invitations).values({
+      tenantId: tenantRow.id,
+      email: reqRow.tpoEmail,
+      role: "tpo",
+      tokenHash,
+      metadata: { is_primary_owner: true, full_name: reqRow.tpoName },
+      expiresAt,
+      invitedBy: actor.userId,
+    });
+  });
+
+  const activationPath = `/activate?token=${rawToken}`;
+  const emailPayload = buildPrimaryTpoAcceptedEmail({
+    collegeName: reqRow.collegeName,
+    aisheCode: reqRow.aisheCode,
+    tpoName: reqRow.tpoName,
+    activationUrl: buildPublicAppUrl(c.env, activationPath),
+  });
+  const emailDelivery = await sendTrackedEmail(db, c.env, {
+    tenantId: tenantRow.id,
+    to: reqRow.tpoEmail,
+    templateKey: "platform.primary_tpo_accepted_resend",
+    ...emailPayload,
+  });
+
+  return c.json({ data: { activation_path: activationPath, email_delivery: emailDelivery } });
 });
 
 platformRouter.post("/college-requests/:id/reject", requirePermission("platform:tenants:manage"), async (c) => {
@@ -247,7 +328,18 @@ platformRouter.post("/college-requests/:id/reject", requirePermission("platform:
     reason: parsed.data.reason,
   });
 
-  return c.json({ data: updated });
+  const emailPayload = buildCollegeRejectedEmail({
+    collegeName: updated.collegeName,
+    tpoName: updated.tpoName,
+    reason: parsed.data.reason,
+  });
+  const emailDelivery = await sendTrackedEmail(db, c.env, {
+    to: updated.tpoEmail,
+    templateKey: "platform.college_rejected",
+    ...emailPayload,
+  });
+
+  return c.json({ data: { request: updated, email_delivery: emailDelivery } });
 });
 
 platformRouter.post("/tenants/:id/suspend", requirePermission("platform:tenants:manage"), async (c) => {

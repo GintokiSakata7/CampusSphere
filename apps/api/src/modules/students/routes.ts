@@ -3,6 +3,7 @@ import {
   studentAcademicRecords,
   studentProfiles,
   tenantMemberships,
+  tenants,
   users,
   withTenantTx,
 } from "@campusbridge/db";
@@ -16,6 +17,8 @@ import { requireAuth } from "../../middleware/auth.js";
 import { isStudentInCoordinatorScopes, requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
+import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
+import { buildStudentInviteEmail } from "../notifications/templates.js";
 
 export const studentsRouter = new Hono<AppEnv>();
 
@@ -97,21 +100,52 @@ studentsRouter.get("/:id", async (c) => {
   return c.json({ data: student });
 });
 
-studentsRouter.post("/", requirePermission("students:write_all"), async (c) => {
+studentsRouter.post("/", async (c) => {
+  const actor = c.get("actor")!;
+  const canWriteAll = hasPermission(actor, "students:write_all");
+  const canWriteScoped = hasPermission(actor, "students:write_scoped");
+
+  if (!canWriteAll && !canWriteScoped) {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Not authorized to add students.");
+  }
+
   const raw = await c.req.json().catch(() => null);
   const parsed = StudentCreateSchema.safeParse(raw);
   if (!parsed.success) {
     return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid student payload.", parsed.error.flatten());
   }
 
-  const actor = c.get("actor")!;
-  const db = c.get("db");
   const input = parsed.data;
+  if (!canWriteAll) {
+    const scopes = c.get("coordinatorScopes") ?? [];
+    const inScope = isStudentInCoordinatorScopes(
+      {
+        departmentId: input.department_id,
+        branchId: input.branch_id,
+        batchId: input.batch_id,
+        classSection: input.class_section ?? null,
+      },
+      scopes
+    );
+    if (!inScope) {
+      return jsonError(
+        c,
+        403,
+        ERROR_CODES.OUT_OF_SCOPE,
+        "Coordinators can only add students within their assigned department, branch, or batch scope."
+      );
+    }
+  }
+
+  const db = c.get("db");
   const rawToken = generateOpaqueToken();
   const tokenHash = await sha256Hex(rawToken);
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
+    const [inviterRow] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
+
     const [existingUser] = await tx.select().from(users).where(eq(users.email, input.email)).limit(1);
     const userId =
       existingUser?.id ??
@@ -159,7 +193,8 @@ studentsRouter.post("/", requirePermission("students:write_all"), async (c) => {
       verifiedBy: actor.userId,
     });
 
-    if (!existingUser?.passwordHash) {
+    const needsActivation = !existingUser?.passwordHash;
+    if (needsActivation) {
       await tx.insert(invitations).values({
         tenantId: actor.tenantId!,
         email: input.email,
@@ -183,11 +218,42 @@ studentsRouter.post("/", requirePermission("students:write_all"), async (c) => {
 
     return {
       profile,
-      activation_path: existingUser?.passwordHash ? null : `/activate?token=${rawToken}`,
+      needsActivation,
+      collegeName: tenantRow?.name ?? "Your Institution",
+      inviterName: inviterRow?.fullName ?? actor.email,
     };
   });
 
-  return c.json({ data: created }, 201);
+  let activationPath: string | null = null;
+  let emailDelivery = null;
+
+  if (created.needsActivation) {
+    activationPath = `/activate?token=${rawToken}`;
+    const emailPayload = buildStudentInviteEmail({
+      collegeName: created.collegeName,
+      studentName: input.full_name,
+      rollNumber: input.roll_number,
+      inviterName: created.inviterName,
+      activationUrl: buildPublicAppUrl(c.env, activationPath),
+    });
+    emailDelivery = await sendTrackedEmail(db, c.env, {
+      tenantId: actor.tenantId!,
+      to: input.email,
+      templateKey: "student.account_invited",
+      ...emailPayload,
+    });
+  }
+
+  return c.json(
+    {
+      data: {
+        profile: created.profile,
+        activation_path: activationPath,
+        email_delivery: emailDelivery,
+      },
+    },
+    201
+  );
 });
 
 const AttachResumeSchema = z.object({

@@ -82,25 +82,49 @@ export function StaffPage() {
         : [];
 
     try {
-      const res = await apiRequest<{ data: { activation_path: string; invitation: { email: string; role: string } } }>(
-        "/api/v1/staff/invite",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            email: String(fd.get("email")),
-            full_name: String(fd.get("full_name")),
-            role,
-            scopes,
-          }),
-        }
-      );
+      const res = await apiRequest<{
+        data: {
+          activation_path: string;
+          invitation: { email: string; role: string };
+          email_delivery: { status: string; error: string | null };
+        };
+      }>("/api/v1/staff/invite", {
+        method: "POST",
+        body: JSON.stringify({
+          email: String(fd.get("email")),
+          full_name: String(fd.get("full_name")),
+          role,
+          scopes,
+        }),
+      });
+      const mailNote =
+        res.data.email_delivery.status === "sent"
+          ? "Invitation email sent."
+          : `Email ${res.data.email_delivery.status} (${res.data.email_delivery.error ?? "set RESEND_API_KEY"}).`;
       setInviteNotice(
-        `Invited ${res.data.invitation.email} (${res.data.invitation.role}). Activation URL: ${window.location.origin}${res.data.activation_path}`
+        `Invited ${res.data.invitation.email} (${res.data.invitation.role}). ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`
       );
       form.reset();
       load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to send staff invitation.");
+    }
+  }
+
+  async function handleResendInvite(invId: string, email: string) {
+    setError(null);
+    setInviteNotice(null);
+    try {
+      const res = await apiRequest<{
+        data: { activation_path: string; email_delivery: { status: string; error: string | null } };
+      }>(`/api/v1/staff/invitations/${invId}/resend`, { method: "POST" });
+      const mailNote =
+        res.data.email_delivery.status === "sent"
+          ? "Fresh invitation email sent."
+          : `Email ${res.data.email_delivery.status}.`;
+      setInviteNotice(`${email}: ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to resend invitation.");
     }
   }
 
@@ -258,13 +282,19 @@ export function StaffPage() {
           {pending.length > 0 && (
             <div className="px-4 py-3 border-t border-slate-200 bg-slate-50">
               <div className="text-xs font-medium text-slate-600 mb-1.5">Pending Staff Invitations</div>
-              <ul className="text-xs text-slate-600 space-y-1">
+              <ul className="text-xs text-slate-600 space-y-1.5">
                 {pending.map((p) => (
-                  <li key={p.id} className="flex justify-between">
+                  <li key={p.id} className="flex items-center justify-between gap-2">
                     <span>
-                      {p.email} ({p.role})
+                      {p.email} ({p.role}) &bull; Expires {new Date(p.expiresAt).toLocaleDateString()}
                     </span>
-                    <span className="text-slate-400">Expires {new Date(p.expiresAt).toLocaleDateString()}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleResendInvite(p.id, p.email)}
+                      className="text-blue-900 font-medium hover:underline cursor-pointer"
+                    >
+                      Resend Email
+                    </button>
                   </li>
                 ))}
               </ul>

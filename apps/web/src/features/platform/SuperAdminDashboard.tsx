@@ -52,16 +52,40 @@ export function SuperAdminDashboard() {
     setError(null);
     setActivationNotice(null);
     try {
-      const res = await apiRequest<{ data: { activation_path: string; tenant: { name: string } } }>(
-        `/api/v1/platform/college-requests/${id}/approve`,
-        { method: "POST" }
-      );
-      setActivationNotice(
-        `Approved ${res.data.tenant.name}. Primary TPO activation URL: ${window.location.origin}${res.data.activation_path}`
-      );
+      const res = await apiRequest<{
+        data: {
+          activation_path: string;
+          tenant: { name: string };
+          email_delivery: { status: string; error: string | null };
+        };
+      }>(`/api/v1/platform/college-requests/${id}/approve`, { method: "POST" });
+      const url = `${window.location.origin}${res.data.activation_path}`;
+      const mailNote =
+        res.data.email_delivery.status === "sent"
+          ? "Activation email sent to Primary TPO."
+          : `Email ${res.data.email_delivery.status} (${res.data.email_delivery.error ?? "configure RESEND_API_KEY"}).`;
+      setActivationNotice(`Approved ${res.data.tenant.name}. ${mailNote} Link: ${url}`);
       load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Approval failed.");
+    }
+  }
+
+  async function handleResendTpoInvite(tenantId: string, tenantName: string) {
+    setError(null);
+    setActivationNotice(null);
+    try {
+      const res = await apiRequest<{
+        data: { activation_path: string; email_delivery: { status: string; error: string | null } };
+      }>(`/api/v1/platform/tenants/${tenantId}/resend-tpo-invite`, { method: "POST" });
+      const url = `${window.location.origin}${res.data.activation_path}`;
+      const mailNote =
+        res.data.email_delivery.status === "sent"
+          ? "Fresh activation email sent."
+          : `Email ${res.data.email_delivery.status}.`;
+      setActivationNotice(`${tenantName}: ${mailNote} Link: ${url}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Resend failed.");
     }
   }
 
@@ -202,7 +226,12 @@ export function SuperAdminDashboard() {
                   <td className="px-4 py-3">
                     <Badge tone={t.status === "active" ? "success" : "danger"}>{t.status}</Badge>
                   </td>
-                  <td className="px-4 py-3 text-right">
+                  <td className="px-4 py-3 text-right space-x-2">
+                    {t.onboardingStage === "tpo_invited" && (
+                      <Button variant="secondary" onClick={() => handleResendTpoInvite(t.id, t.name)}>
+                        Resend TPO Invite
+                      </Button>
+                    )}
                     <Button
                       variant={t.status === "active" ? "danger" : "secondary"}
                       onClick={() => toggleTenantStatus(t)}

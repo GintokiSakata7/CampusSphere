@@ -56,7 +56,12 @@ export function StudentsPage() {
     setNotice(null);
     const fd = new FormData(form);
     try {
-      const res = await apiRequest<{ data: { activation_path: string | null } }>("/api/v1/students", {
+      const res = await apiRequest<{
+        data: {
+          activation_path: string | null;
+          email_delivery: { status: string; error: string | null } | null;
+        };
+      }>("/api/v1/students", {
         method: "POST",
         body: JSON.stringify({
           roll_number: String(fd.get("roll_number")),
@@ -69,11 +74,15 @@ export function StudentsPage() {
           active_backlogs: Number(fd.get("active_backlogs")),
         }),
       });
-      setNotice(
-        res.data.activation_path
-          ? `Student added. Activation URL: ${window.location.origin}${res.data.activation_path}`
-          : "Student added."
-      );
+      if (res.data.activation_path) {
+        const mailNote =
+          res.data.email_delivery?.status === "sent"
+            ? "Activation email sent to student."
+            : `Email ${res.data.email_delivery?.status ?? "skipped"}.`;
+        setNotice(`Student added. ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`);
+      } else {
+        setNotice("Student added.");
+      }
       form.reset();
       load();
     } catch (err) {

@@ -2,6 +2,7 @@ import {
   coordinatorScopes,
   invitations,
   tenantMemberships,
+  tenants,
   users,
   withTenantTx,
 } from "@campusbridge/db";
@@ -19,6 +20,8 @@ import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
+import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
+import { buildStaffInviteEmail } from "../notifications/templates.js";
 
 export const staffRouter = new Hono<AppEnv>();
 
@@ -102,6 +105,9 @@ staffRouter.post("/invite", async (c) => {
   const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
+    const [inviterRow] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
+
     const [inv] = await tx
       .insert(invitations)
       .values({
@@ -129,23 +135,121 @@ staffRouter.post("/invite", async (c) => {
       requestId: c.get("requestId"),
     });
 
-    return inv!;
+    return {
+      inv: inv!,
+      collegeName: tenantRow?.name ?? "Your Institution",
+      inviterName: inviterRow?.fullName ?? actor.email,
+    };
+  });
+
+  const activationPath = `/activate?token=${rawToken}`;
+  const scopeSummary =
+    input.role === "coordinator" ? input.scopes.map((s) => s.scope_type.replace("_", " ")).join(", ") : undefined;
+
+  const emailPayload = buildStaffInviteEmail({
+    collegeName: created.collegeName,
+    inviteeName: input.full_name,
+    inviterName: created.inviterName,
+    role: input.role,
+    scopeSummary,
+    activationUrl: buildPublicAppUrl(c.env, activationPath),
+  });
+
+  const emailDelivery = await sendTrackedEmail(db, c.env, {
+    tenantId: actor.tenantId!,
+    to: input.email,
+    templateKey: input.role === "tpo" ? "staff.additional_tpo_invited" : "staff.coordinator_invited",
+    ...emailPayload,
   });
 
   return c.json(
     {
       data: {
         invitation: {
-          id: created.id,
-          email: created.email,
-          role: created.role,
-          expires_at: created.expiresAt.toISOString(),
+          id: created.inv.id,
+          email: created.inv.email,
+          role: created.inv.role,
+          expires_at: created.inv.expiresAt.toISOString(),
         },
-        activation_path: `/activate?token=${rawToken}`,
+        activation_path: activationPath,
+        email_delivery: emailDelivery,
       },
     },
     201
   );
+});
+
+staffRouter.post("/invitations/:id/resend", async (c) => {
+  const invitationId = c.req.param("id");
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const rawToken = generateOpaqueToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+
+  const updated = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
+    const [inviterRow] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
+
+    const [row] = await tx
+      .update(invitations)
+      .set({ tokenHash, expiresAt })
+      .where(
+        and(
+          eq(invitations.tenantId, actor.tenantId!),
+          eq(invitations.id, invitationId),
+          isNull(invitations.acceptedAt)
+        )
+      )
+      .returning();
+
+    if (!row) return null;
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "staff.invitation_resent",
+      resourceType: "invitation",
+      resourceId: row.id,
+      requestId: c.get("requestId"),
+    });
+
+    return {
+      row,
+      collegeName: tenantRow?.name ?? "Your Institution",
+      inviterName: inviterRow?.fullName ?? actor.email,
+    };
+  });
+
+  if (!updated) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Pending staff invitation not found.");
+  }
+
+  const meta = (updated.row.metadata ?? {}) as { full_name?: string; scopes?: Array<{ scope_type: string }> };
+  const role = updated.row.role === "tpo" ? "tpo" : "coordinator";
+  const activationPath = `/activate?token=${rawToken}`;
+  const scopeSummary =
+    role === "coordinator" && Array.isArray(meta.scopes)
+      ? meta.scopes.map((s) => s.scope_type.replace("_", " ")).join(", ")
+      : undefined;
+
+  const emailPayload = buildStaffInviteEmail({
+    collegeName: updated.collegeName,
+    inviteeName: meta.full_name ?? updated.row.email,
+    inviterName: updated.inviterName,
+    role,
+    scopeSummary,
+    activationUrl: buildPublicAppUrl(c.env, activationPath),
+  });
+
+  const emailDelivery = await sendTrackedEmail(db, c.env, {
+    tenantId: actor.tenantId!,
+    to: updated.row.email,
+    templateKey: "staff.invitation_resent",
+    ...emailPayload,
+  });
+
+  return c.json({ data: { activation_path: activationPath, email_delivery: emailDelivery } });
 });
 
 const UpdateScopesSchema = z.object({

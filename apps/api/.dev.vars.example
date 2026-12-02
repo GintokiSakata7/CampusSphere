@@ -9,3 +9,8 @@ S3_REGION=us-east-1
 S3_BUCKET=campusbridge-files
 S3_ACCESS_KEY_ID=your-s3-access-key
 S3_SECRET_ACCESS_KEY=your-s3-secret-key
+
+# Transactional Email (Resend free tier: 3,000 emails/month)
+RESEND_API_KEY=re_your_resend_api_key
+EMAIL_FROM="CampusBridge <onboarding@resend.dev>"
+EMAIL_REPLY_TO=majinstudios03@gmail.com

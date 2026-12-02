@@ -101,3 +101,20 @@ export const platformAuditLogs = pgTable(
   },
   (t) => [index("idx_platform_audit_created").on(t.createdAt)]
 );
+
+export const emailLogs = pgTable(
+  "email_logs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "set null" }),
+    recipientEmail: varchar("recipient_email", { length: 255 }).notNull(),
+    templateKey: varchar("template_key", { length: 60 }).notNull(),
+    subject: text("subject").notNull(),
+    provider: varchar("provider", { length: 30 }).notNull().default("resend"),
+    providerMessageId: text("provider_message_id"),
+    status: varchar("status", { length: 20 }).notNull(),
+    errorMessage: text("error_message"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_email_logs_recipient_created").on(t.recipientEmail, t.createdAt)]
+);

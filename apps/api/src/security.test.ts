@@ -3,6 +3,7 @@ import { InviteStaffSchema, LoginSchema, hasPermission, type ActorContext } from
 import { hashPassword, verifyPassword } from "./lib/crypto.js";
 import { isStudentInCoordinatorScopes } from "./middleware/rbac.js";
 import { matchesExpectedMagicBytes } from "./modules/files/storage.js";
+import { buildPrimaryTpoAcceptedEmail, buildStaffInviteEmail, buildStudentInviteEmail } from "./modules/notifications/templates.js";
 
 const primaryTpo: ActorContext = {
   userId: "u1",
@@ -115,5 +116,41 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
     const spoofedExe = new Uint8Array([0x4d, 0x5a, 0x90, 0x00]);
     expect(matchesExpectedMagicBytes("application/pdf", validPdf)).toBe(true);
     expect(matchesExpectedMagicBytes("application/pdf", spoofedExe)).toBe(false);
+  });
+
+  it("escapes HTML and renders activation URLs cleanly in ClickUp-style invitation emails", () => {
+    const tpoMail = buildPrimaryTpoAcceptedEmail({
+      collegeName: "ABC <Tech>",
+      aisheCode: "C-101",
+      tpoName: "Dr. Rao",
+      activationUrl: "https://app.example.com/activate?token=abc",
+    });
+    expect(tpoMail.html).toContain("ABC &lt;Tech&gt;");
+    expect(tpoMail.html).toContain("https://app.example.com/activate?token=abc");
+
+    const staffMail = buildStaffInviteEmail({
+      collegeName: "ABC Tech",
+      inviteeName: "Prof. Nair",
+      inviterName: "Dr. Rao",
+      role: "coordinator",
+      scopeSummary: "department",
+      activationUrl: "https://app.example.com/activate?token=def",
+    });
+    expect(staffMail.subject).toContain("Placement Coordinator");
+    expect(staffMail.text).toContain("Assigned Scope: department");
+
+    const stuMail = buildStudentInviteEmail({
+      collegeName: "ABC Tech",
+      studentName: "Diya",
+      rollNumber: "23CS01",
+      inviterName: "Prof. Nair",
+      activationUrl: "https://app.example.com/activate?token=ghi",
+    });
+    expect(stuMail.html).toContain("23CS01");
+  });
+
+  it("grants coordinators scoped student creation but never college-wide writes", () => {
+    expect(hasPermission(coordinator, "students:write_scoped")).toBe(true);
+    expect(hasPermission(coordinator, "students:write_all")).toBe(false);
   });
 });

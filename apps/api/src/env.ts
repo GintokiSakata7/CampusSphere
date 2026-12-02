@@ -17,5 +17,7 @@ export interface Bindings {
   AWS_SECRET_ACCESS_KEY?: string;
   TOKEN_ENCRYPTION_KEY?: string;
   RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
+  EMAIL_REPLY_TO?: string;
   GROQ_API_KEY?: string;
 }

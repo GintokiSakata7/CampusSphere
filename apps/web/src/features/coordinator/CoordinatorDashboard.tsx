@@ -137,10 +137,10 @@ export function CoordinatorDashboard() {
           <p className="text-xs text-slate-500 mb-3">
             Sends an account setup email to the student. Out-of-scope cohorts are rejected by the API.
           </p>
-          <form onSubmit={handleAddStudent} className="space-y-3">
+          <form onSubmit={handleAddStudent} autoComplete="off" className="space-y-3">
             <div>
               <FieldLabel>Roll Number</FieldLabel>
-              <Input name="roll_number" required placeholder="23CSE042" />
+              <Input name="roll_number" required autoComplete="off" placeholder="23CSE042" />
             </div>
             <div>
               <FieldLabel>Full Name</FieldLabel>

@@ -10,7 +10,7 @@ import {
   withTenantTx,
 } from "@campusbridge/db";
 import { ERROR_CODES, PaginationQuerySchema, StudentCreateSchema, hasPermission } from "@campusbridge/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { generateOpaqueToken, sha256Hex } from "../../lib/crypto.js";
@@ -149,6 +149,41 @@ studentsRouter.post("/", async (c) => {
     const [inviterRow] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
 
     const [existingUser] = await tx.select().from(users).where(eq(users.email, input.email)).limit(1);
+    if (existingUser) {
+      const [staffRole] = await tx
+        .select({ role: tenantMemberships.role })
+        .from(tenantMemberships)
+        .where(
+          and(
+            eq(tenantMemberships.tenantId, actor.tenantId!),
+            eq(tenantMemberships.userId, existingUser.id),
+            inArray(tenantMemberships.role, ["tpo", "coordinator", "recruiter"])
+          )
+        )
+        .limit(1);
+      if (staffRole) {
+        return { error: "role_conflict" as const, existingRole: staffRole.role };
+      }
+
+      const [existingStudent] = await tx
+        .select({ id: studentProfiles.id })
+        .from(studentProfiles)
+        .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, existingUser.id)))
+        .limit(1);
+      if (existingStudent) {
+        return { error: "duplicate_email" as const };
+      }
+    }
+
+    const [existingRoll] = await tx
+      .select({ id: studentProfiles.id })
+      .from(studentProfiles)
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.rollNumber, input.roll_number)))
+      .limit(1);
+    if (existingRoll) {
+      return { error: "duplicate_roll" as const };
+    }
+
     const userId =
       existingUser?.id ??
       (
@@ -255,12 +290,28 @@ studentsRouter.post("/", async (c) => {
     });
 
     return {
+      error: null,
       profile,
       needsActivation,
       collegeName: tenantRow?.name ?? "Your Institution",
       inviterName: inviterRow?.fullName ?? actor.email,
     };
   });
+
+  if (created.error === "role_conflict") {
+    return jsonError(
+      c,
+      409,
+      ERROR_CODES.CONFLICT,
+      `This email is already registered as a ${created.existingRole}. Use a different email address for the student (e.g. name+student1@gmail.com).`
+    );
+  }
+  if (created.error === "duplicate_email") {
+    return jsonError(c, 409, ERROR_CODES.CONFLICT, "A student with this email already exists.");
+  }
+  if (created.error === "duplicate_roll") {
+    return jsonError(c, 409, ERROR_CODES.CONFLICT, "A student with this roll number already exists.");
+  }
 
   let activationPath: string | null = null;
   let emailDelivery = null;

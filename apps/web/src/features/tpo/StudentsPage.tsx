@@ -122,10 +122,10 @@ export function StudentsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="p-5 lg:col-span-1">
           <h2 className="text-sm font-semibold text-slate-900 mb-3">Add Student</h2>
-          <form onSubmit={handleCreate} className="space-y-3">
+          <form onSubmit={handleCreate} autoComplete="off" className="space-y-3">
             <div>
               <FieldLabel>Roll Number</FieldLabel>
-              <Input name="roll_number" required placeholder="23CSE001" />
+              <Input name="roll_number" required autoComplete="off" placeholder="23CSE001" />
             </div>
             <div>
               <FieldLabel>Full Name</FieldLabel>

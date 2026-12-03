@@ -81,9 +81,24 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
     .innerJoin(tenants, eq(tenantMemberships.tenantId, tenants.id))
     .where(eq(tenantMemberships.userId, sessionRow.userId));
 
-  const matched = requestedTenantHeader
-    ? memberships.find((m) => m.tenantId === requestedTenantHeader)
-    : memberships[0];
+  const rolePriority: Record<string, number> = {
+    tpo: 4,
+    coordinator: 3,
+    recruiter: 2,
+    student: 1,
+  };
+  const candidates = requestedTenantHeader
+    ? memberships.filter((m) => m.tenantId === requestedTenantHeader)
+    : memberships;
+  const matched = [...candidates].sort((a, b) => {
+    const activeDiff =
+      Number(b.membershipStatus === "active" && b.tenantStatus === "active") -
+      Number(a.membershipStatus === "active" && a.tenantStatus === "active");
+    if (activeDiff !== 0) return activeDiff;
+    const ownerDiff = Number(b.isPrimaryOwner) - Number(a.isPrimaryOwner);
+    if (ownerDiff !== 0) return ownerDiff;
+    return (rolePriority[b.role] ?? 0) - (rolePriority[a.role] ?? 0);
+  })[0];
 
   if (!matched) {
     return jsonError(

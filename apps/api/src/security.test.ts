@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   ConfirmOffersSchema,
+  CsvStudentImportSchema,
   DriveCreateSchema,
   EligibilityOverrideSchema,
   InviteRecruiterSchema,
   InviteStaffSchema,
   LoginSchema,
   StudentCreateSchema,
+  UpdateStudentAcademicsSchema,
   hasPermission,
   type ActorContext,
 } from "@campusbridge/shared";
@@ -260,6 +262,35 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
         batch_id: "00000000-0000-4000-8000-000000000006",
         current_cgpa: 8.4,
         active_backlogs: 0,
+      }).success
+    ).toBe(true);
+
+    expect(
+      UpdateStudentAcademicsSchema.safeParse({
+        current_cgpa: 8.75,
+        active_backlogs: 0,
+      }).success
+    ).toBe(true);
+    expect(
+      UpdateStudentAcademicsSchema.safeParse({
+        current_cgpa: 12.5,
+        active_backlogs: 0,
+      }).success
+    ).toBe(false);
+
+    expect(
+      CsvStudentImportSchema.safeParse({
+        rows: [
+          {
+            roll_number: "23CS002",
+            full_name: "Diya",
+            email: "DIYA@COLLEGE.EDU.IN",
+            department_code: "cse",
+            graduation_year: "2027",
+            current_cgpa: "8.1",
+            active_backlogs: "0",
+          },
+        ],
       }).success
     ).toBe(true);
   });

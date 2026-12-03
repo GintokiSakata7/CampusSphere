@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Alert, Badge, Button, Card, FieldLabel, Input } from "../../components/ui/primitives.js";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  FeedbackBanners,
+  FieldLabel,
+  Input,
+  PageHeader,
+  Tabs,
+} from "../../components/ui/primitives.js";
+import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
+import { formatDate, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./TpoDashboard.js";
 
 interface StaffMember {
@@ -34,21 +46,16 @@ export function StaffPage() {
   const [departments, setDepartments] = useState<OrgOption[]>([]);
   const [batches, setBatches] = useState<OrgOption[]>([]);
 
+  const [tab, setTab] = useState<"members" | "invite" | "pending">("members");
   const [role, setRole] = useState<"tpo" | "coordinator">("coordinator");
   const [scopeType, setScopeType] = useState<"department" | "batch">("department");
   const [scopeTargetId, setScopeTargetId] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
-  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
-  const showError = (msg: string) => {
-    setInviteNotice(null);
-    setError(msg);
-  };
-  const showNotice = (msg: string) => {
-    setError(null);
-    setInviteNotice(msg);
-  };
+  const [editingMember, setEditingMember] = useState<StaffMember | null>(null);
+  const [editScopeType, setEditScopeType] = useState<"department" | "batch">("department");
+  const [editScopeTargetId, setEditScopeTargetId] = useState("");
+
+  const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
     Promise.all([
@@ -62,19 +69,29 @@ export function StaffPage() {
         setDepartments(d.data);
         setBatches(ba.data);
       })
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load staff."));
-  }, []);
+      .catch((err) => showError(err, "Failed to load staff."));
+  }, [showError]);
 
   useEffect(() => {
     load();
   }, [load]);
 
+  function resolveScopeLabel(s: StaffMember["scopes"][number]): string {
+    if (s.scopeType === "department" && s.departmentId) {
+      const dept = departments.find((d) => d.id === s.departmentId);
+      return dept ? `Dept: ${dept.code ?? dept.name}` : "Department";
+    }
+    if (s.scopeType === "batch" && s.batchId) {
+      const batch = batches.find((b) => b.id === s.batchId);
+      return batch ? `Batch: ${batch.label}` : "Batch";
+    }
+    return formatLabel(s.scopeType);
+  }
+
   async function handleInvite(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
     const form = e.currentTarget;
-    setError(null);
-    setInviteNotice(null);
     setBusy("invite");
     const fd = new FormData(form);
 
@@ -108,14 +125,42 @@ export function StaffPage() {
       const mailNote =
         res.data.email_delivery.status === "sent"
           ? "Invitation email sent."
-          : `Email ${res.data.email_delivery.status} (${res.data.email_delivery.error ?? "set SMTP_PASS in .dev.vars"}).`;
+          : `Email ${res.data.email_delivery.status} (${res.data.email_delivery.error ?? "check SMTP config"}).`;
       showNotice(
         `Invited ${res.data.invitation.email} (${res.data.invitation.role}). ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`
       );
       form.reset();
       load();
+      setTab("pending");
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to send staff invitation.");
+      showError(err, "Failed to send staff invitation.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleSaveScopes(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !editingMember || !editScopeTargetId) return;
+    setBusy(`scope-${editingMember.membershipId}`);
+    try {
+      await apiRequest(`/api/v1/staff/${editingMember.membershipId}/scopes`, {
+        method: "PUT",
+        body: JSON.stringify({
+          scopes: [
+            {
+              scope_type: editScopeType,
+              department_id: editScopeType === "department" ? editScopeTargetId : null,
+              batch_id: editScopeType === "batch" ? editScopeTargetId : null,
+            },
+          ],
+        }),
+      });
+      showNotice(`Updated assigned scope for ${editingMember.fullName}.`);
+      setEditingMember(null);
+      load();
+    } catch (err) {
+      showError(err, "Failed to update coordinator scope.");
     } finally {
       setBusy(null);
     }
@@ -123,20 +168,16 @@ export function StaffPage() {
 
   async function handleResendInvite(invId: string, email: string) {
     if (busy) return;
-    setError(null);
-    setInviteNotice(null);
-    setBusy(invId);
+    setBusy(`resend-${invId}`);
     try {
       const res = await apiRequest<{
         data: { activation_path: string; email_delivery: { status: string; error: string | null } };
       }>(`/api/v1/staff/invitations/${invId}/resend`, { method: "POST" });
       const mailNote =
-        res.data.email_delivery.status === "sent"
-          ? "Fresh invitation email sent."
-          : `Email ${res.data.email_delivery.status}.`;
+        res.data.email_delivery.status === "sent" ? "Fresh invitation email sent." : `Email ${res.data.email_delivery.status}.`;
       showNotice(`${email}: ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`);
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to resend invitation.");
+      showError(err, "Failed to resend invitation.");
     } finally {
       setBusy(null);
     }
@@ -144,47 +185,174 @@ export function StaffPage() {
 
   async function toggleStatus(m: StaffMember) {
     if (busy) return;
-    setBusy(m.membershipId);
+    setBusy(`toggle-${m.membershipId}`);
     const nextStatus = m.status === "active" ? "suspended" : "active";
     try {
       await apiRequest(`/api/v1/staff/${m.membershipId}/status`, {
         method: "PATCH",
         body: JSON.stringify({ status: nextStatus }),
       });
+      showNotice(`${m.fullName} is now ${nextStatus}.`);
       load();
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to update status.");
+      showError(err, "Failed to update status.");
     } finally {
       setBusy(null);
     }
   }
 
   const scopeChoices = scopeType === "department" ? departments : batches;
+  const editChoices = editScopeType === "department" ? departments : batches;
 
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
-      <div className="mb-6">
-        <h1 className="text-2xl font-semibold text-slate-900">Staff &amp; Coordinators</h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Invite faculty Coordinators (restricted to a department or batch) or Additional TPOs (full access).
-        </p>
-      </div>
+      <PageHeader
+        title="Staff & Coordinators"
+        description="Invite faculty Coordinators (scoped by department or batch) or Additional TPOs (full institutional authority). Primary TPO ownership is protected."
+      />
 
-      {error && (
-        <div className="mb-4">
-          <Alert tone="danger">{error}</Alert>
-        </div>
-      )}
-      {inviteNotice && (
-        <div className="mb-4">
-          <Alert tone="success">{inviteNotice}</Alert>
-        </div>
+      <FeedbackBanners error={error} notice={notice} />
+
+      <Tabs
+        activeId={tab}
+        onChange={setTab}
+        items={[
+          { id: "members", label: "Active Staff", count: members.length },
+          { id: "invite", label: "Invite Staff Member" },
+          { id: "pending", label: "Pending Invitations", count: pending.length },
+        ]}
+      />
+
+      {tab === "members" && (
+        <Card className="overflow-hidden">
+          {editingMember && (
+            <form
+              onSubmit={handleSaveScopes}
+              className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-end gap-3"
+            >
+              <div className="text-sm font-medium text-slate-900 mr-2">
+                Update Scope for {editingMember.fullName}:
+              </div>
+              <div>
+                <FieldLabel>Scope Type</FieldLabel>
+                <select
+                  value={editScopeType}
+                  onChange={(e) => {
+                    setEditScopeType(e.target.value as "department" | "batch");
+                    setEditScopeTargetId("");
+                  }}
+                  className="px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                >
+                  <option value="department">Department</option>
+                  <option value="batch">Graduation Batch</option>
+                </select>
+              </div>
+              <div className="min-w-48">
+                <FieldLabel>{editScopeType === "department" ? "Department" : "Batch"}</FieldLabel>
+                <select
+                  required
+                  value={editScopeTargetId}
+                  onChange={(e) => setEditScopeTargetId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                >
+                  <option value="">Select {editScopeType}...</option>
+                  {editChoices.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.code ? `${opt.code} — ${opt.name}` : opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex gap-2">
+                <Button type="submit" disabled={busy !== null || !editScopeTargetId}>
+                  {busy === `scope-${editingMember.membershipId}` ? "Saving..." : "Save Scope"}
+                </Button>
+                <Button type="button" variant="secondary" onClick={() => setEditingMember(null)}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {members.length === 0 ? (
+            <EmptyState title="No staff members found" />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Staff Member</th>
+                    <th className="px-4 py-3 font-medium">Role &amp; Assigned Scope</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-4 py-3 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {members.map((m) => (
+                    <tr key={m.membershipId}>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{m.fullName}</div>
+                        <div className="text-xs text-slate-500">{m.email}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <Badge tone={m.isPrimaryOwner ? "info" : "neutral"}>
+                          {m.isPrimaryOwner ? "Primary TPO" : m.role === "tpo" ? "Additional TPO" : "Coordinator"}
+                        </Badge>
+                        {m.scopes.length > 0 && (
+                          <div className="text-xs text-slate-600 mt-1">
+                            {m.scopes.map((s) => resolveScopeLabel(s)).join(" • ")}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <Badge tone={m.status === "active" ? "success" : "danger"}>{formatLabel(m.status)}</Badge>
+                      </td>
+                      <td className="px-4 py-3 text-right space-x-2">
+                        {m.role === "coordinator" && (
+                          <Button
+                            variant="secondary"
+                            disabled={busy !== null}
+                            onClick={() => {
+                              setEditingMember(m);
+                              const first = m.scopes[0];
+                              if (first?.scopeType === "batch" && first.batchId) {
+                                setEditScopeType("batch");
+                                setEditScopeTargetId(first.batchId);
+                              } else {
+                                setEditScopeType("department");
+                                setEditScopeTargetId(first?.departmentId ?? "");
+                              }
+                            }}
+                          >
+                            Edit Scope
+                          </Button>
+                        )}
+                        {!m.isPrimaryOwner && (
+                          <Button
+                            variant={m.status === "active" ? "danger" : "secondary"}
+                            disabled={busy !== null}
+                            onClick={() => toggleStatus(m)}
+                          >
+                            {m.status === "active" ? "Suspend" : "Activate"}
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <Card className="p-5 lg:col-span-1">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Invite Staff Member</h2>
-          <form onSubmit={handleInvite} className="space-y-3">
+      {tab === "invite" && (
+        <Card className="p-6 max-w-xl">
+          <h2 className="text-base font-semibold text-slate-900 mb-1">Invite Staff Member</h2>
+          <p className="text-sm text-slate-500 mb-4">
+            Staff sign in via the Staff tab on the login screen and receive the permissions assigned here.
+          </p>
+          <form onSubmit={handleInvite} className="space-y-4">
             <div>
               <FieldLabel>Full Name</FieldLabel>
               <Input name="full_name" required placeholder="Prof. Vikram Nair" />
@@ -200,13 +368,13 @@ export function StaffPage() {
                 onChange={(e) => setRole(e.target.value as "tpo" | "coordinator")}
                 className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
               >
-                <option value="coordinator">Coordinator (Scoped)</option>
-                <option value="tpo">Additional TPO (College-wide)</option>
+                <option value="coordinator">Coordinator (Scoped to Department or Batch)</option>
+                <option value="tpo">Additional TPO (College-wide operations)</option>
               </select>
             </div>
 
             {role === "coordinator" && (
-              <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 space-y-3">
+              <div className="p-4 rounded-md bg-slate-50 border border-slate-200 space-y-3">
                 <div>
                   <FieldLabel>Limit Coordinator Access By</FieldLabel>
                   <select
@@ -240,85 +408,40 @@ export function StaffPage() {
               </div>
             )}
 
-            <Button type="submit" disabled={busy !== null} className="w-full">
+            <Button type="submit" disabled={busy !== null}>
               {busy === "invite" ? "Sending Invite..." : "Send Invitation"}
             </Button>
           </form>
         </Card>
+      )}
 
-        <Card className="lg:col-span-2 overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200">
-            <h2 className="text-sm font-semibold text-slate-900">Active Placement Staff ({members.length})</h2>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-                <tr>
-                  <th className="px-4 py-2.5 font-medium">Staff Member</th>
-                  <th className="px-4 py-2.5 font-medium">Role &amp; Scope</th>
-                  <th className="px-4 py-2.5 font-medium">Status</th>
-                  <th className="px-4 py-2.5 font-medium text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {members.map((m) => (
-                  <tr key={m.membershipId}>
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-slate-900">{m.fullName}</div>
-                      <div className="text-xs text-slate-500">{m.email}</div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <Badge tone={m.isPrimaryOwner ? "info" : "neutral"}>
-                        {m.isPrimaryOwner ? "Primary TPO" : m.role === "tpo" ? "Additional TPO" : "Coordinator"}
-                      </Badge>
-                      {m.scopes.length > 0 && (
-                        <div className="text-xs text-slate-500 mt-1">
-                          Scopes: {m.scopes.map((s) => s.scopeType).join(", ")}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <Badge tone={m.status === "active" ? "success" : "danger"}>{m.status}</Badge>
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      {!m.isPrimaryOwner && (
-                        <Button
-                          variant={m.status === "active" ? "danger" : "secondary"}
-                          onClick={() => toggleStatus(m)}
-                        >
-                          {m.status === "active" ? "Suspend" : "Activate"}
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {pending.length > 0 && (
-            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50">
-              <div className="text-xs font-medium text-slate-600 mb-1.5">Pending Staff Invitations</div>
-              <ul className="text-xs text-slate-600 space-y-1.5">
-                {pending.map((p) => (
-                  <li key={p.id} className="flex items-center justify-between gap-2">
-                    <span>
-                      {p.email} ({p.role}) &bull; Expires {new Date(p.expiresAt).toLocaleDateString()}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleResendInvite(p.id, p.email)}
-                      className="text-blue-900 font-medium hover:underline cursor-pointer"
-                    >
-                      Resend Email
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
+      {tab === "pending" && (
+        <Card className="overflow-hidden">
+          {pending.length === 0 ? (
+            <EmptyState title="No pending staff invitations" description="Unaccepted staff setup links will appear here." />
+          ) : (
+            <ul className="divide-y divide-slate-100 text-sm">
+              {pending.map((p) => (
+                <li key={p.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="font-medium text-slate-900">{p.email}</div>
+                    <div className="text-xs text-slate-500">
+                      Role: {p.role.toUpperCase()} &bull; Expires {formatDate(p.expiresAt)}
+                    </div>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    disabled={busy !== null}
+                    onClick={() => handleResendInvite(p.id, p.email)}
+                  >
+                    {busy === `resend-${p.id}` ? "Resending..." : "Resend Invite Email"}
+                  </Button>
+                </li>
+              ))}
+            </ul>
           )}
         </Card>
-      </div>
+      )}
     </WorkspaceLayout>
   );
 }

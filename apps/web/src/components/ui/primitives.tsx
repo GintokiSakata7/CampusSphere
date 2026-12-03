@@ -19,7 +19,7 @@ export function Button({
   return (
     <button
       {...props}
-      className={`inline-flex items-center justify-center px-3.5 py-2 rounded-md text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${styles} ${className}`}
+      className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${styles} ${className}`}
     />
   );
 }
@@ -69,7 +69,95 @@ export function Alert({ tone = "info", children }: { tone?: "info" | "success" |
       : tone === "danger"
         ? "bg-rose-50 border-rose-200 text-rose-900"
         : "bg-slate-50 border-slate-200 text-slate-800";
-  return <div className={`p-3.5 rounded-md border text-sm leading-relaxed ${styles}`}>{children}</div>;
+  return <div className={`p-3.5 rounded-md border text-sm leading-relaxed break-words ${styles}`}>{children}</div>;
+}
+
+export function FeedbackBanners({ error, notice }: { error: string | null; notice: string | null }) {
+  if (!error && !notice) return null;
+  return (
+    <div className="mb-5">
+      {error ? <Alert tone="danger">{error}</Alert> : <Alert tone="success">{notice}</Alert>}
+    </div>
+  );
+}
+
+export function PageHeader({
+  title,
+  description,
+  actions,
+}: {
+  title: string;
+  description?: string;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div>
+        <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">{title}</h1>
+        {description && <p className="text-sm text-slate-600 mt-1">{description}</p>}
+      </div>
+      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+    </div>
+  );
+}
+
+export function Tabs<T extends string>({
+  items,
+  activeId,
+  onChange,
+}: {
+  items: Array<{ id: T; label: string; count?: number }>;
+  activeId: T;
+  onChange: (id: T) => void;
+}) {
+  return (
+    <div className="mb-6 border-b border-slate-200 flex flex-wrap gap-1">
+      {items.map((tab) => {
+        const active = tab.id === activeId;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => onChange(tab.id)}
+            className={`px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition cursor-pointer flex items-center gap-2 ${
+              active
+                ? "border-slate-900 text-slate-900"
+                : "border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300"
+            }`}
+          >
+            <span>{tab.label}</span>
+            {tab.count !== undefined && (
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-xs tabular-nums ${
+                  active ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {tab.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function EmptyState({
+  title,
+  description,
+  action,
+}: {
+  title: string;
+  description?: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="p-8 text-center">
+      <div className="text-sm font-medium text-slate-900">{title}</div>
+      {description && <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">{description}</p>}
+      {action && <div className="mt-4 flex justify-center">{action}</div>}
+    </div>
+  );
 }
 
 export function StatCard({ label, value, hint }: { label: string; value: string | number; hint?: string }) {

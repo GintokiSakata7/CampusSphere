@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Alert, Badge, Button, Card, FieldLabel, Input } from "../../components/ui/primitives.js";
+import {
+  Badge,
+  Button,
+  Card,
+  FeedbackBanners,
+  FieldLabel,
+  Input,
+  PageHeader,
+} from "../../components/ui/primitives.js";
+import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { TPO_NAV } from "./TpoDashboard.js";
@@ -32,18 +41,7 @@ export function OrgSetupPage() {
   const [batchLabel, setBatchLabel] = useState("Batch of 2027");
   const [customBatchLabel, setCustomBatchLabel] = useState(false);
 
-  const [busy, setBusy] = useState<"year" | "dept" | "batch" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-
-  const showError = (msg: string) => {
-    setSuccess(null);
-    setError(msg);
-  };
-  const showSuccess = (msg: string) => {
-    setError(null);
-    setSuccess(msg);
-  };
+  const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const loadAll = useCallback(() => {
     Promise.all([
@@ -57,8 +55,8 @@ export function OrgSetupPage() {
         setBatches(ba.data);
         setSelectedYearId((prev) => prev || y.data[0]?.id || "");
       })
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load organization setup."));
-  }, []);
+      .catch((err) => showError(err, "Failed to load organization setup."));
+  }, [showError]);
 
   useEffect(() => {
     loadAll();
@@ -68,8 +66,6 @@ export function OrgSetupPage() {
     e.preventDefault();
     if (busy) return;
     const form = e.currentTarget;
-    setError(null);
-    setSuccess(null);
     setBusy("year");
     const fd = new FormData(form);
     try {
@@ -83,10 +79,10 @@ export function OrgSetupPage() {
         }),
       });
       form.reset();
-      showSuccess("Academic year added.");
+      showNotice("Academic year added.");
       loadAll();
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to create academic year.");
+      showError(err, "Failed to create academic year.");
     } finally {
       setBusy(null);
     }
@@ -96,8 +92,6 @@ export function OrgSetupPage() {
     e.preventDefault();
     if (busy) return;
     const form = e.currentTarget;
-    setError(null);
-    setSuccess(null);
     setBusy("dept");
     const fd = new FormData(form);
     try {
@@ -109,10 +103,10 @@ export function OrgSetupPage() {
         }),
       });
       form.reset();
-      showSuccess("Department added.");
+      showNotice("Department added.");
       loadAll();
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to create department.");
+      showError(err, "Failed to create department.");
     } finally {
       setBusy(null);
     }
@@ -121,8 +115,6 @@ export function OrgSetupPage() {
   async function createBatch(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy || !selectedYearId) return;
-    setError(null);
-    setSuccess(null);
     setBusy("batch");
     try {
       await apiRequest("/api/v1/org/batches", {
@@ -134,10 +126,10 @@ export function OrgSetupPage() {
         }),
       });
       setCustomBatchLabel(false);
-      showSuccess("Graduation batch added.");
+      showNotice("Graduation batch added.");
       loadAll();
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to create batch.");
+      showError(err, "Failed to create batch.");
     } finally {
       setBusy(null);
     }
@@ -145,32 +137,19 @@ export function OrgSetupPage() {
 
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
-      <div className="mb-6 max-w-4xl">
-        <h1 className="text-2xl font-semibold text-slate-900">Organization Setup</h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Set up your placement cycle, engineering departments, and graduating batches in three quick steps.
-        </p>
-      </div>
+      <PageHeader
+        title="Organization Setup"
+        description="Set up your placement cycle, engineering departments, and graduating batches in three quick steps."
+      />
 
-      {error && (
-        <div className="mb-4 max-w-4xl">
-          <Alert tone="danger">{error}</Alert>
-        </div>
-      )}
-      {success && (
-        <div className="mb-4 max-w-4xl">
-          <Alert tone="success">{success}</Alert>
-        </div>
-      )}
+      <FeedbackBanners error={error} notice={notice} />
 
       <div className="space-y-6 max-w-4xl">
         <Card className="p-6">
           <div className="flex items-start justify-between gap-4 mb-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">1. Academic Year</h2>
-              <p className="text-sm text-slate-500 mt-0.5">
-                Define the placement season dates (for example, 2026-27).
-              </p>
+              <p className="text-sm text-slate-500 mt-0.5">Define the placement season dates (for example, 2026-27).</p>
             </div>
             <Badge tone={acadYears.length > 0 ? "success" : "neutral"}>{acadYears.length} added</Badge>
           </div>

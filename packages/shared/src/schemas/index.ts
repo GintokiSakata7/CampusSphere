@@ -111,6 +111,26 @@ export const StudentCreateSchema = z.object({
   custom_attributes: z.record(z.unknown()).default({}),
 });
 
+export const UpdateStudentAcademicsSchema = z.object({
+  current_cgpa: z.number().min(0).max(10),
+  active_backlogs: z.number().int().min(0).max(50),
+  total_backlogs: z.number().int().min(0).max(100).optional(),
+});
+
+export const CsvStudentRowSchema = z.object({
+  roll_number: z.string().trim().min(2).max(40),
+  full_name: z.string().trim().min(2).max(120),
+  email: z.string().trim().email().toLowerCase(),
+  department_code: z.string().trim().min(1).max(20).toUpperCase(),
+  graduation_year: z.coerce.number().int().min(2020).max(2040),
+  current_cgpa: z.coerce.number().min(0).max(10).default(0),
+  active_backlogs: z.coerce.number().int().min(0).max(50).default(0),
+});
+
+export const CsvStudentImportSchema = z.object({
+  rows: z.array(CsvStudentRowSchema).min(1).max(100),
+});
+
 export const CompanyCreateSchema = z.object({
   name: z.string().trim().min(2).max(160),
   sector: z.string().trim().max(60).optional(),

@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Alert, Badge, Button, Card, FieldLabel, Input } from "../../components/ui/primitives.js";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  FeedbackBanners,
+  FieldLabel,
+  Input,
+  PageHeader,
+  Tabs,
+} from "../../components/ui/primitives.js";
+import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
+import { downloadCsv, formatInr, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./TpoDashboard.js";
 
 interface DriveStageRow {
@@ -24,6 +36,7 @@ interface DriveRow {
   resultsSubmittedAt: string | null;
   resultsConfirmedAt: string | null;
   stages: DriveStageRow[];
+  assigned_recruiters?: Array<{ recruiterId: string; fullName: string; email: string }>;
 }
 
 interface PreviewData {
@@ -48,6 +61,7 @@ interface ApplicantRow {
   fullName: string;
   email: string;
   status: string;
+  resumeFileId: string | null;
   current_stage_name: string | null;
   currentCgpa: string | null;
 }
@@ -66,33 +80,37 @@ export function DrivesPage() {
   const [companies, setCompanies] = useState<SimpleOpt[]>([]);
   const [acadYears, setAcadYears] = useState<SimpleOpt[]>([]);
   const [recruiters, setRecruiters] = useState<SimpleOpt[]>([]);
+
+  const [tab, setTab] = useState<"list" | "create">("list");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
   const [selectedDrive, setSelectedDrive] = useState<DriveRow | null>(null);
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [applicants, setApplicants] = useState<ApplicantRow[]>([]);
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
   const [targetStageId, setTargetStageId] = useState("");
   const [stageOutcome, setStageOutcome] = useState<"passed" | "failed" | "on_hold">("passed");
+
   const [assignRecruiterId, setAssignRecruiterId] = useState("");
   const [acadYearId, setAcadYearId] = useState("");
   const [companyId, setCompanyId] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
+
+  const [showCancelForm, setShowCancelForm] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+
+  const [showOfferConfirm, setShowOfferConfirm] = useState(false);
+  const [offerType, setOfferType] = useState<"fte" | "internship" | "internship_plus_ppo">("fte");
+  const [offerCtc, setOfferCtc] = useState("");
+  const [offerStipend, setOfferStipend] = useState("");
+  const [offerJoiningDate, setOfferJoiningDate] = useState("");
+
   const [overrideTarget, setOverrideTarget] = useState<{
     studentId: string;
     fullName: string;
     overrideType: "force_eligible" | "force_ineligible";
   } | null>(null);
   const [overrideReason, setOverrideReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
-  const showError = (msg: string) => {
-    setNotice(null);
-    setError(msg);
-  };
-  const showNotice = (msg: string) => {
-    setError(null);
-    setNotice(msg);
-  };
+  const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
     Promise.all([
@@ -110,8 +128,8 @@ export function DrivesPage() {
         setCompanyId((prev) => prev || (c.data.length === 1 ? c.data[0]!.id : ""));
         setSelectedDrive((cur) => (cur ? d.data.find((x) => x.id === cur.id) ?? cur : null));
       })
-      .catch((err) => showError(err instanceof Error ? err.message : "Failed to load drives."));
-  }, []);
+      .catch((err) => showError(err, "Failed to load drives."));
+  }, [showError]);
 
   useEffect(() => {
     load();
@@ -121,8 +139,6 @@ export function DrivesPage() {
     e.preventDefault();
     if (busy) return;
     const form = e.currentTarget;
-    setError(null);
-    setNotice(null);
     setBusy("create");
     const fd = new FormData(form);
     const deadlineRaw = String(fd.get("registration_end_at") || "");
@@ -146,8 +162,9 @@ export function DrivesPage() {
       form.reset();
       showNotice("Drive created in draft state. Run Eligibility Preview before publishing.");
       load();
+      setTab("list");
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to create drive.");
+      showError(err, "Failed to create drive.");
     } finally {
       setBusy(null);
     }
@@ -156,6 +173,8 @@ export function DrivesPage() {
   async function openDrivePanel(d: DriveRow) {
     setSelectedDrive(d);
     setPreview(null);
+    setShowCancelForm(false);
+    setShowOfferConfirm(false);
     setApplicants([]);
     setSelectedAppIds([]);
     setTargetStageId(d.stages[0]?.id ?? "");
@@ -163,13 +182,12 @@ export function DrivesPage() {
       const appRes = await apiRequest<{ data: { applicants: ApplicantRow[] } }>(`/api/v1/applications/drives/${d.id}`);
       setApplicants(appRes.data.applicants);
     } catch {
-      // ignore if empty
+      // ignore if none
     }
   }
 
   async function handlePreviewEligibility(driveId: string) {
     if (busy) return;
-    setError(null);
     setBusy("preview");
     try {
       const res = await apiRequest<{ data: PreviewData }>(`/api/v1/drives/${driveId}/eligibility/preview`, {
@@ -177,7 +195,7 @@ export function DrivesPage() {
       });
       setPreview(res.data);
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Eligibility preview failed.");
+      showError(err, "Eligibility preview failed.");
     } finally {
       setBusy(null);
     }
@@ -186,7 +204,6 @@ export function DrivesPage() {
   async function handleSubmitOverride(e: FormEvent) {
     e.preventDefault();
     if (busy || !selectedDrive || !overrideTarget || overrideReason.trim().length < 5) return;
-    setError(null);
     setBusy("override");
     try {
       await apiRequest(`/api/v1/drives/${selectedDrive.id}/eligibility/overrides`, {
@@ -205,7 +222,7 @@ export function DrivesPage() {
       });
       setPreview(res.data);
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Override failed.");
+      showError(err, "Override failed.");
     } finally {
       setBusy(null);
     }
@@ -213,8 +230,6 @@ export function DrivesPage() {
 
   async function handlePublish(driveId: string) {
     if (busy) return;
-    setError(null);
-    setNotice(null);
     setBusy("publish");
     try {
       const res = await apiRequest<{ data: { eligible_count: number; emails_sent: number } }>(
@@ -226,7 +241,41 @@ export function DrivesPage() {
       );
       load();
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to publish drive.");
+      showError(err, "Failed to publish drive.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleCloseRegistration(driveId: string) {
+    if (busy) return;
+    setBusy("close");
+    try {
+      await apiRequest(`/api/v1/drives/${driveId}/close-registration`, { method: "POST" });
+      showNotice("Drive registration closed. Drive moved to In Progress.");
+      load();
+    } catch (err) {
+      showError(err, "Failed to close registration.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleCancelDrive(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !selectedDrive || cancelReason.trim().length < 5) return;
+    setBusy("cancel");
+    try {
+      await apiRequest(`/api/v1/drives/${selectedDrive.id}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ reason: cancelReason.trim() }),
+      });
+      showNotice(`Cancelled drive "${selectedDrive.title}".`);
+      setShowCancelForm(false);
+      setCancelReason("");
+      load();
+    } catch (err) {
+      showError(err, "Failed to cancel drive.");
     } finally {
       setBusy(null);
     }
@@ -234,7 +283,6 @@ export function DrivesPage() {
 
   async function handleAssignRecruiter() {
     if (busy || !selectedDrive || !assignRecruiterId) return;
-    setError(null);
     setBusy("assign");
     try {
       await apiRequest(`/api/v1/drives/${selectedDrive.id}/recruiters`, {
@@ -243,8 +291,9 @@ export function DrivesPage() {
       });
       showNotice("Recruiter assigned to drive.");
       setAssignRecruiterId("");
+      load();
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to assign recruiter.");
+      showError(err, "Failed to assign recruiter.");
     } finally {
       setBusy(null);
     }
@@ -252,7 +301,6 @@ export function DrivesPage() {
 
   async function handleAdvanceStage() {
     if (busy || !selectedDrive || !targetStageId || selectedAppIds.length === 0) return;
-    setError(null);
     setBusy("stage");
     try {
       await apiRequest(`/api/v1/applications/drives/${selectedDrive.id}/stages/advance`, {
@@ -267,96 +315,114 @@ export function DrivesPage() {
       setSelectedAppIds([]);
       await openDrivePanel(selectedDrive);
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Stage update failed.");
+      showError(err, "Stage update failed.");
     } finally {
       setBusy(null);
     }
   }
 
-  async function handleConfirmOfficialOffers() {
+  async function handleConfirmOfficialOffers(e: FormEvent) {
+    e.preventDefault();
     if (busy || !selectedDrive || selectedAppIds.length === 0) return;
-    setError(null);
     setBusy("confirm");
     try {
       const res = await apiRequest<{ data: { confirmed_count: number } }>(
         `/api/v1/offers/drives/${selectedDrive.id}/confirm`,
         {
           method: "POST",
-          body: JSON.stringify({ application_ids: selectedAppIds, offer_type: "fte" }),
+          body: JSON.stringify({
+            application_ids: selectedAppIds,
+            offer_type: offerType,
+            ctc_amount: offerCtc ? Number(offerCtc) : undefined,
+            stipend_amount: offerStipend ? Number(offerStipend) : undefined,
+            joining_date: offerJoiningDate || undefined,
+          }),
         }
       );
       showNotice(`Confirmed & released ${res.data.confirmed_count} official offer(s).`);
       setSelectedAppIds([]);
+      setShowOfferConfirm(false);
       load();
       await openDrivePanel(selectedDrive);
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to confirm offers.");
+      showError(err, "Failed to confirm offers.");
     } finally {
       setBusy(null);
     }
   }
 
+  async function handleViewResume(fileId: string) {
+    try {
+      const res = await apiRequest<{ data: { download_url: string } }>(`/api/v1/files/${fileId}/download-url`);
+      window.open(res.data.download_url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      showError(err, "Unable to open resume PDF.");
+    }
+  }
+
+  const visibleDrives = drives.filter((d) => (statusFilter === "all" ? true : d.status === statusFilter));
+
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
-      <div className="mb-6">
-        <h1 className="text-2xl font-semibold text-slate-900">Placement Drives &amp; Official Offers</h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Workflow: Create Draft &rarr; Check Eligibility &amp; Assign Recruiter &rarr; Publish Drive &rarr; Confirm Official Offers.
-        </p>
-      </div>
+      <PageHeader
+        title="Placement Drives & Official Offers"
+        description="Workflow: Create Draft → Check Eligibility & Assign Recruiter → Publish Drive → Confirm Official Offers."
+      />
 
-      {error && (
-        <div className="mb-4">
-          <Alert tone="danger">{error}</Alert>
-        </div>
-      )}
-      {notice && (
-        <div className="mb-4">
-          <Alert tone="success">{notice}</Alert>
-        </div>
-      )}
+      <FeedbackBanners error={error} notice={notice} />
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-        <Card className="p-5 lg:col-span-1">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Create Placement Drive</h2>
-          <form onSubmit={handleCreateDrive} className="space-y-3">
-            <div>
-              <FieldLabel>Company</FieldLabel>
-              <select
-                required
-                value={companyId}
-                onChange={(e) => setCompanyId(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-              >
-                <option value="">Select company...</option>
-                {companies.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <FieldLabel>Academic Year</FieldLabel>
-              <select
-                required
-                value={acadYearId}
-                onChange={(e) => setAcadYearId(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-              >
-                <option value="">Select year...</option>
-                {acadYears.map((y) => (
-                  <option key={y.id} value={y.id}>
-                    {y.label}
-                  </option>
-                ))}
-              </select>
+      <Tabs
+        activeId={tab}
+        onChange={setTab}
+        items={[
+          { id: "list", label: "Drives & Management", count: drives.length },
+          { id: "create", label: "Create Placement Drive" },
+        ]}
+      />
+
+      {tab === "create" && (
+        <Card className="p-6 max-w-2xl">
+          <h2 className="text-base font-semibold text-slate-900 mb-4">New Placement Drive</h2>
+          <form onSubmit={handleCreateDrive} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Company</FieldLabel>
+                <select
+                  required
+                  value={companyId}
+                  onChange={(e) => setCompanyId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                >
+                  <option value="">Select company...</option>
+                  {companies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <FieldLabel>Academic Year</FieldLabel>
+                <select
+                  required
+                  value={acadYearId}
+                  onChange={(e) => setAcadYearId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                >
+                  <option value="">Select year...</option>
+                  {acadYears.map((y) => (
+                    <option key={y.id} value={y.id}>
+                      {y.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
             <div>
               <FieldLabel>Role / Drive Title</FieldLabel>
               <Input name="title" required placeholder="Software Engineer (2027)" />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <FieldLabel>Job Type</FieldLabel>
                 <select name="job_type" className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white">
@@ -366,316 +432,518 @@ export function DrivesPage() {
                 </select>
               </div>
               <div>
-                <FieldLabel>CTC (INR)</FieldLabel>
+                <FieldLabel>Max CTC (INR)</FieldLabel>
                 <Input name="ctc_max" type="number" placeholder="800000" />
               </div>
+              <div>
+                <FieldLabel>Location</FieldLabel>
+                <Input name="location" placeholder="Bengaluru / Hybrid" />
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <FieldLabel>Min CGPA</FieldLabel>
                 <Input name="min_cgpa" type="number" step="0.01" min="0" max="10" defaultValue="7.0" />
               </div>
               <div>
-                <FieldLabel>Max Backlogs</FieldLabel>
+                <FieldLabel>Max Active Backlogs</FieldLabel>
                 <Input name="max_active_backlogs" type="number" min="0" max="20" defaultValue="0" />
               </div>
-            </div>
-            <div>
-              <FieldLabel>Placed Student Policy</FieldLabel>
-              <select
-                name="placed_student_policy"
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-              >
-                <option value="allow_all">Allow All Eligible</option>
-                <option value="unplaced_only">Unplaced Students Only</option>
-              </select>
+              <div>
+                <FieldLabel>Placed Student Policy</FieldLabel>
+                <select
+                  name="placed_student_policy"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                >
+                  <option value="allow_all">Allow All Eligible</option>
+                  <option value="unplaced_only">Unplaced Students Only</option>
+                </select>
+              </div>
             </div>
             <div>
               <FieldLabel>Registration Deadline (optional)</FieldLabel>
               <Input name="registration_end_at" type="datetime-local" />
             </div>
-            <label className="flex items-center gap-2 text-xs text-slate-700">
+            <label className="flex items-center gap-2 text-sm text-slate-700">
               <input type="checkbox" name="require_resume" defaultChecked />
               Require primary PDF resume to apply
             </label>
-            <Button type="submit" disabled={busy !== null} className="w-full">
+            <Button type="submit" disabled={busy !== null}>
               {busy === "create" ? "Saving..." : "Save Draft Drive"}
             </Button>
           </form>
         </Card>
+      )}
 
-        <Card className="lg:col-span-2 overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200">
-            <h2 className="text-sm font-semibold text-slate-900">Drives ({drives.length})</h2>
-          </div>
-          <div className="divide-y divide-slate-100">
-            {drives.length === 0 ? (
-              <div className="p-6 text-xs text-slate-500">No drives created yet.</div>
-            ) : (
-              drives.map((d) => (
-                <div key={d.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="font-medium text-slate-900">
-                      {d.company_name} &mdash; {d.title}
-                    </div>
-                    <div className="text-xs text-slate-500 mt-0.5">
-                      {d.eligible_count} eligible &bull; {d.applicants_count} applied
-                      {d.resultsSubmittedAt && !d.resultsConfirmedAt ? " • Recruiter results awaiting TPO confirmation" : ""}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Badge tone={d.status === "registration_open" ? "info" : d.status === "completed" ? "success" : "neutral"}>
-                      {d.status}
-                    </Badge>
-                    <Button variant="secondary" onClick={() => openDrivePanel(d)}>
-                      Manage
-                    </Button>
-                    {d.status === "draft" && (
-                      <Button disabled={busy !== null} onClick={() => handlePublish(d.id)}>
-                        {busy === "publish" ? "Publishing..." : "Publish"}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </Card>
-      </div>
-
-      {selectedDrive && (
-        <Card className="p-5 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                {selectedDrive.company_name} — {selectedDrive.title}
-              </h2>
-              <p className="text-xs text-slate-500">Status: {selectedDrive.status}</p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" disabled={busy !== null} onClick={() => handlePreviewEligibility(selectedDrive.id)}>
-                {busy === "preview" ? "Checking..." : "Preview Eligibility"}
-              </Button>
-              {selectedDrive.status === "draft" && (
-                <Button disabled={busy !== null} onClick={() => handlePublish(selectedDrive.id)}>
-                  {busy === "publish" ? "Publishing..." : "Publish Drive"}
-                </Button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-end gap-2 bg-slate-50 p-3 rounded-md border border-slate-200">
-            <div className="flex-1 min-w-52">
-              <FieldLabel>Assign Authorized Recruiter to Drive</FieldLabel>
-              <select
-                value={assignRecruiterId}
-                onChange={(e) => setAssignRecruiterId(e.target.value)}
-                className="w-full px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white"
-              >
-                <option value="">Select recruiter...</option>
-                {recruiters.map((r) => (
-                  <option key={r.recruiterId} value={r.recruiterId}>
-                    {r.fullName} ({r.companyName})
-                  </option>
+      {tab === "list" && (
+        <div className="space-y-6">
+          <Card className="overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {(["all", "draft", "registration_open", "in_progress", "completed", "cancelled"] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer transition ${
+                      statusFilter === st ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {formatLabel(st)}
+                  </button>
                 ))}
-              </select>
+              </div>
+              <Button variant="secondary" onClick={() => setTab("create")}>
+                + New Drive
+              </Button>
             </div>
-            <Button variant="secondary" disabled={busy !== null || !assignRecruiterId} onClick={handleAssignRecruiter}>
-              {busy === "assign" ? "Assigning..." : "Assign Recruiter"}
-            </Button>
-          </div>
 
-          {preview && (
-            <div className="border border-slate-200 rounded-md p-4">
-              <div className="text-sm font-semibold text-slate-900 mb-2">
-                Eligibility Preview: {preview.eligible_count} Eligible / {preview.ineligible_count} Ineligible (of{" "}
-                {preview.total_students})
+            {visibleDrives.length === 0 ? (
+              <EmptyState title="No drives match this status" description="Create a draft drive to run eligibility checks and invite candidates." />
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {visibleDrives.map((d) => (
+                  <div key={d.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="font-medium text-slate-900">
+                        {d.company_name} &mdash; {d.title}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {formatLabel(d.jobType)}
+                        {d.ctcMax ? ` • ${formatInr(d.ctcMax)}` : ""} &bull; {d.eligible_count} eligible &bull;{" "}
+                        {d.applicants_count} applied
+                        {d.resultsSubmittedAt && !d.resultsConfirmedAt ? " • Recruiter results awaiting TPO confirmation" : ""}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        tone={
+                          d.status === "registration_open"
+                            ? "info"
+                            : d.status === "completed"
+                              ? "success"
+                              : d.status === "cancelled"
+                                ? "danger"
+                                : "neutral"
+                        }
+                      >
+                        {formatLabel(d.status)}
+                      </Badge>
+                      <Button
+                        variant={selectedDrive?.id === d.id ? "primary" : "secondary"}
+                        onClick={() => openDrivePanel(d)}
+                      >
+                        {selectedDrive?.id === d.id ? "Managing" : "Manage"}
+                      </Button>
+                      {d.status === "draft" && (
+                        <Button disabled={busy !== null} onClick={() => handlePublish(d.id)}>
+                          {busy === "publish" ? "Publishing..." : "Publish"}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
-              {preview.failure_breakdown.length > 0 && (
-                <div className="text-xs text-slate-600 mb-3">
-                  Reasons:{" "}
-                  {preview.failure_breakdown.map((f) => `${f.reason} (${f.count})`).join(" | ")}
+            )}
+          </Card>
+
+          {selectedDrive && (
+            <Card className="p-5 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    {selectedDrive.company_name} — {selectedDrive.title}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Status: {formatLabel(selectedDrive.status)}
+                    {selectedDrive.assigned_recruiters && selectedDrive.assigned_recruiters.length > 0
+                      ? ` • Assigned: ${selectedDrive.assigned_recruiters.map((r) => r.fullName).join(", ")}`
+                      : ""}
+                  </p>
                 </div>
-              )}
-              <div className="overflow-x-auto max-h-64">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-                    <tr>
-                      <th className="px-3 py-2">Roll No</th>
-                      <th className="px-3 py-2">Student (Dept)</th>
-                      <th className="px-3 py-2">CGPA</th>
-                      <th className="px-3 py-2">Eligibility</th>
-                      <th className="px-3 py-2 text-right">Override</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {preview.students.map((s) => (
-                      <tr key={s.studentId}>
-                        <td className="px-3 py-2 font-mono text-xs">{s.rollNumber}</td>
-                        <td className="px-3 py-2">
-                          {s.fullName} ({s.branchCode})
-                        </td>
-                        <td className="px-3 py-2 tabular-nums">{s.currentCgpa.toFixed(2)}</td>
-                        <td className="px-3 py-2">
-                          {s.evaluation.isEligible ? (
-                            <Badge tone="success">{s.evaluation.overridden ? "Eligible (Override)" : "Eligible"}</Badge>
-                          ) : (
-                            <span className="text-rose-700 text-xs">{s.evaluation.unmetReasons.join("; ")}</span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-right text-xs">
-                          {!s.evaluation.isEligible ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOverrideTarget({
-                                  studentId: s.studentId,
-                                  fullName: s.fullName,
-                                  overrideType: "force_eligible",
-                                });
-                                setOverrideReason("");
-                              }}
-                              className="text-blue-900 font-medium hover:underline cursor-pointer"
-                            >
-                              Allow Override
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOverrideTarget({
-                                  studentId: s.studentId,
-                                  fullName: s.fullName,
-                                  overrideType: "force_ineligible",
-                                });
-                                setOverrideReason("");
-                              }}
-                              className="text-rose-700 font-medium hover:underline cursor-pointer"
-                            >
-                              Exclude
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="secondary"
+                    disabled={busy !== null}
+                    onClick={() => handlePreviewEligibility(selectedDrive.id)}
+                  >
+                    {busy === "preview" ? "Checking..." : "Preview Eligibility"}
+                  </Button>
+                  {selectedDrive.status === "draft" && (
+                    <Button disabled={busy !== null} onClick={() => handlePublish(selectedDrive.id)}>
+                      {busy === "publish" ? "Publishing..." : "Publish Drive"}
+                    </Button>
+                  )}
+                  {selectedDrive.status === "registration_open" && (
+                    <Button
+                      variant="secondary"
+                      disabled={busy !== null}
+                      onClick={() => handleCloseRegistration(selectedDrive.id)}
+                    >
+                      {busy === "close" ? "Closing..." : "Close Registration"}
+                    </Button>
+                  )}
+                  {selectedDrive.status !== "completed" && selectedDrive.status !== "cancelled" && (
+                    <Button
+                      variant="danger"
+                      disabled={busy !== null}
+                      onClick={() => {
+                        setShowCancelForm((v) => !v);
+                        setCancelReason("");
+                      }}
+                    >
+                      Cancel Drive
+                    </Button>
+                  )}
+                </div>
               </div>
-              {overrideTarget && (
+
+              {showCancelForm && (
                 <form
-                  onSubmit={handleSubmitOverride}
-                  className="mt-3 pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end gap-2"
+                  onSubmit={handleCancelDrive}
+                  className="p-4 rounded-md bg-rose-50/70 border border-rose-200 flex flex-col sm:flex-row sm:items-end gap-3"
                 >
                   <div className="flex-1">
-                    <FieldLabel>
-                      {overrideTarget.overrideType === "force_eligible" ? "Allow" : "Exclude"} {overrideTarget.fullName} — Audit Reason (required)
-                    </FieldLabel>
+                    <FieldLabel>Cancellation Audit Reason (min 5 characters)</FieldLabel>
                     <Input
                       required
                       minLength={5}
-                      value={overrideReason}
-                      onChange={(e) => setOverrideReason(e.target.value)}
-                      placeholder="e.g. Verified revised mark sheet from Exam Cell"
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      placeholder="e.g. Role deferred by employer until next semester"
                     />
                   </div>
                   <div className="flex gap-2">
-                    <Button type="submit" disabled={busy !== null || overrideReason.trim().length < 5}>
-                      {busy === "override" ? "Saving..." : "Save Override"}
+                    <Button type="submit" variant="danger" disabled={busy !== null || cancelReason.trim().length < 5}>
+                      {busy === "cancel" ? "Cancelling..." : "Confirm Cancel"}
                     </Button>
-                    <Button type="button" variant="secondary" onClick={() => setOverrideTarget(null)}>
-                      Cancel
+                    <Button type="button" variant="secondary" onClick={() => setShowCancelForm(false)}>
+                      Keep Active
                     </Button>
                   </div>
                 </form>
               )}
-            </div>
-          )}
 
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <h3 className="text-sm font-semibold text-slate-900">Applicants ({applicants.length})</h3>
-              {applicants.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-end gap-2 bg-slate-50 p-3.5 rounded-md border border-slate-200">
+                <div className="flex-1 min-w-52">
+                  <FieldLabel>Assign Authorized Recruiter to Drive</FieldLabel>
                   <select
-                    value={targetStageId}
-                    onChange={(e) => setTargetStageId(e.target.value)}
-                    className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+                    value={assignRecruiterId}
+                    onChange={(e) => setAssignRecruiterId(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
                   >
-                    {selectedDrive.stages.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {st.sequenceOrder}. {st.stageName}
+                    <option value="">Select recruiter...</option>
+                    {recruiters.map((r) => (
+                      <option key={r.recruiterId} value={r.recruiterId}>
+                        {r.fullName} ({r.companyName})
                       </option>
                     ))}
                   </select>
-                  <select
-                    value={stageOutcome}
-                    onChange={(e) => setStageOutcome(e.target.value as "passed" | "failed" | "on_hold")}
-                    className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
-                  >
-                    <option value="passed">Passed</option>
-                    <option value="failed">Rejected</option>
-                    <option value="on_hold">On Hold</option>
-                  </select>
-                  <Button variant="secondary" disabled={busy !== null || selectedAppIds.length === 0} onClick={handleAdvanceStage}>
-                    {busy === "stage" ? "Updating..." : `Update Stage (${selectedAppIds.length})`}
-                  </Button>
-                  <Button disabled={busy !== null || selectedAppIds.length === 0} onClick={handleConfirmOfficialOffers}>
-                    {busy === "confirm" ? "Confirming..." : `Confirm Official Offers (${selectedAppIds.length})`}
-                  </Button>
+                </div>
+                <Button
+                  variant="secondary"
+                  disabled={busy !== null || !assignRecruiterId}
+                  onClick={handleAssignRecruiter}
+                >
+                  {busy === "assign" ? "Assigning..." : "Assign Recruiter"}
+                </Button>
+              </div>
+
+              {preview && (
+                <div className="border border-slate-200 rounded-md p-4">
+                  <div className="text-sm font-semibold text-slate-900 mb-2">
+                    Eligibility Preview: {preview.eligible_count} Eligible / {preview.ineligible_count} Ineligible (of{" "}
+                    {preview.total_students})
+                  </div>
+                  {preview.failure_breakdown.length > 0 && (
+                    <div className="text-xs text-slate-600 mb-3">
+                      Reasons: {preview.failure_breakdown.map((f) => `${f.reason} (${f.count})`).join(" | ")}
+                    </div>
+                  )}
+                  <div className="overflow-x-auto max-h-64">
+                    <table className="w-full text-left text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                        <tr>
+                          <th className="px-3 py-2">Roll No</th>
+                          <th className="px-3 py-2">Student (Dept)</th>
+                          <th className="px-3 py-2">CGPA</th>
+                          <th className="px-3 py-2">Eligibility</th>
+                          <th className="px-3 py-2 text-right">Override</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {preview.students.map((s) => (
+                          <tr key={s.studentId}>
+                            <td className="px-3 py-2 font-mono text-xs">{s.rollNumber}</td>
+                            <td className="px-3 py-2">
+                              {s.fullName} ({s.branchCode})
+                            </td>
+                            <td className="px-3 py-2 tabular-nums">{s.currentCgpa.toFixed(2)}</td>
+                            <td className="px-3 py-2">
+                              {s.evaluation.isEligible ? (
+                                <Badge tone="success">
+                                  {s.evaluation.overridden ? "Eligible (Override)" : "Eligible"}
+                                </Badge>
+                              ) : (
+                                <span className="text-rose-700 text-xs">{s.evaluation.unmetReasons.join("; ")}</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-right text-xs">
+                              {!s.evaluation.isEligible ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOverrideTarget({
+                                      studentId: s.studentId,
+                                      fullName: s.fullName,
+                                      overrideType: "force_eligible",
+                                    });
+                                    setOverrideReason("");
+                                  }}
+                                  className="text-blue-900 font-medium hover:underline cursor-pointer"
+                                >
+                                  Allow Override
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOverrideTarget({
+                                      studentId: s.studentId,
+                                      fullName: s.fullName,
+                                      overrideType: "force_ineligible",
+                                    });
+                                    setOverrideReason("");
+                                  }}
+                                  className="text-rose-700 font-medium hover:underline cursor-pointer"
+                                >
+                                  Exclude
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {overrideTarget && (
+                    <form
+                      onSubmit={handleSubmitOverride}
+                      className="mt-3 pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end gap-2"
+                    >
+                      <div className="flex-1">
+                        <FieldLabel>
+                          {overrideTarget.overrideType === "force_eligible" ? "Allow" : "Exclude"}{" "}
+                          {overrideTarget.fullName} — Audit Reason (required)
+                        </FieldLabel>
+                        <Input
+                          required
+                          minLength={5}
+                          value={overrideReason}
+                          onChange={(e) => setOverrideReason(e.target.value)}
+                          placeholder="e.g. Verified revised mark sheet from Exam Cell"
+                        />
+                      </div>
+                      <div className="flex gap-2">
+                        <Button type="submit" disabled={busy !== null || overrideReason.trim().length < 5}>
+                          {busy === "override" ? "Saving..." : "Save Override"}
+                        </Button>
+                        <Button type="button" variant="secondary" onClick={() => setOverrideTarget(null)}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               )}
-            </div>
-            {applicants.length === 0 ? (
-              <div className="text-xs text-slate-500">No student applications submitted yet.</div>
-            ) : (
-              <div className="overflow-x-auto border border-slate-200 rounded-md">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
-                    <tr>
-                      <th className="px-3 py-2 w-8">Sel</th>
-                      <th className="px-3 py-2">Roll No</th>
-                      <th className="px-3 py-2">Candidate</th>
-                      <th className="px-3 py-2">Current Stage</th>
-                      <th className="px-3 py-2">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {applicants.map((a) => {
-                      const checked = selectedAppIds.includes(a.applicationId);
-                      return (
-                        <tr key={a.applicationId}>
-                          <td className="px-3 py-2">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) =>
-                                setSelectedAppIds((prev) =>
-                                  e.target.checked
-                                    ? [...prev, a.applicationId]
-                                    : prev.filter((id) => id !== a.applicationId)
-                                )
-                              }
-                            />
-                          </td>
-                          <td className="px-3 py-2 font-mono">{a.rollNumber}</td>
-                          <td className="px-3 py-2">
-                            {a.fullName} ({a.currentCgpa ?? "0.00"} CGPA)
-                          </td>
-                          <td className="px-3 py-2">{a.current_stage_name ?? "Registered"}</td>
-                          <td className="px-3 py-2">
-                            <Badge tone={a.status === "selected" ? "success" : a.status === "rejected" ? "danger" : "info"}>
-                              {a.status}
-                            </Badge>
-                          </td>
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <h3 className="text-sm font-semibold text-slate-900">Applicants ({applicants.length})</h3>
+                  {applicants.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        onClick={() =>
+                          downloadCsv(
+                            `${selectedDrive.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-applicants.csv`,
+                            ["Roll No", "Name", "Email", "CGPA", "Stage", "Status"],
+                            applicants.map((a) => [
+                              a.rollNumber,
+                              a.fullName,
+                              a.email,
+                              a.currentCgpa ?? "0.00",
+                              a.current_stage_name ?? "Registered",
+                              a.status,
+                            ])
+                          )
+                        }
+                      >
+                        Export CSV
+                      </Button>
+                      <select
+                        value={targetStageId}
+                        onChange={(e) => setTargetStageId(e.target.value)}
+                        className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+                      >
+                        {selectedDrive.stages.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {st.sequenceOrder}. {st.stageName}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={stageOutcome}
+                        onChange={(e) => setStageOutcome(e.target.value as "passed" | "failed" | "on_hold")}
+                        className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+                      >
+                        <option value="passed">Passed</option>
+                        <option value="failed">Rejected</option>
+                        <option value="on_hold">On Hold</option>
+                      </select>
+                      <Button
+                        variant="secondary"
+                        disabled={busy !== null || selectedAppIds.length === 0}
+                        onClick={handleAdvanceStage}
+                      >
+                        {busy === "stage" ? "Updating..." : `Update Stage (${selectedAppIds.length})`}
+                      </Button>
+                      <Button
+                        disabled={busy !== null || selectedAppIds.length === 0}
+                        onClick={() => setShowOfferConfirm((v) => !v)}
+                      >
+                        Confirm Official Offers ({selectedAppIds.length})
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {showOfferConfirm && selectedAppIds.length > 0 && (
+                  <form
+                    onSubmit={handleConfirmOfficialOffers}
+                    className="mb-4 p-4 rounded-md bg-slate-50 border border-slate-200 space-y-3"
+                  >
+                    <div className="text-sm font-semibold text-slate-900">
+                      Release Official Offer Details ({selectedAppIds.length} candidate(s))
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                      <div>
+                        <FieldLabel>Offer Type</FieldLabel>
+                        <select
+                          value={offerType}
+                          onChange={(e) => setOfferType(e.target.value as "fte" | "internship" | "internship_plus_ppo")}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                        >
+                          <option value="fte">Full Time (FTE)</option>
+                          <option value="internship">Internship</option>
+                          <option value="internship_plus_ppo">Intern + PPO</option>
+                        </select>
+                      </div>
+                      <div>
+                        <FieldLabel>Annual CTC (INR)</FieldLabel>
+                        <Input
+                          type="number"
+                          min="0"
+                          value={offerCtc}
+                          onChange={(e) => setOfferCtc(e.target.value)}
+                          placeholder="e.g. 1200000"
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel>Monthly Stipend (optional)</FieldLabel>
+                        <Input
+                          type="number"
+                          min="0"
+                          value={offerStipend}
+                          onChange={(e) => setOfferStipend(e.target.value)}
+                          placeholder="e.g. 50000"
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel>Joining Date (optional)</FieldLabel>
+                        <Input type="date" value={offerJoiningDate} onChange={(e) => setOfferJoiningDate(e.target.value)} />
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      <Button type="submit" disabled={busy !== null}>
+                        {busy === "confirm" ? "Releasing Offers..." : "Confirm & Email Offers"}
+                      </Button>
+                      <Button type="button" variant="secondary" onClick={() => setShowOfferConfirm(false)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </form>
+                )}
+
+                {applicants.length === 0 ? (
+                  <EmptyState title="No student applications submitted yet" />
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-md">
+                    <table className="w-full text-left text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                        <tr>
+                          <th className="px-3 py-2.5 w-8">Sel</th>
+                          <th className="px-3 py-2.5">Roll No</th>
+                          <th className="px-3 py-2.5">Candidate</th>
+                          <th className="px-3 py-2.5">Current Stage</th>
+                          <th className="px-3 py-2.5">Status</th>
+                          <th className="px-3 py-2.5">Resume</th>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {applicants.map((a) => {
+                          const checked = selectedAppIds.includes(a.applicationId);
+                          return (
+                            <tr key={a.applicationId}>
+                              <td className="px-3 py-2.5">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setSelectedAppIds((prev) =>
+                                      e.target.checked
+                                        ? [...prev, a.applicationId]
+                                        : prev.filter((id) => id !== a.applicationId)
+                                    )
+                                  }
+                                />
+                              </td>
+                              <td className="px-3 py-2.5 font-mono text-xs">{a.rollNumber}</td>
+                              <td className="px-3 py-2.5">
+                                {a.fullName} ({a.currentCgpa ?? "0.00"} CGPA)
+                              </td>
+                              <td className="px-3 py-2.5 text-slate-700">{a.current_stage_name ?? "Registered"}</td>
+                              <td className="px-3 py-2.5">
+                                <Badge
+                                  tone={a.status === "selected" ? "success" : a.status === "rejected" ? "danger" : "info"}
+                                >
+                                  {formatLabel(a.status)}
+                                </Badge>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                {a.resumeFileId ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleViewResume(a.resumeFileId!)}
+                                    className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                                  >
+                                    View PDF
+                                  </button>
+                                ) : (
+                                  <span className="text-xs text-slate-400">None</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        </Card>
+            </Card>
+          )}
+        </div>
       )}
     </WorkspaceLayout>
   );

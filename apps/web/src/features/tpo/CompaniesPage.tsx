@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Alert, Badge, Button, Card, FieldLabel, Input } from "../../components/ui/primitives.js";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  FeedbackBanners,
+  FieldLabel,
+  Input,
+  PageHeader,
+  Tabs,
+} from "../../components/ui/primitives.js";
+import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { TPO_NAV } from "./TpoDashboard.js";
@@ -26,18 +37,8 @@ interface RecruiterRow {
 export function CompaniesPage() {
   const [companies, setCompanies] = useState<CompanyRow[]>([]);
   const [recruiters, setRecruiters] = useState<RecruiterRow[]>([]);
-  const [busy, setBusy] = useState<"company" | "recruiter" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const showError = (msg: string) => {
-    setNotice(null);
-    setError(msg);
-  };
-  const showNotice = (msg: string) => {
-    setError(null);
-    setNotice(msg);
-  };
+  const [tab, setTab] = useState<"overview" | "add-company" | "invite-recruiter">("overview");
+  const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
     Promise.all([
@@ -48,8 +49,8 @@ export function CompaniesPage() {
         setCompanies(c.data);
         setRecruiters(r.data);
       })
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load companies."));
-  }, []);
+      .catch((err) => showError(err, "Failed to load companies."));
+  }, [showError]);
 
   useEffect(() => {
     load();
@@ -59,8 +60,6 @@ export function CompaniesPage() {
     e.preventDefault();
     if (busy) return;
     const form = e.currentTarget;
-    setError(null);
-    setNotice(null);
     setBusy("company");
     const fd = new FormData(form);
     try {
@@ -74,10 +73,11 @@ export function CompaniesPage() {
         }),
       });
       form.reset();
-      showNotice("Company added.");
+      showNotice("Company registered.");
       load();
+      setTab("overview");
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to create company.");
+      showError(err, "Failed to create company.");
     } finally {
       setBusy(null);
     }
@@ -87,8 +87,6 @@ export function CompaniesPage() {
     e.preventDefault();
     if (busy) return;
     const form = e.currentTarget;
-    setError(null);
-    setNotice(null);
     setBusy("recruiter");
     const fd = new FormData(form);
     try {
@@ -108,8 +106,9 @@ export function CompaniesPage() {
       showNotice(`Recruiter authorized. ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`);
       form.reset();
       load();
+      setTab("overview");
     } catch (err) {
-      showError(err instanceof Error ? err.message : "Failed to invite recruiter.");
+      showError(err, "Failed to invite recruiter.");
     } finally {
       setBusy(null);
     }
@@ -117,39 +116,95 @@ export function CompaniesPage() {
 
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
-      <div className="mb-6">
-        <h1 className="text-2xl font-semibold text-slate-900">Companies &amp; Recruiters</h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Step 1: Add a hiring partner company. Step 2: Invite a recruiter (they only see drives assigned to them).
-        </p>
-      </div>
+      <PageHeader
+        title="Companies & Recruiters"
+        description="Register hiring partners and issue TPO-authorized recruiter accounts (external recruiters see only assigned drives)."
+      />
 
-      {error && (
-        <div className="mb-4">
-          <Alert tone="danger">{error}</Alert>
+      <FeedbackBanners error={error} notice={notice} />
+
+      <Tabs
+        activeId={tab}
+        onChange={setTab}
+        items={[
+          { id: "overview", label: "Companies & Recruiters", count: companies.length + recruiters.length },
+          { id: "add-company", label: "Register Company" },
+          { id: "invite-recruiter", label: "Invite Recruiter" },
+        ]}
+      />
+
+      {tab === "overview" && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Card className="overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900">Partner Companies ({companies.length})</h2>
+              <Button variant="secondary" onClick={() => setTab("add-company")}>
+                + Add Company
+              </Button>
+            </div>
+            {companies.length === 0 ? (
+              <EmptyState title="No companies registered yet" description="Add your first hiring partner to create placement drives." />
+            ) : (
+              <div className="divide-y divide-slate-100 text-sm">
+                {companies.map((c) => (
+                  <div key={c.id} className="px-4 py-3 flex items-center justify-between">
+                    <div>
+                      <div className="font-medium text-slate-900">{c.name}</div>
+                      <div className="text-xs text-slate-500">
+                        {c.tier}
+                        {c.sector ? ` • ${c.sector}` : ""}
+                      </div>
+                    </div>
+                    <Badge tone="neutral">{c.drives_count} drives</Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card className="overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900">Authorized Recruiters ({recruiters.length})</h2>
+              <Button variant="secondary" onClick={() => setTab("invite-recruiter")}>
+                + Invite Recruiter
+              </Button>
+            </div>
+            {recruiters.length === 0 ? (
+              <EmptyState title="No recruiters invited yet" description="Invite company representatives and assign them to specific drives." />
+            ) : (
+              <div className="divide-y divide-slate-100 text-sm">
+                {recruiters.map((r) => (
+                  <div key={r.recruiterId} className="px-4 py-3 flex items-center justify-between">
+                    <div>
+                      <div className="font-medium text-slate-900">{r.fullName}</div>
+                      <div className="text-xs text-slate-500">
+                        {r.companyName} &bull; {r.email}
+                      </div>
+                    </div>
+                    <Badge tone="info">{r.assigned_drives_count} assigned</Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
         </div>
       )}
-      {notice && (
-        <div className="mb-4">
-          <Alert tone="success">{notice}</Alert>
-        </div>
-      )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-        <Card className="p-6">
-          <h2 className="text-base font-semibold text-slate-900 mb-3">1. Register Company</h2>
-          <form onSubmit={handleCreateCompany} className="space-y-3">
+      {tab === "add-company" && (
+        <Card className="p-6 max-w-xl">
+          <h2 className="text-base font-semibold text-slate-900 mb-3">Register Hiring Company</h2>
+          <form onSubmit={handleCreateCompany} className="space-y-3.5">
             <div>
               <FieldLabel>Company Name</FieldLabel>
               <Input name="name" required placeholder="Acme Systems Pvt Ltd" />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <FieldLabel>Sector</FieldLabel>
                 <Input name="sector" placeholder="Software / SaaS" />
               </div>
               <div>
-                <FieldLabel>Tier</FieldLabel>
+                <FieldLabel>Company Tier</FieldLabel>
                 <select name="tier" className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white">
                   <option value="Product">Product</option>
                   <option value="IT Services">IT Services</option>
@@ -164,15 +219,17 @@ export function CompaniesPage() {
               <FieldLabel>Website (optional)</FieldLabel>
               <Input name="website" type="url" placeholder="https://example.com" />
             </div>
-            <Button type="submit" disabled={busy !== null} className="w-full">
+            <Button type="submit" disabled={busy !== null}>
               {busy === "company" ? "Adding Company..." : "Add Company"}
             </Button>
           </form>
         </Card>
+      )}
 
-        <Card className="p-6">
-          <h2 className="text-base font-semibold text-slate-900 mb-3">2. Invite Partner Recruiter</h2>
-          <form onSubmit={handleInviteRecruiter} className="space-y-3">
+      {tab === "invite-recruiter" && (
+        <Card className="p-6 max-w-xl">
+          <h2 className="text-base font-semibold text-slate-900 mb-3">Invite Partner Recruiter</h2>
+          <form onSubmit={handleInviteRecruiter} className="space-y-3.5">
             <div>
               <FieldLabel>Company</FieldLabel>
               <select
@@ -188,7 +245,7 @@ export function CompaniesPage() {
                 ))}
               </select>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <FieldLabel>Recruiter Name</FieldLabel>
                 <Input name="full_name" required placeholder="Rohan Kulkarni" />
@@ -202,61 +259,12 @@ export function CompaniesPage() {
               <FieldLabel>Work Email</FieldLabel>
               <Input name="email" type="email" required placeholder="rohan@company.com" />
             </div>
-            <Button type="submit" disabled={busy !== null} className="w-full">
+            <Button type="submit" disabled={busy !== null}>
               {busy === "recruiter" ? "Sending Invite..." : "Authorize & Email Recruiter"}
             </Button>
           </form>
         </Card>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card className="overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200">
-            <h2 className="text-sm font-semibold text-slate-900">Companies ({companies.length})</h2>
-          </div>
-          <div className="divide-y divide-slate-100 text-sm">
-            {companies.length === 0 ? (
-              <div className="p-5 text-xs text-slate-500">No companies added yet.</div>
-            ) : (
-              companies.map((c) => (
-                <div key={c.id} className="px-4 py-3 flex items-center justify-between">
-                  <div>
-                    <div className="font-medium text-slate-900">{c.name}</div>
-                    <div className="text-xs text-slate-500">
-                      {c.tier}
-                      {c.sector ? ` • ${c.sector}` : ""}
-                    </div>
-                  </div>
-                  <Badge tone="neutral">{c.drives_count} drives</Badge>
-                </div>
-              ))
-            )}
-          </div>
-        </Card>
-
-        <Card className="overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200">
-            <h2 className="text-sm font-semibold text-slate-900">Authorized Recruiters ({recruiters.length})</h2>
-          </div>
-          <div className="divide-y divide-slate-100 text-sm">
-            {recruiters.length === 0 ? (
-              <div className="p-5 text-xs text-slate-500">No active recruiters yet.</div>
-            ) : (
-              recruiters.map((r) => (
-                <div key={r.recruiterId} className="px-4 py-3 flex items-center justify-between">
-                  <div>
-                    <div className="font-medium text-slate-900">{r.fullName}</div>
-                    <div className="text-xs text-slate-500">
-                      {r.companyName} &bull; {r.email}
-                    </div>
-                  </div>
-                  <Badge tone="info">{r.assigned_drives_count} assigned</Badge>
-                </div>
-              ))
-            )}
-          </div>
-        </Card>
-      </div>
+      )}
     </WorkspaceLayout>
   );
 }

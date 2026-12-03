@@ -1,5 +1,6 @@
 import {
   academicYears,
+  applicationStageHistory,
   applications,
   auditLogs,
   batches,
@@ -22,7 +23,7 @@ import {
   withTenantTx,
 } from "@campusbridge/db";
 import { API_ERROR_CODES, evaluateStudentEligibility } from "@campusbridge/shared";
-import { and, asc, count, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -84,6 +85,22 @@ dashboardsRouter.get("/tpo", requirePermission("students:read_all"), async (c) =
       .select({ value: count() })
       .from(offers)
       .where(and(eq(offers.tenantId, actor.tenantId!), eq(offers.status, "accepted")));
+    const [offersTotal] = await tx
+      .select({ value: count() })
+      .from(offers)
+      .where(eq(offers.tenantId, actor.tenantId!));
+    const [applicationsTotal] = await tx
+      .select({ value: count() })
+      .from(applications)
+      .where(eq(applications.tenantId, actor.tenantId!));
+    const [openDrives] = await tx
+      .select({ value: count() })
+      .from(drives)
+      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.status, "registration_open")));
+    const [placedStudents] = await tx
+      .select({ value: count() })
+      .from(studentProfiles)
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), ne(studentProfiles.placementStatus, "unplaced")));
 
     const recentAudit = await tx
       .select({
@@ -110,7 +127,11 @@ dashboardsRouter.get("/tpo", requirePermission("students:read_all"), async (c) =
         pending_invitations: pendingInvites?.value ?? 0,
         companies: companyCount?.value ?? 0,
         drives: driveCount?.value ?? 0,
+        open_drives: openDrives?.value ?? 0,
+        applications_total: applicationsTotal?.value ?? 0,
+        offers_released: offersTotal?.value ?? 0,
         offers_accepted: offersAccepted?.value ?? 0,
+        placed_students: placedStudents?.value ?? 0,
       },
       recent_audit: recentAudit,
     };
@@ -244,6 +265,31 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.studentId, profile.student.id)));
     const appByDrive = new Map(myApps.map((a) => [a.driveId, a]));
 
+    const stageHistoryRows =
+      myApps.length > 0
+        ? await tx
+            .select({
+              id: applicationStageHistory.id,
+              applicationId: applicationStageHistory.applicationId,
+              stageName: driveStages.stageName,
+              outcome: applicationStageHistory.outcome,
+              remarks: applicationStageHistory.remarks,
+              createdAt: applicationStageHistory.createdAt,
+            })
+            .from(applicationStageHistory)
+            .innerJoin(driveStages, eq(applicationStageHistory.driveStageId, driveStages.id))
+            .where(
+              and(
+                eq(applicationStageHistory.tenantId, actor.tenantId!),
+                inArray(
+                  applicationStageHistory.applicationId,
+                  myApps.map((a) => a.id)
+                )
+              )
+            )
+            .orderBy(desc(applicationStageHistory.createdAt))
+        : [];
+
     const stages = await tx
       .select()
       .from(driveStages)
@@ -335,6 +381,7 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       },
       radar,
       applications: myApps,
+      stage_history: stageHistoryRows,
       offers: myOffers,
     };
   });

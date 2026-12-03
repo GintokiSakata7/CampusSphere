@@ -1,7 +1,19 @@
+import { Briefcase } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Alert, Badge, Button, Card, Input } from "../../components/ui/primitives.js";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  FeedbackBanners,
+  Input,
+  PageHeader,
+  StatCard,
+} from "../../components/ui/primitives.js";
+import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
+import { downloadCsv, formatLabel } from "../../lib/format.js";
 
 interface AssignedDrive {
   drive_id: string;
@@ -44,12 +56,10 @@ interface DriveApplicant {
 
 export function RecruiterDashboard() {
   const [data, setData] = useState<RecruiterData | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-
   const [selectedDriveId, setSelectedDriveId] = useState<string | null>(null);
   const [stages, setStages] = useState<DriveStage[]>([]);
   const [applicants, setApplicants] = useState<DriveApplicant[]>([]);
+  const [statusFilter, setStatusFilter] = useState<string>("all");
   const [loadingDrive, setLoadingDrive] = useState(false);
 
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
@@ -57,44 +67,46 @@ export function RecruiterDashboard() {
   const [stageOutcome, setStageOutcome] = useState<"pending" | "passed" | "failed" | "absent" | "on_hold">("passed");
   const [stageRemarks, setStageRemarks] = useState("");
   const [resultNotes, setResultNotes] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
+
+  const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const loadDashboard = useCallback(() => {
     apiRequest<{ data: RecruiterData }>("/api/v1/dashboards/recruiter")
       .then((res) => setData(res.data))
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load recruiter drives."));
-  }, []);
+      .catch((err) => showError(err, "Failed to load assigned drives."));
+  }, [showError]);
 
   useEffect(() => {
     loadDashboard();
   }, [loadDashboard]);
 
-  const loadDriveApplicants = useCallback(async (driveId: string) => {
-    setError(null);
-    setLoadingDrive(true);
-    setSelectedDriveId(driveId);
-    setSelectedAppIds([]);
-    try {
-      const res = await apiRequest<{ data: { stages: DriveStage[]; applicants: DriveApplicant[] } }>(
-        `/api/v1/applications/drives/${driveId}`
-      );
-      setStages(res.data.stages);
-      setApplicants(res.data.applicants);
-      setTargetStageId((prev) => prev || res.data.stages[0]?.id || "");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load drive applicants.");
-    } finally {
-      setLoadingDrive(false);
-    }
-  }, []);
+  const loadDriveApplicants = useCallback(
+    async (driveId: string) => {
+      setLoadingDrive(true);
+      setSelectedDriveId(driveId);
+      setSelectedAppIds([]);
+      try {
+        const res = await apiRequest<{ data: { stages: DriveStage[]; applicants: DriveApplicant[] } }>(
+          `/api/v1/applications/drives/${driveId}`
+        );
+        setStages(res.data.stages);
+        setApplicants(res.data.applicants);
+        setTargetStageId((prev) => prev || res.data.stages[0]?.id || "");
+      } catch (err) {
+        showError(err, "Failed to load drive applicants.");
+      } finally {
+        setLoadingDrive(false);
+      }
+    },
+    [showError]
+  );
 
   async function handleOpenResume(fileId: string) {
-    setError(null);
     try {
       const res = await apiRequest<{ data: { download_url: string } }>(`/api/v1/files/${fileId}/download-url`);
       window.open(res.data.download_url, "_blank", "noopener,noreferrer");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to open applicant resume.");
+      showError(err, "Failed to open applicant resume.");
     }
   }
 
@@ -102,8 +114,8 @@ export function RecruiterDashboard() {
     setSelectedAppIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
-  function toggleAllActive() {
-    const activeIds = applicants.filter((a) => a.status !== "withdrawn").map((a) => a.applicationId);
+  function toggleAllVisible(visible: DriveApplicant[]) {
+    const activeIds = visible.filter((a) => a.status !== "withdrawn").map((a) => a.applicationId);
     if (selectedAppIds.length === activeIds.length && activeIds.length > 0) {
       setSelectedAppIds([]);
     } else {
@@ -113,9 +125,7 @@ export function RecruiterDashboard() {
 
   async function handleAdvanceStage(e: FormEvent) {
     e.preventDefault();
-    if (!selectedDriveId || selectedAppIds.length === 0 || !targetStageId) return;
-    setError(null);
-    setMsg(null);
+    if (busy || !selectedDriveId || selectedAppIds.length === 0 || !targetStageId) return;
     setBusy("stage");
     try {
       await apiRequest(`/api/v1/applications/drives/${selectedDriveId}/stages/advance`, {
@@ -127,11 +137,11 @@ export function RecruiterDashboard() {
           remarks: stageRemarks.trim() || undefined,
         }),
       });
-      setMsg("Updated recruitment stage for selected applicants.");
+      showNotice("Updated recruitment stage for selected applicants.");
       setStageRemarks("");
       await loadDriveApplicants(selectedDriveId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update applicant stages.");
+      showError(err, "Failed to update applicant stages.");
     } finally {
       setBusy(null);
     }
@@ -139,9 +149,7 @@ export function RecruiterDashboard() {
 
   async function handleSubmitProvisionalResults(e: FormEvent) {
     e.preventDefault();
-    if (!selectedDriveId || selectedAppIds.length === 0) return;
-    setError(null);
-    setMsg(null);
+    if (busy || !selectedDriveId || selectedAppIds.length === 0) return;
     setBusy("results");
     try {
       await apiRequest(`/api/v1/offers/drives/${selectedDriveId}/submit-results`, {
@@ -151,52 +159,66 @@ export function RecruiterDashboard() {
           notes: resultNotes.trim() || undefined,
         }),
       });
-      setMsg("Provisional selection results submitted to TPO for official confirmation.");
+      showNotice("Provisional selection shortlist submitted to TPO for official confirmation.");
       setResultNotes("");
       loadDashboard();
       await loadDriveApplicants(selectedDriveId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to submit provisional results.");
+      showError(err, "Failed to submit provisional results.");
     } finally {
       setBusy(null);
     }
   }
 
-  const activeDrive = data?.assigned_drives.find((d) => d.drive_id === selectedDriveId) ?? null;
+  const assignedDrives = data?.assigned_drives ?? [];
+  const activeDrive = assignedDrives.find((d) => d.drive_id === selectedDriveId) ?? null;
+  const visibleApplicants = applicants.filter((a) => (statusFilter === "all" ? true : a.status === statusFilter));
+
+  function handleExportCsv() {
+    if (!activeDrive) return;
+    downloadCsv(
+      `${activeDrive.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-applicants.csv`,
+      ["Roll Number", "Full Name", "Email", "CGPA", "Backlogs", "Current Stage", "Status"],
+      visibleApplicants.map((a) => [
+        a.rollNumber,
+        a.fullName,
+        a.email,
+        a.currentCgpa,
+        a.activeBacklogs,
+        a.current_stage_name ?? "Registered",
+        a.status,
+      ])
+    );
+  }
 
   return (
-    <WorkspaceLayout navItems={[{ label: "Assigned Drives", to: "/recruiter" }]}>
-      <div className="mb-6">
-        <h1 className="text-xl font-semibold text-slate-900">
-          {data?.company_name ? `${data.company_name} — Recruiter Portal` : "Recruiter Portal"}
-        </h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Restricted access: you can view only drives explicitly assigned by this institution&apos;s TPO.
-        </p>
-      </div>
+    <WorkspaceLayout navItems={[{ label: "Assigned Drives", to: "/recruiter", icon: <Briefcase className="w-4 h-4" /> }]}>
+      <PageHeader
+        title={data?.company_name ? `${data.company_name} — Recruiter Portal` : "Recruiter Portal"}
+        description="Restricted external access: inspect permitted applicants on TPO-assigned drives, update authorized stages, and submit provisional shortlists."
+      />
 
-      {error && (
-        <div className="mb-4">
-          <Alert tone="danger">{error}</Alert>
-        </div>
-      )}
-      {msg && (
-        <div className="mb-4">
-          <Alert tone="success">{msg}</Alert>
-        </div>
-      )}
+      <FeedbackBanners error={error} notice={notice} />
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        <StatCard label="Assigned Drives" value={assignedDrives.length} />
+        <StatCard label="Total Applicants" value={assignedDrives.reduce((acc, d) => acc + d.applicants_count, 0)} />
+        <StatCard
+          label="Results Submitted"
+          value={assignedDrives.filter((d) => d.results_submitted_at && !d.results_confirmed_at).length}
+        />
+        <StatCard label="Confirmed by TPO" value={assignedDrives.filter((d) => d.results_confirmed_at).length} />
+      </div>
 
       <Card className="overflow-hidden mb-6">
         <div className="px-4 py-3 border-b border-slate-200">
           <h2 className="text-sm font-semibold text-slate-900">Assigned Drives</h2>
         </div>
-        {(data?.assigned_drives ?? []).length === 0 ? (
-          <div className="p-6 text-center text-xs text-slate-500">
-            No placement drives are currently assigned to your account.
-          </div>
+        {assignedDrives.length === 0 ? (
+          <EmptyState title="No placement drives assigned" description="Once this institution's TPO assigns your account to a drive, candidates will appear here." />
         ) : (
           <div className="divide-y divide-slate-100">
-            {data!.assigned_drives.map((d) => (
+            {assignedDrives.map((d) => (
               <div key={d.drive_id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <div className="font-medium text-slate-900">{d.title}</div>
@@ -211,8 +233,8 @@ export function RecruiterDashboard() {
                       .join(", ") || "Read-only"}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Badge tone="info">{d.status.replace("_", " ")}</Badge>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone="info">{formatLabel(d.status)}</Badge>
                   {d.results_confirmed_at ? (
                     <Badge tone="success">TPO Confirmed</Badge>
                   ) : d.results_submitted_at ? (
@@ -234,22 +256,41 @@ export function RecruiterDashboard() {
 
       {activeDrive && (
         <Card className="overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">{activeDrive.title} — Applicants</h2>
+              <h2 className="text-sm font-semibold text-slate-900">{activeDrive.title} — Applicants ({visibleApplicants.length})</h2>
               <p className="text-xs text-slate-500">
-                Select candidates to update recruitment stages or submit provisional shortlists to the TPO.
+                Select candidates to advance stages or submit a preliminary shortlist to the Placement Cell.
               </p>
             </div>
-            <Button type="button" variant="secondary" onClick={toggleAllActive}>
-              {selectedAppIds.length > 0 ? "Clear Selection" : "Select All Active"}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-md text-xs bg-white"
+              >
+                <option value="all">All Statuses</option>
+                <option value="submitted">Submitted</option>
+                <option value="in_progress">In Progress</option>
+                <option value="provisional_selected">Provisional Selected</option>
+                <option value="selected">Selected</option>
+                <option value="rejected">Rejected</option>
+              </select>
+              {activeDrive.can_export_applicants && visibleApplicants.length > 0 && (
+                <Button type="button" variant="secondary" onClick={handleExportCsv}>
+                  Export CSV
+                </Button>
+              )}
+              <Button type="button" variant="secondary" onClick={() => toggleAllVisible(visibleApplicants)}>
+                {selectedAppIds.length > 0 ? "Clear Selection" : "Select Active"}
+              </Button>
+            </div>
           </div>
 
           {loadingDrive ? (
-            <div className="p-6 text-center text-xs text-slate-500">Loading applicants...</div>
-          ) : applicants.length === 0 ? (
-            <div className="p-6 text-center text-xs text-slate-500">No applications received for this drive yet.</div>
+            <div className="p-6 text-center text-sm text-slate-500">Loading applicants...</div>
+          ) : visibleApplicants.length === 0 ? (
+            <EmptyState title="No matching applicants" description="No candidates match this filter yet." />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
@@ -264,7 +305,7 @@ export function RecruiterDashboard() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {applicants.map((a) => (
+                  {visibleApplicants.map((a) => (
                     <tr key={a.applicationId} className="hover:bg-slate-50/60">
                       <td className="py-2.5 px-3">
                         <input
@@ -283,9 +324,7 @@ export function RecruiterDashboard() {
                       <td className="py-2.5 px-3 text-xs text-slate-700">
                         CGPA {a.currentCgpa ?? "—"} &bull; {a.activeBacklogs ?? 0} backlogs
                       </td>
-                      <td className="py-2.5 px-3 text-xs text-slate-700">
-                        {a.current_stage_name ?? "Applied"}
-                      </td>
+                      <td className="py-2.5 px-3 text-xs text-slate-700">{a.current_stage_name ?? "Registered"}</td>
                       <td className="py-2.5 px-3">
                         <Badge
                           tone={
@@ -296,7 +335,7 @@ export function RecruiterDashboard() {
                                 : "info"
                           }
                         >
-                          {a.status}
+                          {formatLabel(a.status)}
                         </Badge>
                       </td>
                       <td className="py-2.5 px-3">
@@ -322,8 +361,8 @@ export function RecruiterDashboard() {
           {applicants.length > 0 && (
             <div className="p-4 border-t border-slate-200 bg-slate-50/70 grid grid-cols-1 lg:grid-cols-2 gap-4">
               {activeDrive.can_update_stages && stages.length > 0 && (
-                <form onSubmit={handleAdvanceStage} className="space-y-3 bg-white p-3.5 rounded-md border border-slate-200">
-                  <div className="text-xs font-semibold text-slate-900">
+                <form onSubmit={handleAdvanceStage} className="space-y-3 bg-white p-4 rounded-md border border-slate-200">
+                  <div className="text-sm font-semibold text-slate-900">
                     Update Recruitment Stage ({selectedAppIds.length} selected)
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -365,18 +404,18 @@ export function RecruiterDashboard() {
 
               <form
                 onSubmit={handleSubmitProvisionalResults}
-                className="space-y-3 bg-white p-3.5 rounded-md border border-slate-200"
+                className="space-y-3 bg-white p-4 rounded-md border border-slate-200"
               >
-                <div className="text-xs font-semibold text-slate-900">
+                <div className="text-sm font-semibold text-slate-900">
                   Submit Provisional Shortlist to TPO ({selectedAppIds.length} selected)
                 </div>
                 <p className="text-xs text-slate-500">
-                  Provisional selections require official TPO confirmation before offers are released to students.
+                  Official offers and placement statistics are finalized only after TPO confirmation.
                 </p>
                 <Input
                   value={resultNotes}
                   onChange={(e) => setResultNotes(e.target.value)}
-                  placeholder="Provisional offer notes / CTC confirmation note"
+                  placeholder="Provisional offer notes / CTC confirmation"
                 />
                 <Button
                   type="submit"

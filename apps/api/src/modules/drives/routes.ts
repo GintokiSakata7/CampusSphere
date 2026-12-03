@@ -9,7 +9,9 @@ import {
   eligibilityOverrides,
   recruiterDriveAssignments,
   recruiters,
+  tenantMemberships,
   tenants,
+  users,
   withTenantTx,
 } from "@campusbridge/db";
 import {
@@ -111,6 +113,19 @@ drivesRouter.get("/", async (c) => {
       .where(eq(driveStages.tenantId, actor.tenantId!))
       .orderBy(driveStages.sequenceOrder);
 
+    const assignments = await tx
+      .select({
+        driveId: recruiterDriveAssignments.driveId,
+        recruiterId: recruiters.id,
+        fullName: users.fullName,
+        email: users.email,
+      })
+      .from(recruiterDriveAssignments)
+      .innerJoin(recruiters, eq(recruiterDriveAssignments.recruiterId, recruiters.id))
+      .innerJoin(tenantMemberships, eq(recruiters.membershipId, tenantMemberships.id))
+      .innerJoin(users, eq(tenantMemberships.userId, users.id))
+      .where(eq(recruiterDriveAssignments.tenantId, actor.tenantId!));
+
     const appMap = new Map(appCounts.map((a) => [a.driveId, a.value]));
     const eligMap = new Map(eligCounts.map((e) => [e.driveId, e.value]));
 
@@ -121,6 +136,7 @@ drivesRouter.get("/", async (c) => {
       applicants_count: appMap.get(d.drive.id) ?? 0,
       eligible_count: eligMap.get(d.drive.id) ?? 0,
       stages: stageList.filter((s) => s.driveId === d.drive.id),
+      assigned_recruiters: assignments.filter((a) => a.driveId === d.drive.id),
     }));
   });
 

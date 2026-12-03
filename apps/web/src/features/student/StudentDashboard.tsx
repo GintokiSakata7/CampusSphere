@@ -1,7 +1,20 @@
+import { Compass } from "lucide-react";
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
-import { Alert, Badge, Button, Card, StatCard } from "../../components/ui/primitives.js";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  FeedbackBanners,
+  Input,
+  PageHeader,
+  StatCard,
+  Tabs,
+} from "../../components/ui/primitives.js";
+import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
+import { formatDate, formatDateTime, formatInr, formatLabel } from "../../lib/format.js";
 
 interface StudentOfferItem {
   offer: {
@@ -14,6 +27,35 @@ interface StudentOfferItem {
   };
   companyName: string;
   driveTitle: string;
+}
+
+interface RadarDrive {
+  drive_id: string;
+  title: string;
+  company_name: string;
+  job_type: string;
+  ctc_min: string | null;
+  ctc_max: string | null;
+  location: string | null;
+  work_mode: string;
+  drive_status: string;
+  allow_withdrawal: boolean;
+  registration_end_at: string | null;
+  is_eligible: boolean;
+  unmet_reasons: string[];
+  overridden: boolean;
+  application_id: string | null;
+  application_status: string | null;
+  current_stage_name: string | null;
+}
+
+interface StageHistoryItem {
+  id: string;
+  applicationId: string;
+  stageName: string;
+  outcome: string;
+  remarks: string | null;
+  createdAt: string;
 }
 
 interface StudentDashboardData {
@@ -30,40 +72,24 @@ interface StudentDashboardData {
     current_cgpa: string;
     active_backlogs: number;
   } | null;
-  radar: Array<{
-    drive_id: string;
-    title: string;
-    company_name: string;
-    job_type: string;
-    ctc_min: string | null;
-    ctc_max: string | null;
-    location: string | null;
-    work_mode: string;
-    drive_status: string;
-    allow_withdrawal: boolean;
-    registration_end_at: string | null;
-    is_eligible: boolean;
-    unmet_reasons: string[];
-    overridden: boolean;
-    application_id: string | null;
-    application_status: string | null;
-    current_stage_name: string | null;
-  }>;
+  radar: RadarDrive[];
+  stage_history?: StageHistoryItem[];
   offers: StudentOfferItem[];
 }
 
 export function StudentDashboard() {
   const [data, setData] = useState<StudentDashboardData | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [uploadMsg, setUploadMsg] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [tab, setTab] = useState<"radar" | "applications" | "offers">("radar");
+  const [radarFilter, setRadarFilter] = useState<"all" | "eligible" | "applied">("all");
+  const [declineOfferId, setDeclineOfferId] = useState<string | null>(null);
+  const [declineReason, setDeclineReason] = useState("");
+  const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
     apiRequest<{ data: StudentDashboardData }>("/api/v1/dashboards/student")
       .then((res) => setData(res.data))
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load student dashboard."));
-  }, []);
+      .catch((err) => showError(err, "Failed to load student dashboard."));
+  }, [showError]);
 
   useEffect(() => {
     load();
@@ -71,10 +97,8 @@ export function StudentDashboard() {
 
   async function handleResumeUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    if (!file) return;
-    setError(null);
-    setUploadMsg(null);
-    setUploading(true);
+    if (!file || busy) return;
+    setBusy("upload");
     try {
       const intent = await apiRequest<{ data: { file: { id: string }; upload_url: string } }>("/api/v1/files/upload-url", {
         method: "POST",
@@ -101,243 +125,360 @@ export function StudentDashboard() {
         body: JSON.stringify({ file_id: intent.data.file.id }),
       });
 
-      setUploadMsg("Primary resume PDF uploaded and verified.");
+      showNotice("Primary resume PDF uploaded and verified.");
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Resume upload failed.");
+      showError(err, "Resume upload failed.");
     } finally {
-      setUploading(false);
+      setBusy(null);
+      e.target.value = "";
+    }
+  }
+
+  async function handleViewResume(fileId: string) {
+    try {
+      const res = await apiRequest<{ data: { download_url: string } }>(`/api/v1/files/${fileId}/download-url`);
+      window.open(res.data.download_url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      showError(err, "Failed to open resume preview.");
     }
   }
 
   async function handleApply(driveId: string) {
-    if (busyId) return;
-    setError(null);
-    setUploadMsg(null);
-    setBusyId(driveId);
+    if (busy) return;
+    setBusy(driveId);
     try {
       await apiRequest(`/api/v1/applications/drives/${driveId}/apply`, { method: "POST" });
-      setUploadMsg("Application submitted.");
+      showNotice("Application submitted.");
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to submit application.");
+      showError(err, "Failed to submit application.");
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   }
 
   async function handleWithdraw(applicationId: string) {
-    if (busyId) return;
-    setError(null);
-    setUploadMsg(null);
-    setBusyId(applicationId);
+    if (busy) return;
+    setBusy(applicationId);
     try {
       await apiRequest(`/api/v1/applications/${applicationId}/withdraw`, { method: "POST" });
-      setUploadMsg("Application withdrawn.");
+      showNotice("Application withdrawn.");
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to withdraw application.");
+      showError(err, "Failed to withdraw application.");
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   }
 
-  async function handleRespondOffer(offerId: string, decision: "accepted" | "declined") {
-    if (busyId) return;
-    setError(null);
-    setUploadMsg(null);
-    setBusyId(offerId);
+  async function handleRespondOffer(offerId: string, decision: "accepted" | "declined", reason?: string) {
+    if (busy) return;
+    setBusy(offerId);
     try {
       await apiRequest(`/api/v1/offers/${offerId}/respond`, {
         method: "POST",
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision, reason: reason?.trim() || undefined }),
       });
-      setUploadMsg(decision === "accepted" ? "Offer accepted." : "Offer declined.");
+      showNotice(decision === "accepted" ? "Offer accepted." : "Offer declined.");
+      setDeclineOfferId(null);
+      setDeclineReason("");
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to record offer response.");
+      showError(err, "Failed to record offer response.");
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   }
 
   const p = data?.profile;
-  const eligibleCount = (data?.radar ?? []).filter((d) => d.is_eligible).length;
+  const radar = data?.radar ?? [];
+  const offers = data?.offers ?? [];
+  const appliedDrives = radar.filter((d) => d.application_id !== null);
+  const eligibleCount = radar.filter((d) => d.is_eligible).length;
+  const stageHistory = data?.stage_history ?? [];
+
+  const filteredRadar = radar.filter((d) => {
+    if (radarFilter === "eligible") return d.is_eligible;
+    if (radarFilter === "applied") return Boolean(d.application_id);
+    return true;
+  });
 
   return (
-    <WorkspaceLayout navItems={[{ label: "Opportunity Radar", to: "/student" }]}>
-      <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-semibold text-slate-900">Student Placement Portal</h1>
-          <p className="text-sm text-slate-600 mt-1">
-            {p ? `${p.roll_number} • ${p.department ?? p.branch ?? ""} • ${p.batch ?? ""}` : "Your placement status and open campus drives."}
-          </p>
-        </div>
-        {p && <Badge tone={p.placement_status === "unplaced" ? "info" : "success"}>{p.placement_status}</Badge>}
-      </div>
+    <WorkspaceLayout navItems={[{ label: "Student Portal", to: "/student", icon: <Compass className="w-4 h-4" /> }]}>
+      <PageHeader
+        title="Student Placement Portal"
+        description={
+          p ? `${p.roll_number} • ${p.department ?? p.branch ?? ""} • ${p.batch ?? ""}` : "Track eligibility, applications, and official offers."
+        }
+        actions={
+          p && (
+            <Badge tone={p.placement_status === "unplaced" ? "info" : "success"}>
+              {formatLabel(p.placement_status)}
+            </Badge>
+          )
+        }
+      />
 
-      {error && (
-        <div className="mb-4">
-          <Alert tone="danger">{error}</Alert>
-        </div>
-      )}
-      {uploadMsg && (
-        <div className="mb-4">
-          <Alert tone="success">{uploadMsg}</Alert>
-        </div>
-      )}
+      <FeedbackBanners error={error} notice={notice} />
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard label="Verified CGPA" value={p?.current_cgpa ?? "—"} hint={`${p?.active_backlogs ?? 0} active backlogs`} />
         <StatCard label="Eligible Open Drives" value={eligibleCount} />
+        <StatCard label="Submitted Applications" value={appliedDrives.length} />
         <Card className="p-4">
           <div className="text-sm font-medium text-slate-500">Primary Resume (PDF)</div>
-          <div className="mt-2 flex items-center justify-between gap-2">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
             <Badge tone={p?.primary_resume_file_id ? "success" : "warn"}>
-              {p?.primary_resume_file_id ? "Ready" : "Not Uploaded"}
+              {p?.primary_resume_file_id ? "Ready" : "Required"}
             </Badge>
-            <label className="text-sm font-medium text-blue-900 hover:underline cursor-pointer">
-              {uploading ? "Uploading..." : "Upload PDF"}
-              <input
-                type="file"
-                accept="application/pdf"
-                disabled={uploading}
-                onChange={handleResumeUpload}
-                className="hidden"
-              />
-            </label>
+            <div className="flex items-center gap-3">
+              {p?.primary_resume_file_id && (
+                <button
+                  type="button"
+                  onClick={() => handleViewResume(p.primary_resume_file_id!)}
+                  className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                >
+                  View PDF
+                </button>
+              )}
+              <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                {busy === "upload" ? "Uploading..." : p?.primary_resume_file_id ? "Replace" : "Upload PDF"}
+                <input
+                  type="file"
+                  accept="application/pdf"
+                  disabled={busy !== null}
+                  onChange={handleResumeUpload}
+                  className="hidden"
+                />
+              </label>
+            </div>
           </div>
         </Card>
       </div>
 
-      {(data?.offers ?? []).length > 0 && (
-        <Card className="overflow-hidden mb-6">
-          <div className="px-4 py-3 border-b border-slate-200">
-            <h2 className="text-sm font-semibold text-slate-900">Official Offers</h2>
+      <Tabs
+        activeId={tab}
+        onChange={setTab}
+        items={[
+          { id: "radar", label: "Opportunity Radar", count: radar.length },
+          { id: "applications", label: "My Applications & Stages", count: appliedDrives.length },
+          { id: "offers", label: "Official Offers", count: offers.length },
+        ]}
+      />
+
+      {tab === "radar" && (
+        <Card className="overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900">Campus Drives</h2>
+            <div className="flex items-center gap-1.5">
+              {(["all", "eligible", "applied"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setRadarFilter(f)}
+                  className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer transition ${
+                    radarFilter === f ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {formatLabel(f)}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="divide-y divide-slate-100">
-            {data!.offers.map(({ offer, companyName, driveTitle }) => (
-              <div key={offer.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="font-medium text-slate-900">
-                    {companyName} &mdash; {driveTitle}
+
+          {filteredRadar.length === 0 ? (
+            <EmptyState
+              title="No matching placement drives"
+              description="Published campus drives matching this view will appear here once your Placement Cell opens registrations."
+            />
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {filteredRadar.map((d) => (
+                <div key={d.drive_id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium text-slate-900">
+                      {d.company_name} &mdash; {d.title}
+                    </div>
+                    <div className="text-xs text-slate-500 mt-0.5">
+                      {formatLabel(d.job_type)} &bull; {formatLabel(d.work_mode)}
+                      {d.location ? ` • ${d.location}` : ""}
+                      {d.ctc_max ? ` • CTC ${formatInr(d.ctc_max)}` : ""}
+                      {d.registration_end_at ? ` • Closes ${formatDateTime(d.registration_end_at)}` : ""}
+                    </div>
+                    {!d.is_eligible && d.unmet_reasons.length > 0 && (
+                      <div className="text-xs text-rose-700 mt-1">{d.unmet_reasons.join(" • ")}</div>
+                    )}
                   </div>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    {offer.offerType.replace("_", " ")}
-                    {offer.ctcAmount ? ` • CTC ${offer.ctcAmount}` : ""}
-                    {offer.stipendAmount ? ` • Stipend ${offer.stipendAmount}` : ""}
-                    {offer.joiningDate ? ` • Joining ${offer.joiningDate}` : ""}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {d.overridden ? (
+                      <Badge tone="info">Eligible (TPO Override)</Badge>
+                    ) : d.is_eligible ? (
+                      <Badge tone="info">Eligible</Badge>
+                    ) : (
+                      <Badge tone="danger">Ineligible</Badge>
+                    )}
+
+                    {d.application_status && (
+                      <Badge tone={d.application_status === "withdrawn" ? "warn" : "success"}>
+                        {formatLabel(d.application_status)}
+                      </Badge>
+                    )}
+
+                    {d.current_stage_name && <Badge tone="neutral">{d.current_stage_name}</Badge>}
+
+                    {!d.application_id && d.is_eligible && d.drive_status === "registration_open" && (
+                      <Button type="button" disabled={busy !== null} onClick={() => handleApply(d.drive_id)}>
+                        {busy === d.drive_id ? "Applying..." : "Apply"}
+                      </Button>
+                    )}
+
+                    {d.application_id &&
+                      d.application_status !== "withdrawn" &&
+                      d.allow_withdrawal &&
+                      d.drive_status === "registration_open" && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={busy !== null}
+                          onClick={() => handleWithdraw(d.application_id!)}
+                        >
+                          {busy === d.application_id ? "Withdrawing..." : "Withdraw"}
+                        </Button>
+                      )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Badge
-                    tone={
-                      offer.status === "accepted"
-                        ? "success"
-                        : offer.status === "declined"
-                          ? "danger"
-                          : "info"
-                    }
-                  >
-                    {offer.status}
-                  </Badge>
-                  {offer.status === "released" && (
-                    <>
-                      <Button
-                        type="button"
-                        disabled={busyId === offer.id}
-                        onClick={() => handleRespondOffer(offer.id, "accepted")}
-                      >
-                        Accept
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="danger"
-                        disabled={busyId === offer.id}
-                        onClick={() => handleRespondOffer(offer.id, "declined")}
-                      >
-                        Decline
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </Card>
       )}
 
-      <Card className="overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200">
-          <h2 className="text-sm font-semibold text-slate-900">Placement Opportunity Radar</h2>
-        </div>
-        {(data?.radar ?? []).length === 0 ? (
-          <div className="p-6 text-center text-xs text-slate-500">
-            No active placement drives have been published by your Placement Cell yet.
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {data!.radar.map((d) => (
-              <div key={d.drive_id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="font-medium text-slate-900">
-                    {d.company_name} &mdash; {d.title}
-                  </div>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    {d.job_type.replace("_", " ")} &bull; {d.work_mode}
-                    {d.location ? ` • ${d.location}` : ""}
-                    {d.ctc_min || d.ctc_max ? ` • CTC ${d.ctc_min ?? "—"}${d.ctc_max ? `-${d.ctc_max}` : ""}` : ""}
-                  </div>
-                  {!d.is_eligible && d.unmet_reasons.length > 0 && (
-                    <div className="text-xs text-rose-700 mt-1">{d.unmet_reasons.join(" • ")}</div>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {d.overridden ? (
-                    <Badge tone="info">Eligible (TPO Override)</Badge>
-                  ) : d.is_eligible ? (
-                    <Badge tone="info">Eligible</Badge>
-                  ) : (
-                    <Badge tone="danger">Ineligible</Badge>
-                  )}
-
-                  {d.application_status && (
-                    <Badge tone={d.application_status === "withdrawn" ? "warn" : "success"}>
-                      {d.application_status}
-                    </Badge>
-                  )}
-
-                  {d.current_stage_name && <Badge tone="neutral">{d.current_stage_name}</Badge>}
-
-                  {!d.application_id && d.is_eligible && d.drive_status === "registration_open" && (
-                    <Button
-                      type="button"
-                      disabled={busyId === d.drive_id}
-                      onClick={() => handleApply(d.drive_id)}
-                    >
-                      {busyId === d.drive_id ? "Applying..." : "Apply"}
-                    </Button>
-                  )}
-
-                  {d.application_id &&
-                    d.application_status !== "withdrawn" &&
-                    d.allow_withdrawal &&
-                    d.drive_status === "registration_open" && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        disabled={busyId === d.application_id}
-                        onClick={() => handleWithdraw(d.application_id!)}
-                      >
-                        Withdraw
-                      </Button>
+      {tab === "applications" && (
+        <Card className="overflow-hidden">
+          {appliedDrives.length === 0 ? (
+            <EmptyState title="No applications submitted yet" description="Apply to an eligible open drive on the Opportunity Radar tab to track recruitment stages here." />
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {appliedDrives.map((d) => {
+                const logs = stageHistory.filter((h) => h.applicationId === d.application_id);
+                return (
+                  <div key={d.drive_id} className="p-4 space-y-2.5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="font-medium text-slate-900">
+                          {d.company_name} &mdash; {d.title}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          Current Stage: {d.current_stage_name ?? "Registered"}
+                        </div>
+                      </div>
+                      <Badge tone={d.application_status === "selected" ? "success" : d.application_status === "rejected" ? "danger" : "info"}>
+                        {formatLabel(d.application_status)}
+                      </Badge>
+                    </div>
+                    {logs.length > 0 && (
+                      <div className="bg-slate-50 rounded-md p-3 border border-slate-200 space-y-1.5">
+                        <div className="text-xs font-medium text-slate-600">Stage History</div>
+                        {logs.map((l) => (
+                          <div key={l.id} className="text-xs text-slate-700 flex flex-wrap justify-between gap-2">
+                            <span>
+                              <span className="font-medium">{l.stageName}</span> &bull; {formatLabel(l.outcome)}
+                              {l.remarks ? ` — ${l.remarks}` : ""}
+                            </span>
+                            <span className="text-slate-400">{formatDateTime(l.createdAt)}</span>
+                          </div>
+                        ))}
+                      </div>
                     )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {tab === "offers" && (
+        <Card className="overflow-hidden">
+          {offers.length === 0 ? (
+            <EmptyState
+              title="No official offers yet"
+              description="Official job offers confirmed and released by your Training & Placement Officer will appear here."
+            />
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {offers.map(({ offer, companyName, driveTitle }) => (
+                <div key={offer.id} className="p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="font-medium text-slate-900">
+                        {companyName} &mdash; {driveTitle}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {formatLabel(offer.offerType)}
+                        {offer.ctcAmount ? ` • CTC ${formatInr(offer.ctcAmount)}` : ""}
+                        {offer.stipendAmount ? ` • Stipend ${formatInr(offer.stipendAmount)}/mo` : ""}
+                        {offer.joiningDate ? ` • Joining ${formatDate(offer.joiningDate)}` : ""}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge
+                        tone={offer.status === "accepted" ? "success" : offer.status === "declined" ? "danger" : "info"}
+                      >
+                        {formatLabel(offer.status)}
+                      </Badge>
+                      {offer.status === "released" && (
+                        <>
+                          <Button
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() => handleRespondOffer(offer.id, "accepted")}
+                          >
+                            {busy === offer.id ? "Saving..." : "Accept Offer"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="danger"
+                            disabled={busy !== null}
+                            onClick={() => {
+                              setDeclineOfferId(offer.id);
+                              setDeclineReason("");
+                            }}
+                          >
+                            Decline
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {declineOfferId === offer.id && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-md p-3 flex flex-col sm:flex-row sm:items-center gap-2">
+                      <Input
+                        value={declineReason}
+                        onChange={(e) => setDeclineReason(e.target.value)}
+                        placeholder="Optional reason for declining offer"
+                      />
+                      <div className="flex gap-2">
+                        <Button
+                          variant="danger"
+                          disabled={busy !== null}
+                          onClick={() => handleRespondOffer(offer.id, "declined", declineReason)}
+                        >
+                          Confirm Decline
+                        </Button>
+                        <Button variant="secondary" onClick={() => setDeclineOfferId(null)}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
     </WorkspaceLayout>
   );
 }

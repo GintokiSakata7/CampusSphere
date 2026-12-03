@@ -1,4 +1,5 @@
 import {
+  batches,
   branches,
   departments,
   invitations,
@@ -10,8 +11,15 @@ import {
   users,
   withTenantTx,
 } from "@campusbridge/db";
-import { ERROR_CODES, PaginationQuerySchema, StudentCreateSchema, hasPermission } from "@campusbridge/shared";
-import { and, eq, inArray } from "drizzle-orm";
+import {
+  CsvStudentImportSchema,
+  ERROR_CODES,
+  PaginationQuerySchema,
+  StudentCreateSchema,
+  UpdateStudentAcademicsSchema,
+  hasPermission,
+} from "@campusbridge/shared";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { generateOpaqueToken, sha256Hex } from "../../lib/crypto.js";
@@ -37,7 +45,7 @@ studentsRouter.get("/", async (c) => {
   }
 
   const queryParsed = PaginationQuerySchema.safeParse(c.req.query());
-  const { page, limit } = queryParsed.success ? queryParsed.data : { page: 1, limit: 25 };
+  const { page, limit } = queryParsed.success ? queryParsed.data : { page: 1, limit: 50 };
   const offset = (page - 1) * limit;
 
   const db = c.get("db");
@@ -51,21 +59,34 @@ studentsRouter.get("/", async (c) => {
         batchId: studentProfiles.batchId,
         classSection: studentProfiles.classSection,
         placementStatus: studentProfiles.placementStatus,
+        primaryResumeFileId: studentProfiles.primaryResumeFileId,
         currentCgpa: studentAcademicRecords.currentCgpa,
         activeBacklogs: studentAcademicRecords.activeBacklogs,
         fullName: users.fullName,
         email: users.email,
+        passwordHash: users.passwordHash,
+        departmentCode: departments.code,
+        departmentName: departments.name,
+        batchLabel: batches.label,
       })
       .from(studentProfiles)
       .innerJoin(users, eq(studentProfiles.userId, users.id))
       .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+      .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
+      .leftJoin(batches, eq(studentProfiles.batchId, batches.id))
       .where(eq(studentProfiles.tenantId, actor.tenantId!))
+      .orderBy(desc(studentProfiles.createdAt))
       .limit(limit)
       .offset(offset)
   );
 
   const scopes = c.get("coordinatorScopes") ?? [];
-  const filtered = canReadAll ? rows : rows.filter((r) => isStudentInCoordinatorScopes(r, scopes));
+  const filtered = (canReadAll ? rows : rows.filter((r) => isStudentInCoordinatorScopes(r, scopes))).map(
+    ({ passwordHash, ...rest }) => ({
+      ...rest,
+      isActivated: Boolean(passwordHash),
+    })
+  );
 
   return c.json({ data: filtered, meta: { page, limit } });
 });
@@ -386,4 +407,301 @@ studentsRouter.post("/me/primary-resume", requirePermission("students:passport_o
   }
 
   return c.json({ data: updated });
+});
+
+studentsRouter.patch("/:id/academics", async (c) => {
+  const actor = c.get("actor")!;
+  const canWriteAll = hasPermission(actor, "students:write_all");
+  const canWriteScoped = hasPermission(actor, "students:write_scoped");
+  if (!canWriteAll && !canWriteScoped) {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Not authorized to update student academic records.");
+  }
+
+  const studentId = c.req.param("id");
+  const raw = await c.req.json().catch(() => null);
+  const parsed = UpdateStudentAcademicsSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid academic update payload.", parsed.error.flatten());
+  }
+
+  const db = c.get("db");
+  const result = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [student] = await tx
+      .select()
+      .from(studentProfiles)
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.id, studentId)))
+      .limit(1);
+
+    if (!student) return { error: "not_found" as const };
+
+    if (!canWriteAll) {
+      const scopes = c.get("coordinatorScopes") ?? [];
+      if (!isStudentInCoordinatorScopes(student, scopes)) {
+        return { error: "out_of_scope" as const };
+      }
+    }
+
+    await tx
+      .update(studentAcademicRecords)
+      .set({
+        currentCgpa: parsed.data.current_cgpa.toFixed(2),
+        activeBacklogs: parsed.data.active_backlogs,
+        ...(parsed.data.total_backlogs !== undefined ? { totalBacklogs: parsed.data.total_backlogs } : {}),
+        verifiedBy: actor.userId,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(studentAcademicRecords.tenantId, actor.tenantId!), eq(studentAcademicRecords.studentId, studentId)));
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "student.academics_updated",
+      resourceType: "student_academic_record",
+      resourceId: studentId,
+      newState: parsed.data,
+      requestId: c.get("requestId"),
+    });
+
+    return { error: null };
+  });
+
+  if (result.error === "not_found") {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Student not found.");
+  }
+  if (result.error === "out_of_scope") {
+    return jsonError(c, 403, ERROR_CODES.OUT_OF_SCOPE, "Student is outside your assigned scope.");
+  }
+
+  return c.json({ data: { updated: true } });
+});
+
+studentsRouter.post("/:id/resend-invite", async (c) => {
+  const actor = c.get("actor")!;
+  const canWriteAll = hasPermission(actor, "students:write_all");
+  const canWriteScoped = hasPermission(actor, "students:write_scoped");
+  if (!canWriteAll && !canWriteScoped) {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Not authorized to resend student invitations.");
+  }
+
+  const studentId = c.req.param("id");
+  const db = c.get("db");
+  const rawToken = generateOpaqueToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+  const prep = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [row] = await tx
+      .select({
+        profile: studentProfiles,
+        email: users.email,
+        fullName: users.fullName,
+        passwordHash: users.passwordHash,
+      })
+      .from(studentProfiles)
+      .innerJoin(users, eq(studentProfiles.userId, users.id))
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.id, studentId)))
+      .limit(1);
+
+    if (!row) return { error: "not_found" as const };
+    if (!canWriteAll) {
+      const scopes = c.get("coordinatorScopes") ?? [];
+      if (!isStudentInCoordinatorScopes(row.profile, scopes)) {
+        return { error: "out_of_scope" as const };
+      }
+    }
+    if (row.passwordHash) return { error: "already_active" as const };
+
+    const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
+    const [inviterRow] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
+
+    await tx
+      .update(invitations)
+      .set({ expiresAt: new Date() })
+      .where(and(eq(invitations.tenantId, actor.tenantId!), eq(invitations.email, row.email), isNull(invitations.acceptedAt)));
+
+    await tx.insert(invitations).values({
+      tenantId: actor.tenantId!,
+      email: row.email,
+      role: "student",
+      tokenHash,
+      metadata: { full_name: row.fullName },
+      expiresAt,
+      invitedBy: actor.userId,
+    });
+
+    return {
+      error: null,
+      email: row.email,
+      fullName: row.fullName,
+      rollNumber: row.profile.rollNumber,
+      collegeName: tenantRow?.name ?? "Your Institution",
+      inviterName: inviterRow?.fullName ?? actor.email,
+    };
+  });
+
+  if (prep.error === "not_found") return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Student not found.");
+  if (prep.error === "out_of_scope") return jsonError(c, 403, ERROR_CODES.OUT_OF_SCOPE, "Student is outside your scope.");
+  if (prep.error === "already_active") {
+    return jsonError(c, 409, ERROR_CODES.CONFLICT, "This student has already activated their account.");
+  }
+
+  const activationPath = `/activate?token=${rawToken}`;
+  const mail = buildStudentInviteEmail({
+    collegeName: prep.collegeName,
+    studentName: prep.fullName,
+    rollNumber: prep.rollNumber,
+    inviterName: prep.inviterName,
+    activationUrl: buildPublicAppUrl(c.env, activationPath),
+  });
+  const delivery = await sendTrackedEmail(db, c.env, {
+    tenantId: actor.tenantId!,
+    to: prep.email,
+    templateKey: "student.account_invited",
+    ...mail,
+  });
+
+  return c.json({ data: { activation_path: activationPath, email_delivery: delivery } });
+});
+
+studentsRouter.post("/import-csv", async (c) => {
+  const actor = c.get("actor")!;
+  const canWriteAll = hasPermission(actor, "students:write_all");
+  const canWriteScoped = hasPermission(actor, "students:write_scoped");
+  if (!canWriteAll && !canWriteScoped) {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Not authorized to import students.");
+  }
+
+  const raw = await c.req.json().catch(() => null);
+  const parsed = CsvStudentImportSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid CSV import payload.", parsed.error.flatten());
+  }
+
+  const db = c.get("db");
+  const scopes = c.get("coordinatorScopes") ?? [];
+  const results: Array<{ roll_number: string; email: string; status: "created" | "skipped"; reason?: string }> = [];
+
+  await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const deptRows = await tx.select().from(departments).where(eq(departments.tenantId, actor.tenantId!));
+    const branchRows = await tx.select().from(branches).where(eq(branches.tenantId, actor.tenantId!));
+    const batchRows = await tx.select().from(batches).where(eq(batches.tenantId, actor.tenantId!));
+
+    const deptByCode = new Map(deptRows.map((d) => [d.code.toUpperCase(), d]));
+    const branchByDept = new Map(branchRows.map((b) => [b.departmentId, b.id]));
+    const batchByYear = new Map(batchRows.map((b) => [b.graduationYear, b.id]));
+
+    for (const row of parsed.data.rows) {
+      const dept = deptByCode.get(row.department_code.toUpperCase());
+      const batchId = batchByYear.get(row.graduation_year);
+      if (!dept || !batchId) {
+        results.push({
+          roll_number: row.roll_number,
+          email: row.email,
+          status: "skipped",
+          reason: !dept ? `Unknown department code '${row.department_code}'` : `Unknown batch year ${row.graduation_year}`,
+        });
+        continue;
+      }
+
+      let branchId = branchByDept.get(dept.id);
+      if (!branchId) {
+        const [newBranch] = await tx
+          .insert(branches)
+          .values({
+            tenantId: actor.tenantId!,
+            departmentId: dept.id,
+            code: dept.code,
+            name: dept.name,
+            degreeType: "BTech",
+          })
+          .returning({ id: branches.id });
+        branchId = newBranch!.id;
+        branchByDept.set(dept.id, branchId);
+      }
+
+      if (!canWriteAll && !isStudentInCoordinatorScopes({ departmentId: dept.id, branchId, batchId, classSection: null }, scopes)) {
+        results.push({ roll_number: row.roll_number, email: row.email, status: "skipped", reason: "Outside coordinator scope" });
+        continue;
+      }
+
+      const [existingRoll] = await tx
+        .select({ id: studentProfiles.id })
+        .from(studentProfiles)
+        .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.rollNumber, row.roll_number)))
+        .limit(1);
+      if (existingRoll) {
+        results.push({ roll_number: row.roll_number, email: row.email, status: "skipped", reason: "Duplicate roll number" });
+        continue;
+      }
+
+      const [existingUser] = await tx.select().from(users).where(eq(users.email, row.email)).limit(1);
+      if (existingUser) {
+        const [conflict] = await tx
+          .select({ role: tenantMemberships.role })
+          .from(tenantMemberships)
+          .where(and(eq(tenantMemberships.tenantId, actor.tenantId!), eq(tenantMemberships.userId, existingUser.id)))
+          .limit(1);
+        if (conflict) {
+          results.push({ roll_number: row.roll_number, email: row.email, status: "skipped", reason: "Email already registered" });
+          continue;
+        }
+      }
+
+      const userId =
+        existingUser?.id ??
+        (
+          await tx
+            .insert(users)
+            .values({ email: row.email, fullName: row.full_name })
+            .returning({ id: users.id })
+        )[0]!.id;
+
+      await tx
+        .insert(tenantMemberships)
+        .values({ tenantId: actor.tenantId!, userId, role: "student", isPrimaryOwner: false })
+        .onConflictDoNothing();
+
+      const [profile] = await tx
+        .insert(studentProfiles)
+        .values({
+          tenantId: actor.tenantId!,
+          userId,
+          rollNumber: row.roll_number,
+          departmentId: dept.id,
+          branchId,
+          batchId,
+        })
+        .returning();
+
+      await tx.insert(studentAcademicRecords).values({
+        studentId: profile!.id,
+        tenantId: actor.tenantId!,
+        currentCgpa: row.current_cgpa.toFixed(2),
+        activeBacklogs: row.active_backlogs,
+        verifiedBy: actor.userId,
+      });
+
+      results.push({ roll_number: row.roll_number, email: row.email, status: "created" });
+    }
+
+    const createdCount = results.filter((r) => r.status === "created").length;
+    if (createdCount > 0) {
+      await recordTenantAudit(tx, {
+        tenantId: actor.tenantId!,
+        actor,
+        action: "student.bulk_imported",
+        resourceType: "student_profile",
+        newState: { createdCount, totalSubmitted: results.length },
+        requestId: c.get("requestId"),
+      });
+    }
+  });
+
+  return c.json({
+    data: {
+      created_count: results.filter((r) => r.status === "created").length,
+      skipped_count: results.filter((r) => r.status === "skipped").length,
+      results,
+    },
+  });
 });

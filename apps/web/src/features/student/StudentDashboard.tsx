@@ -111,6 +111,7 @@ export function StudentDashboard() {
   }
 
   async function handleApply(driveId: string) {
+    if (busyId) return;
     setError(null);
     setUploadMsg(null);
     setBusyId(driveId);
@@ -126,6 +127,7 @@ export function StudentDashboard() {
   }
 
   async function handleWithdraw(applicationId: string) {
+    if (busyId) return;
     setError(null);
     setUploadMsg(null);
     setBusyId(applicationId);
@@ -141,6 +143,7 @@ export function StudentDashboard() {
   }
 
   async function handleRespondOffer(offerId: string, decision: "accepted" | "declined") {
+    if (busyId) return;
     setError(null);
     setUploadMsg(null);
     setBusyId(offerId);

@@ -73,6 +73,9 @@ export function DrivesPage() {
   const [targetStageId, setTargetStageId] = useState("");
   const [stageOutcome, setStageOutcome] = useState<"passed" | "failed" | "on_hold">("passed");
   const [assignRecruiterId, setAssignRecruiterId] = useState("");
+  const [acadYearId, setAcadYearId] = useState("");
+  const [companyId, setCompanyId] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
   const [overrideTarget, setOverrideTarget] = useState<{
     studentId: string;
     fullName: string;
@@ -81,6 +84,15 @@ export function DrivesPage() {
   const [overrideReason, setOverrideReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const showError = (msg: string) => {
+    setNotice(null);
+    setError(msg);
+  };
+  const showNotice = (msg: string) => {
+    setError(null);
+    setNotice(msg);
+  };
 
   const load = useCallback(() => {
     Promise.all([
@@ -94,8 +106,11 @@ export function DrivesPage() {
         setCompanies(c.data);
         setAcadYears(y.data);
         setRecruiters(r.data);
+        setAcadYearId((prev) => prev || (y.data.length === 1 ? y.data[0]!.id : ""));
+        setCompanyId((prev) => prev || (c.data.length === 1 ? c.data[0]!.id : ""));
+        setSelectedDrive((cur) => (cur ? d.data.find((x) => x.id === cur.id) ?? cur : null));
       })
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load drives."));
+      .catch((err) => showError(err instanceof Error ? err.message : "Failed to load drives."));
   }, []);
 
   useEffect(() => {
@@ -104,17 +119,19 @@ export function DrivesPage() {
 
   async function handleCreateDrive(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
     const form = e.currentTarget;
     setError(null);
     setNotice(null);
+    setBusy("create");
     const fd = new FormData(form);
     const deadlineRaw = String(fd.get("registration_end_at") || "");
     try {
       await apiRequest("/api/v1/drives", {
         method: "POST",
         body: JSON.stringify({
-          company_id: String(fd.get("company_id")),
-          academic_year_id: String(fd.get("academic_year_id")),
+          company_id: companyId,
+          academic_year_id: acadYearId,
           title: String(fd.get("title")),
           job_type: String(fd.get("job_type")),
           ctc_max: fd.get("ctc_max") ? Number(fd.get("ctc_max")) : undefined,
@@ -127,10 +144,12 @@ export function DrivesPage() {
         }),
       });
       form.reset();
-      setNotice("Drive created in draft state. Run Eligibility Preview before publishing.");
+      showNotice("Drive created in draft state. Run Eligibility Preview before publishing.");
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create drive.");
+      showError(err instanceof Error ? err.message : "Failed to create drive.");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -149,21 +168,26 @@ export function DrivesPage() {
   }
 
   async function handlePreviewEligibility(driveId: string) {
+    if (busy) return;
     setError(null);
+    setBusy("preview");
     try {
       const res = await apiRequest<{ data: PreviewData }>(`/api/v1/drives/${driveId}/eligibility/preview`, {
         method: "POST",
       });
       setPreview(res.data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Eligibility preview failed.");
+      showError(err instanceof Error ? err.message : "Eligibility preview failed.");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function handleSubmitOverride(e: FormEvent) {
     e.preventDefault();
-    if (!selectedDrive || !overrideTarget || overrideReason.trim().length < 5) return;
+    if (busy || !selectedDrive || !overrideTarget || overrideReason.trim().length < 5) return;
     setError(null);
+    setBusy("override");
     try {
       await apiRequest(`/api/v1/drives/${selectedDrive.id}/eligibility/overrides`, {
         method: "POST",
@@ -173,50 +197,63 @@ export function DrivesPage() {
           reason: overrideReason.trim(),
         }),
       });
-      setNotice(`Eligibility override saved for ${overrideTarget.fullName} and logged in the audit trail.`);
+      showNotice(`Eligibility override saved for ${overrideTarget.fullName} and logged in the audit trail.`);
       setOverrideTarget(null);
       setOverrideReason("");
-      await handlePreviewEligibility(selectedDrive.id);
+      const res = await apiRequest<{ data: PreviewData }>(`/api/v1/drives/${selectedDrive.id}/eligibility/preview`, {
+        method: "POST",
+      });
+      setPreview(res.data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Override failed.");
+      showError(err instanceof Error ? err.message : "Override failed.");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function handlePublish(driveId: string) {
+    if (busy) return;
     setError(null);
     setNotice(null);
+    setBusy("publish");
     try {
       const res = await apiRequest<{ data: { eligible_count: number; emails_sent: number } }>(
         `/api/v1/drives/${driveId}/publish`,
         { method: "POST" }
       );
-      setNotice(
+      showNotice(
         `Drive published. ${res.data.eligible_count} eligible student(s) matched (${res.data.emails_sent} email(s) dispatched).`
       );
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to publish drive.");
+      showError(err instanceof Error ? err.message : "Failed to publish drive.");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function handleAssignRecruiter() {
-    if (!selectedDrive || !assignRecruiterId) return;
+    if (busy || !selectedDrive || !assignRecruiterId) return;
     setError(null);
+    setBusy("assign");
     try {
       await apiRequest(`/api/v1/drives/${selectedDrive.id}/recruiters`, {
         method: "POST",
         body: JSON.stringify({ recruiter_id: assignRecruiterId, can_update_stages: true }),
       });
-      setNotice("Recruiter assigned to drive.");
+      showNotice("Recruiter assigned to drive.");
       setAssignRecruiterId("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to assign recruiter.");
+      showError(err instanceof Error ? err.message : "Failed to assign recruiter.");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function handleAdvanceStage() {
-    if (!selectedDrive || !targetStageId || selectedAppIds.length === 0) return;
+    if (busy || !selectedDrive || !targetStageId || selectedAppIds.length === 0) return;
     setError(null);
+    setBusy("stage");
     try {
       await apiRequest(`/api/v1/applications/drives/${selectedDrive.id}/stages/advance`, {
         method: "POST",
@@ -226,17 +263,20 @@ export function DrivesPage() {
           outcome: stageOutcome,
         }),
       });
-      setNotice(`Updated stage for ${selectedAppIds.length} applicant(s).`);
+      showNotice(`Updated stage for ${selectedAppIds.length} applicant(s).`);
       setSelectedAppIds([]);
       await openDrivePanel(selectedDrive);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Stage update failed.");
+      showError(err instanceof Error ? err.message : "Stage update failed.");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function handleConfirmOfficialOffers() {
-    if (!selectedDrive || selectedAppIds.length === 0) return;
+    if (busy || !selectedDrive || selectedAppIds.length === 0) return;
     setError(null);
+    setBusy("confirm");
     try {
       const res = await apiRequest<{ data: { confirmed_count: number } }>(
         `/api/v1/offers/drives/${selectedDrive.id}/confirm`,
@@ -245,11 +285,14 @@ export function DrivesPage() {
           body: JSON.stringify({ application_ids: selectedAppIds, offer_type: "fte" }),
         }
       );
-      setNotice(`Confirmed & released ${res.data.confirmed_count} official offer(s).`);
+      showNotice(`Confirmed & released ${res.data.confirmed_count} official offer(s).`);
       setSelectedAppIds([]);
       load();
+      await openDrivePanel(selectedDrive);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to confirm offers.");
+      showError(err instanceof Error ? err.message : "Failed to confirm offers.");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -280,8 +323,9 @@ export function DrivesPage() {
             <div>
               <FieldLabel>Company</FieldLabel>
               <select
-                name="company_id"
                 required
+                value={companyId}
+                onChange={(e) => setCompanyId(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
               >
                 <option value="">Select company...</option>
@@ -295,9 +339,9 @@ export function DrivesPage() {
             <div>
               <FieldLabel>Academic Year</FieldLabel>
               <select
-                name="academic_year_id"
                 required
-                defaultValue={acadYears.length === 1 ? acadYears[0]?.id : ""}
+                value={acadYearId}
+                onChange={(e) => setAcadYearId(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
               >
                 <option value="">Select year...</option>
@@ -354,8 +398,8 @@ export function DrivesPage() {
               <input type="checkbox" name="require_resume" defaultChecked />
               Require primary PDF resume to apply
             </label>
-            <Button type="submit" className="w-full">
-              Save Draft Drive
+            <Button type="submit" disabled={busy !== null} className="w-full">
+              {busy === "create" ? "Saving..." : "Save Draft Drive"}
             </Button>
           </form>
         </Card>
@@ -386,7 +430,11 @@ export function DrivesPage() {
                     <Button variant="secondary" onClick={() => openDrivePanel(d)}>
                       Manage
                     </Button>
-                    {d.status === "draft" && <Button onClick={() => handlePublish(d.id)}>Publish</Button>}
+                    {d.status === "draft" && (
+                      <Button disabled={busy !== null} onClick={() => handlePublish(d.id)}>
+                        {busy === "publish" ? "Publishing..." : "Publish"}
+                      </Button>
+                    )}
                   </div>
                 </div>
               ))
@@ -405,11 +453,13 @@ export function DrivesPage() {
               <p className="text-xs text-slate-500">Status: {selectedDrive.status}</p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" onClick={() => handlePreviewEligibility(selectedDrive.id)}>
-                Preview Eligibility
+              <Button variant="secondary" disabled={busy !== null} onClick={() => handlePreviewEligibility(selectedDrive.id)}>
+                {busy === "preview" ? "Checking..." : "Preview Eligibility"}
               </Button>
               {selectedDrive.status === "draft" && (
-                <Button onClick={() => handlePublish(selectedDrive.id)}>Publish Drive</Button>
+                <Button disabled={busy !== null} onClick={() => handlePublish(selectedDrive.id)}>
+                  {busy === "publish" ? "Publishing..." : "Publish Drive"}
+                </Button>
               )}
             </div>
           </div>
@@ -430,8 +480,8 @@ export function DrivesPage() {
                 ))}
               </select>
             </div>
-            <Button variant="secondary" onClick={handleAssignRecruiter}>
-              Assign Recruiter
+            <Button variant="secondary" disabled={busy !== null || !assignRecruiterId} onClick={handleAssignRecruiter}>
+              {busy === "assign" ? "Assigning..." : "Assign Recruiter"}
             </Button>
           </div>
 
@@ -529,8 +579,8 @@ export function DrivesPage() {
                     />
                   </div>
                   <div className="flex gap-2">
-                    <Button type="submit" disabled={overrideReason.trim().length < 5}>
-                      Save Override
+                    <Button type="submit" disabled={busy !== null || overrideReason.trim().length < 5}>
+                      {busy === "override" ? "Saving..." : "Save Override"}
                     </Button>
                     <Button type="button" variant="secondary" onClick={() => setOverrideTarget(null)}>
                       Cancel
@@ -566,11 +616,11 @@ export function DrivesPage() {
                     <option value="failed">Rejected</option>
                     <option value="on_hold">On Hold</option>
                   </select>
-                  <Button variant="secondary" disabled={selectedAppIds.length === 0} onClick={handleAdvanceStage}>
-                    Update Stage ({selectedAppIds.length})
+                  <Button variant="secondary" disabled={busy !== null || selectedAppIds.length === 0} onClick={handleAdvanceStage}>
+                    {busy === "stage" ? "Updating..." : `Update Stage (${selectedAppIds.length})`}
                   </Button>
-                  <Button disabled={selectedAppIds.length === 0} onClick={handleConfirmOfficialOffers}>
-                    Confirm Official Offers ({selectedAppIds.length})
+                  <Button disabled={busy !== null || selectedAppIds.length === 0} onClick={handleConfirmOfficialOffers}>
+                    {busy === "confirm" ? "Confirming..." : `Confirm Official Offers (${selectedAppIds.length})`}
                   </Button>
                 </div>
               )}

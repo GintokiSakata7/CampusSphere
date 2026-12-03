@@ -2,6 +2,7 @@ import {
   branches,
   departments,
   invitations,
+  platformUsers,
   studentAcademicRecords,
   studentProfiles,
   tenantMemberships,
@@ -150,6 +151,15 @@ studentsRouter.post("/", async (c) => {
 
     const [existingUser] = await tx.select().from(users).where(eq(users.email, input.email)).limit(1);
     if (existingUser) {
+      const [plat] = await tx
+        .select({ userId: platformUsers.userId })
+        .from(platformUsers)
+        .where(eq(platformUsers.userId, existingUser.id))
+        .limit(1);
+      if (plat) {
+        return { error: "role_conflict" as const, existingRole: "platform administrator" };
+      }
+
       const [staffRole] = await tx
         .select({ role: tenantMemberships.role })
         .from(tenantMemberships)
@@ -172,6 +182,10 @@ studentsRouter.post("/", async (c) => {
         .limit(1);
       if (existingStudent) {
         return { error: "duplicate_email" as const };
+      }
+
+      if (!existingUser.passwordHash && existingUser.fullName !== input.full_name) {
+        await tx.update(users).set({ fullName: input.full_name }).where(eq(users.id, existingUser.id));
       }
     }
 

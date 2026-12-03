@@ -34,8 +34,18 @@ export function CoordinatorDashboard() {
   const [data, setData] = useState<CoordinatorData | null>(null);
   const [departments, setDepartments] = useState<OrgOpt[]>([]);
   const [batches, setBatches] = useState<OrgOpt[]>([]);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const showError = (msg: string) => {
+    setNotice(null);
+    setError(msg);
+  };
+  const showNotice = (msg: string) => {
+    setError(null);
+    setNotice(msg);
+  };
 
   const load = useCallback(() => {
     Promise.all([
@@ -57,9 +67,11 @@ export function CoordinatorDashboard() {
 
   async function handleAddStudent(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
     const form = e.currentTarget;
     setError(null);
     setNotice(null);
+    setBusy(true);
     const fd = new FormData(form);
     try {
       const res = await apiRequest<{
@@ -83,7 +95,7 @@ export function CoordinatorDashboard() {
         res.data.email_delivery?.status === "sent"
           ? "Activation email sent to student."
           : `Email ${res.data.email_delivery?.status ?? "skipped"}.`;
-      setNotice(
+      showNotice(
         res.data.activation_path
           ? `Student added. ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`
           : "Student added."
@@ -91,7 +103,9 @@ export function CoordinatorDashboard() {
       form.reset();
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add student.");
+      showError(err instanceof Error ? err.message : "Failed to add student.");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -190,8 +204,8 @@ export function CoordinatorDashboard() {
                 <Input name="active_backlogs" type="number" min="0" max="20" defaultValue="0" />
               </div>
             </div>
-            <Button type="submit" className="w-full">
-              Add &amp; Email Invite
+            <Button type="submit" disabled={busy} className="w-full">
+              {busy ? "Adding & Sending Email..." : "Add & Email Invite"}
             </Button>
           </form>
         </Card>

@@ -472,22 +472,27 @@ drivesRouter.post("/:id/publish", requirePermission("drive:publish"), async (c) 
   const portalUrl = buildPublicAppUrl(c.env, "/student");
 
   let emailsSent = 0;
-  for (const stu of published.eligibleStudents.slice(0, 50)) {
-    const mail = buildDrivePublishedEmail({
-      collegeName: published.collegeName,
-      studentName: stu.fullName,
-      companyName: published.companyName,
-      driveTitle: published.drive.title,
-      deadlineText,
-      portalUrl,
-    });
-    const res = await sendTrackedEmail(db, c.env, {
-      tenantId: actor.tenantId!,
-      to: stu.email,
-      templateKey: "drive.eligible_published",
-      ...mail,
-    });
-    if (res.status === "sent") emailsSent++;
+  const targets = published.eligibleStudents.slice(0, 50);
+  const results = await Promise.allSettled(
+    targets.map((stu) => {
+      const mail = buildDrivePublishedEmail({
+        collegeName: published.collegeName,
+        studentName: stu.fullName,
+        companyName: published.companyName,
+        driveTitle: published.drive.title,
+        deadlineText,
+        portalUrl,
+      });
+      return sendTrackedEmail(db, c.env, {
+        tenantId: actor.tenantId!,
+        to: stu.email,
+        templateKey: "drive.eligible_published",
+        ...mail,
+      });
+    })
+  );
+  for (const r of results) {
+    if (r.status === "fulfilled" && r.value.status === "sent") emailsSent++;
   }
 
   return c.json({

@@ -32,8 +32,18 @@ export function OrgSetupPage() {
   const [batchLabel, setBatchLabel] = useState("Batch of 2027");
   const [customBatchLabel, setCustomBatchLabel] = useState(false);
 
+  const [busy, setBusy] = useState<"year" | "dept" | "batch" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+
+  const showError = (msg: string) => {
+    setSuccess(null);
+    setError(msg);
+  };
+  const showSuccess = (msg: string) => {
+    setError(null);
+    setSuccess(msg);
+  };
 
   const loadAll = useCallback(() => {
     Promise.all([
@@ -56,9 +66,11 @@ export function OrgSetupPage() {
 
   async function createAcademicYear(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
     const form = e.currentTarget;
     setError(null);
     setSuccess(null);
+    setBusy("year");
     const fd = new FormData(form);
     try {
       await apiRequest("/api/v1/org/academic-years", {
@@ -71,18 +83,22 @@ export function OrgSetupPage() {
         }),
       });
       form.reset();
-      setSuccess("Academic year added.");
+      showSuccess("Academic year added.");
       loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create academic year.");
+      showError(err instanceof Error ? err.message : "Failed to create academic year.");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function createDepartment(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
     const form = e.currentTarget;
     setError(null);
     setSuccess(null);
+    setBusy("dept");
     const fd = new FormData(form);
     try {
       await apiRequest("/api/v1/org/departments", {
@@ -93,18 +109,21 @@ export function OrgSetupPage() {
         }),
       });
       form.reset();
-      setSuccess("Department added.");
+      showSuccess("Department added.");
       loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create department.");
+      showError(err instanceof Error ? err.message : "Failed to create department.");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function createBatch(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!selectedYearId) return;
+    if (busy || !selectedYearId) return;
     setError(null);
     setSuccess(null);
+    setBusy("batch");
     try {
       await apiRequest("/api/v1/org/batches", {
         method: "POST",
@@ -115,10 +134,12 @@ export function OrgSetupPage() {
         }),
       });
       setCustomBatchLabel(false);
-      setSuccess("Graduation batch added.");
+      showSuccess("Graduation batch added.");
       loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create batch.");
+      showError(err instanceof Error ? err.message : "Failed to create batch.");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -168,8 +189,8 @@ export function OrgSetupPage() {
               <Input name="ends_on" type="date" required />
             </div>
             <div>
-              <Button type="submit" className="w-full">
-                Add Year
+              <Button type="submit" disabled={busy !== null} className="w-full">
+                {busy === "year" ? "Saving..." : "Add Year"}
               </Button>
             </div>
           </form>
@@ -214,8 +235,8 @@ export function OrgSetupPage() {
               <Input name="name" required placeholder="e.g. Computer Science & Engineering" />
             </div>
             <div>
-              <Button type="submit" className="w-full">
-                Add Department
+              <Button type="submit" disabled={busy !== null} className="w-full">
+                {busy === "dept" ? "Saving..." : "Add Department"}
               </Button>
             </div>
           </form>
@@ -292,8 +313,8 @@ export function OrgSetupPage() {
                 />
               </div>
               <div>
-                <Button type="submit" className="w-full">
-                  Add Batch
+                <Button type="submit" disabled={busy !== null} className="w-full">
+                  {busy === "batch" ? "Saving..." : "Add Batch"}
                 </Button>
               </div>
             </form>

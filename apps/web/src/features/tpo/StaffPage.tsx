@@ -37,8 +37,18 @@ export function StaffPage() {
   const [role, setRole] = useState<"tpo" | "coordinator">("coordinator");
   const [scopeType, setScopeType] = useState<"department" | "batch">("department");
   const [scopeTargetId, setScopeTargetId] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
   const [inviteNotice, setInviteNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const showError = (msg: string) => {
+    setInviteNotice(null);
+    setError(msg);
+  };
+  const showNotice = (msg: string) => {
+    setError(null);
+    setInviteNotice(msg);
+  };
 
   const load = useCallback(() => {
     Promise.all([
@@ -61,9 +71,11 @@ export function StaffPage() {
 
   async function handleInvite(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
     const form = e.currentTarget;
     setError(null);
     setInviteNotice(null);
+    setBusy("invite");
     const fd = new FormData(form);
 
     const scopes =
@@ -97,19 +109,23 @@ export function StaffPage() {
         res.data.email_delivery.status === "sent"
           ? "Invitation email sent."
           : `Email ${res.data.email_delivery.status} (${res.data.email_delivery.error ?? "set SMTP_PASS in .dev.vars"}).`;
-      setInviteNotice(
+      showNotice(
         `Invited ${res.data.invitation.email} (${res.data.invitation.role}). ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`
       );
       form.reset();
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to send staff invitation.");
+      showError(err instanceof Error ? err.message : "Failed to send staff invitation.");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function handleResendInvite(invId: string, email: string) {
+    if (busy) return;
     setError(null);
     setInviteNotice(null);
+    setBusy(invId);
     try {
       const res = await apiRequest<{
         data: { activation_path: string; email_delivery: { status: string; error: string | null } };
@@ -118,13 +134,17 @@ export function StaffPage() {
         res.data.email_delivery.status === "sent"
           ? "Fresh invitation email sent."
           : `Email ${res.data.email_delivery.status}.`;
-      setInviteNotice(`${email}: ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`);
+      showNotice(`${email}: ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to resend invitation.");
+      showError(err instanceof Error ? err.message : "Failed to resend invitation.");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function toggleStatus(m: StaffMember) {
+    if (busy) return;
+    setBusy(m.membershipId);
     const nextStatus = m.status === "active" ? "suspended" : "active";
     try {
       await apiRequest(`/api/v1/staff/${m.membershipId}/status`, {
@@ -133,7 +153,9 @@ export function StaffPage() {
       });
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update status.");
+      showError(err instanceof Error ? err.message : "Failed to update status.");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -218,8 +240,8 @@ export function StaffPage() {
               </div>
             )}
 
-            <Button type="submit" className="w-full">
-              Send Invitation
+            <Button type="submit" disabled={busy !== null} className="w-full">
+              {busy === "invite" ? "Sending Invite..." : "Send Invitation"}
             </Button>
           </form>
         </Card>

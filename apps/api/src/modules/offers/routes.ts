@@ -228,22 +228,24 @@ offersRouter.post("/drives/:driveId/confirm", requirePermission("offers:confirm_
   }
 
   const portalUrl = buildPublicAppUrl(c.env, "/student");
-  for (const item of outcome.createdOffers) {
-    const mail = buildOfferReleasedEmail({
-      collegeName: outcome.collegeName,
-      studentName: item.studentName,
-      companyName: outcome.companyName,
-      driveTitle: outcome.driveTitle,
-      offerType: input.offer_type,
-      portalUrl,
-    });
-    await sendTrackedEmail(db, c.env, {
-      tenantId: actor.tenantId!,
-      to: item.studentEmail,
-      templateKey: "offer.released",
-      ...mail,
-    });
-  }
+  await Promise.allSettled(
+    outcome.createdOffers.map((item) => {
+      const mail = buildOfferReleasedEmail({
+        collegeName: outcome.collegeName,
+        studentName: item.studentName,
+        companyName: outcome.companyName,
+        driveTitle: outcome.driveTitle,
+        offerType: input.offer_type,
+        portalUrl,
+      });
+      return sendTrackedEmail(db, c.env, {
+        tenantId: actor.tenantId!,
+        to: item.studentEmail,
+        templateKey: "offer.released",
+        ...mail,
+      });
+    })
+  );
 
   return c.json({ data: { confirmed_count: outcome.createdOffers.length } }, 201);
 });

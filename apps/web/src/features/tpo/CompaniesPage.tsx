@@ -26,8 +26,18 @@ interface RecruiterRow {
 export function CompaniesPage() {
   const [companies, setCompanies] = useState<CompanyRow[]>([]);
   const [recruiters, setRecruiters] = useState<RecruiterRow[]>([]);
+  const [busy, setBusy] = useState<"company" | "recruiter" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const showError = (msg: string) => {
+    setNotice(null);
+    setError(msg);
+  };
+  const showNotice = (msg: string) => {
+    setError(null);
+    setNotice(msg);
+  };
 
   const load = useCallback(() => {
     Promise.all([
@@ -47,9 +57,11 @@ export function CompaniesPage() {
 
   async function handleCreateCompany(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
     const form = e.currentTarget;
     setError(null);
     setNotice(null);
+    setBusy("company");
     const fd = new FormData(form);
     try {
       await apiRequest("/api/v1/companies", {
@@ -62,18 +74,22 @@ export function CompaniesPage() {
         }),
       });
       form.reset();
-      setNotice("Company added.");
+      showNotice("Company added.");
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create company.");
+      showError(err instanceof Error ? err.message : "Failed to create company.");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function handleInviteRecruiter(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
     const form = e.currentTarget;
     setError(null);
     setNotice(null);
+    setBusy("recruiter");
     const fd = new FormData(form);
     try {
       const res = await apiRequest<{
@@ -89,11 +105,13 @@ export function CompaniesPage() {
       });
       const mailNote =
         res.data.email_delivery.status === "sent" ? "Invitation email sent." : `Email ${res.data.email_delivery.status}.`;
-      setNotice(`Recruiter authorized. ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`);
+      showNotice(`Recruiter authorized. ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`);
       form.reset();
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to invite recruiter.");
+      showError(err instanceof Error ? err.message : "Failed to invite recruiter.");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -146,8 +164,8 @@ export function CompaniesPage() {
               <FieldLabel>Website (optional)</FieldLabel>
               <Input name="website" type="url" placeholder="https://example.com" />
             </div>
-            <Button type="submit" className="w-full">
-              Add Company
+            <Button type="submit" disabled={busy !== null} className="w-full">
+              {busy === "company" ? "Adding Company..." : "Add Company"}
             </Button>
           </form>
         </Card>
@@ -184,8 +202,8 @@ export function CompaniesPage() {
               <FieldLabel>Work Email</FieldLabel>
               <Input name="email" type="email" required placeholder="rohan@company.com" />
             </div>
-            <Button type="submit" className="w-full">
-              Authorize &amp; Email Recruiter
+            <Button type="submit" disabled={busy !== null} className="w-full">
+              {busy === "recruiter" ? "Sending Invite..." : "Authorize & Email Recruiter"}
             </Button>
           </form>
         </Card>

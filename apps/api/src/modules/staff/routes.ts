@@ -1,6 +1,11 @@
 import {
+  batches,
+  branches,
   coordinatorScopes,
+  departments,
   invitations,
+  platformUsers,
+  sessions,
   tenantMemberships,
   tenants,
   users,
@@ -14,7 +19,7 @@ import {
   OwnershipTransferInitiateSchema,
   hasPermission,
 } from "@campusbridge/shared";
-import { and, desc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { generateOpaqueToken, sha256Hex, verifyPassword } from "../../lib/crypto.js";
@@ -27,6 +32,43 @@ import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
 import { buildOwnershipTransferEmail, buildStaffInviteEmail } from "../notifications/templates.js";
 
 export const staffRouter = new Hono<AppEnv>();
+
+type ScopeValidationTx = Parameters<Parameters<typeof withTenantTx>[2]>[0];
+type ScopeInputItem = z.infer<typeof CoordinatorScopeInputSchema>;
+
+async function validateScopesBelongToTenant(
+  tx: ScopeValidationTx,
+  tenantId: string,
+  scopes: ScopeInputItem[]
+): Promise<boolean> {
+  if (scopes.length === 0) return true;
+  const deptIds = [...new Set(scopes.map((s) => s.department_id).filter((v): v is string => Boolean(v)))];
+  const branchIds = [...new Set(scopes.map((s) => s.branch_id).filter((v): v is string => Boolean(v)))];
+  const batchIds = [...new Set(scopes.map((s) => s.batch_id).filter((v): v is string => Boolean(v)))];
+
+  if (deptIds.length > 0) {
+    const matched = await tx
+      .select({ id: departments.id })
+      .from(departments)
+      .where(and(eq(departments.tenantId, tenantId), inArray(departments.id, deptIds)));
+    if (matched.length !== deptIds.length) return false;
+  }
+  if (branchIds.length > 0) {
+    const matched = await tx
+      .select({ id: branches.id })
+      .from(branches)
+      .where(and(eq(branches.tenantId, tenantId), inArray(branches.id, branchIds)));
+    if (matched.length !== branchIds.length) return false;
+  }
+  if (batchIds.length > 0) {
+    const matched = await tx
+      .select({ id: batches.id })
+      .from(batches)
+      .where(and(eq(batches.tenantId, tenantId), inArray(batches.id, batchIds)));
+    if (matched.length !== batchIds.length) return false;
+  }
+  return true;
+}
 
 staffRouter.use("/*", requireAuth);
 staffRouter.use("/*", requirePermission("coordinators:manage"));
@@ -128,6 +170,42 @@ staffRouter.post("/invite", async (c) => {
   const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [existingUser] = await tx.select().from(users).where(eq(users.email, input.email)).limit(1);
+    if (existingUser) {
+      const [plat] = await tx
+        .select({ userId: platformUsers.userId })
+        .from(platformUsers)
+        .where(eq(platformUsers.userId, existingUser.id))
+        .limit(1);
+      if (plat) {
+        return { error: "role_conflict" as const, existingRole: "platform administrator" };
+      }
+
+      const [existingMembership] = await tx
+        .select({ role: tenantMemberships.role })
+        .from(tenantMemberships)
+        .where(and(eq(tenantMemberships.tenantId, actor.tenantId!), eq(tenantMemberships.userId, existingUser.id)))
+        .limit(1);
+      if (existingMembership) {
+        return { error: "role_conflict" as const, existingRole: existingMembership.role };
+      }
+    }
+
+    if (input.role === "coordinator" && !(await validateScopesBelongToTenant(tx, actor.tenantId!, input.scopes))) {
+      return { error: "invalid_scope" as const };
+    }
+
+    await tx
+      .delete(invitations)
+      .where(
+        and(
+          eq(invitations.tenantId, actor.tenantId!),
+          eq(invitations.email, input.email),
+          inArray(invitations.role, ["tpo", "coordinator"]),
+          isNull(invitations.acceptedAt)
+        )
+      );
+
     const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
     const [inviterRow] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
 
@@ -159,11 +237,24 @@ staffRouter.post("/invite", async (c) => {
     });
 
     return {
+      error: null,
       inv: inv!,
       collegeName: tenantRow?.name ?? "Your Institution",
       inviterName: inviterRow?.fullName ?? actor.email,
     };
   });
+
+  if (created.error === "role_conflict") {
+    return jsonError(
+      c,
+      409,
+      API_ERROR_CODES.CONFLICT,
+      `This email is already registered in this institution as ${created.existingRole}.`
+    );
+  }
+  if (created.error === "invalid_scope") {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "One or more selected coordinator scopes do not belong to this institution.");
+  }
 
   const activationPath = `/activate?token=${rawToken}`;
   const scopeSummary =
@@ -298,7 +389,11 @@ staffRouter.put("/coordinators/:membershipId/scopes", async (c) => {
       .limit(1);
 
     if (!member || member.role !== "coordinator") {
-      return null;
+      return { error: "not_found" as const };
+    }
+
+    if (!(await validateScopesBelongToTenant(tx, actor.tenantId!, parsed.data.scopes))) {
+      return { error: "invalid_scope" as const };
     }
 
     await tx
@@ -331,258 +426,17 @@ staffRouter.put("/coordinators/:membershipId/scopes", async (c) => {
       requestId: c.get("requestId"),
     });
 
-    return inserted;
+    return { error: null, scopes: inserted };
   });
 
-  if (!updated) {
+  if (updated.error === "not_found") {
     return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Coordinator membership not found.");
   }
-
-  return c.json({ data: updated });
-});
-
-staffRouter.post("/ownership-transfer/initiate", async (c) => {
-  const actor = c.get("actor")!;
-  if (!hasPermission(actor, "org:ownership:transfer")) {
-    return jsonError(
-      c,
-      403,
-      API_ERROR_CODES.FORBIDDEN,
-      "Only the current Primary TPO can initiate primary ownership transfer."
-    );
+  if (updated.error === "invalid_scope") {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "One or more selected coordinator scopes do not belong to this institution.");
   }
 
-  const raw = await c.req.json().catch(() => null);
-  const parsed = OwnershipTransferInitiateSchema.safeParse(raw);
-  if (!parsed.success) {
-    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid transfer request.", parsed.error.flatten());
-  }
-
-  const db = c.get("db");
-  const rawToken = generateOpaqueToken();
-  const tokenHash = await sha256Hex(rawToken);
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-
-  const outcome = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const [initiator] = await tx.select().from(users).where(eq(users.id, actor.userId)).limit(1);
-    const validPassword = initiator ? await verifyPassword(parsed.data.current_password, initiator.passwordHash) : false;
-    if (!validPassword) {
-      return { error: "invalid_password" as const };
-    }
-
-    const [target] = await tx
-      .select({
-        membershipId: tenantMemberships.id,
-        role: tenantMemberships.role,
-        isPrimaryOwner: tenantMemberships.isPrimaryOwner,
-        status: tenantMemberships.status,
-        fullName: users.fullName,
-        email: users.email,
-      })
-      .from(tenantMemberships)
-      .innerJoin(users, eq(tenantMemberships.userId, users.id))
-      .where(
-        and(
-          eq(tenantMemberships.tenantId, actor.tenantId!),
-          eq(tenantMemberships.id, parsed.data.target_membership_id)
-        )
-      )
-      .limit(1);
-
-    if (!target || target.role !== "tpo" || target.isPrimaryOwner || target.status !== "active") {
-      return { error: "invalid_target" as const };
-    }
-
-    const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
-
-    await tx
-      .update(invitations)
-      .set({ expiresAt: new Date() })
-      .where(
-        and(
-          eq(invitations.tenantId, actor.tenantId!),
-          eq(invitations.role, "ownership_transfer"),
-          isNull(invitations.acceptedAt)
-        )
-      );
-
-    const [inv] = await tx
-      .insert(invitations)
-      .values({
-        tenantId: actor.tenantId!,
-        email: target.email,
-        role: "ownership_transfer",
-        tokenHash,
-        metadata: {
-          from_membership_id: actor.membershipId,
-          to_membership_id: target.membershipId,
-          target_name: target.fullName,
-        },
-        expiresAt,
-        invitedBy: actor.userId,
-      })
-      .returning();
-
-    await recordTenantAudit(tx, {
-      tenantId: actor.tenantId!,
-      actor,
-      action: "org.ownership_transfer_initiated",
-      resourceType: "tenant_membership",
-      resourceId: target.membershipId,
-      newState: { toEmail: target.email, expiresAt: expiresAt.toISOString() },
-      requestId: c.get("requestId"),
-    });
-
-    return {
-      error: null,
-      inv: inv!,
-      collegeName: tenantRow?.name ?? "Your Institution",
-      fromName: initiator!.fullName,
-      targetEmail: target.email,
-      targetName: target.fullName,
-    };
-  });
-
-  if (outcome.error === "invalid_password") {
-    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Current password verification failed.");
-  }
-  if (outcome.error === "invalid_target") {
-    return jsonError(
-      c,
-      400,
-      API_ERROR_CODES.VALIDATION_ERROR,
-      "Target must be an active Additional TPO in this college."
-    );
-  }
-
-  const mail = buildOwnershipTransferEmail({
-    collegeName: outcome.collegeName,
-    fromTpoName: outcome.fromName,
-    targetTpoName: outcome.targetName,
-    staffUrl: buildPublicAppUrl(c.env, "/tpo/staff"),
-  });
-  const delivery = await sendTrackedEmail(db, c.env, {
-    tenantId: actor.tenantId!,
-    to: outcome.targetEmail,
-    templateKey: "org.ownership_transfer_initiated",
-    ...mail,
-  });
-
-  return c.json(
-    {
-      data: {
-        transfer_token: rawToken,
-        expires_at: outcome.inv.expiresAt.toISOString(),
-        email_delivery: delivery,
-      },
-    },
-    201
-  );
-});
-
-staffRouter.post("/ownership-transfer/accept", async (c) => {
-  const actor = c.get("actor")!;
-  if (actor.role !== "tpo" || actor.isPrimaryOwner || !actor.membershipId) {
-    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Only a designated Additional TPO can accept ownership transfer.");
-  }
-
-  const raw = await c.req.json().catch(() => null);
-  const parsed = OwnershipTransferAcceptSchema.safeParse(raw);
-  if (!parsed.success) {
-    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid transfer acceptance input.", parsed.error.flatten());
-  }
-
-  const db = c.get("db");
-  const tokenHash = await sha256Hex(parsed.data.token);
-  const now = new Date();
-
-  const result = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const [acceptingUser] = await tx.select().from(users).where(eq(users.id, actor.userId)).limit(1);
-    const validPass = acceptingUser ? await verifyPassword(parsed.data.password, acceptingUser.passwordHash) : false;
-    if (!validPass) {
-      return { error: "invalid_password" as const };
-    }
-
-    const [inv] = await tx
-      .select()
-      .from(invitations)
-      .where(
-        and(
-          eq(invitations.tenantId, actor.tenantId!),
-          eq(invitations.tokenHash, tokenHash),
-          eq(invitations.role, "ownership_transfer"),
-          isNull(invitations.acceptedAt),
-          gt(invitations.expiresAt, now)
-        )
-      )
-      .limit(1);
-
-    if (!inv) {
-      return { error: "invalid_token" as const };
-    }
-
-    const meta = (inv.metadata ?? {}) as { from_membership_id?: string; to_membership_id?: string };
-    if (meta.to_membership_id !== actor.membershipId || !meta.from_membership_id) {
-      return { error: "forbidden" as const };
-    }
-
-    const [fromMember] = await tx
-      .select()
-      .from(tenantMemberships)
-      .where(
-        and(
-          eq(tenantMemberships.tenantId, actor.tenantId!),
-          eq(tenantMemberships.id, meta.from_membership_id),
-          eq(tenantMemberships.isPrimaryOwner, true)
-        )
-      )
-      .limit(1);
-
-    if (!fromMember) {
-      return { error: "invalid_token" as const };
-    }
-
-    // Demote outgoing Primary TPO before promoting target so partial unique index remains satisfied
-    await tx
-      .update(tenantMemberships)
-      .set({ isPrimaryOwner: false })
-      .where(and(eq(tenantMemberships.tenantId, actor.tenantId!), eq(tenantMemberships.id, fromMember.id)));
-
-    await tx
-      .update(tenantMemberships)
-      .set({ isPrimaryOwner: true })
-      .where(and(eq(tenantMemberships.tenantId, actor.tenantId!), eq(tenantMemberships.id, actor.membershipId!)));
-
-    await tx
-      .update(invitations)
-      .set({ acceptedAt: now })
-      .where(and(eq(invitations.tenantId, actor.tenantId!), eq(invitations.id, inv.id)));
-
-    await recordTenantAudit(tx, {
-      tenantId: actor.tenantId!,
-      actor,
-      action: "org.ownership_transferred",
-      resourceType: "tenant_membership",
-      resourceId: actor.membershipId!,
-      prevState: { primaryMembershipId: fromMember.id },
-      newState: { primaryMembershipId: actor.membershipId },
-      requestId: c.get("requestId"),
-    });
-
-    return { error: null };
-  });
-
-  if (result.error === "invalid_password") {
-    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Password verification failed.");
-  }
-  if (result.error === "forbidden") {
-    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "This transfer token is not assigned to your account.");
-  }
-  if (result.error === "invalid_token") {
-    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Transfer request is invalid or expired.");
-  }
-
-  return c.json({ data: { transferred: true, is_primary_owner: true } });
+  return c.json({ data: updated.scopes });
 });
 
 const StaffStatusSchema = z.object({
@@ -614,6 +468,9 @@ staffRouter.patch("/:membershipId/status", async (c) => {
   if (target.isPrimaryOwner) {
     return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Primary TPO ownership is protected and cannot be suspended here.");
   }
+  if (target.userId === actor.userId && parsed.data.status === "suspended") {
+    return jsonError(c, 400, API_ERROR_CODES.VALIDATION_ERROR, "You cannot suspend your own active account.");
+  }
 
   const [updated] = await withTenantTx(db, actor.tenantId!, async (tx) => {
     const rows = await tx
@@ -621,6 +478,24 @@ staffRouter.patch("/:membershipId/status", async (c) => {
       .set({ status: parsed.data.status })
       .where(and(eq(tenantMemberships.tenantId, actor.tenantId!), eq(tenantMemberships.id, membershipId)))
       .returning();
+
+    if (parsed.data.status === "suspended") {
+      const otherActive = await tx
+        .select({ id: tenantMemberships.id })
+        .from(tenantMemberships)
+        .where(
+          and(
+            eq(tenantMemberships.userId, target.userId),
+            ne(tenantMemberships.id, target.id),
+            eq(tenantMemberships.status, "active")
+          )
+        )
+        .limit(1);
+
+      if (otherActive.length === 0) {
+        await tx.update(sessions).set({ revokedAt: new Date() }).where(eq(sessions.userId, target.userId));
+      }
+    }
 
     await recordTenantAudit(tx, {
       tenantId: actor.tenantId!,

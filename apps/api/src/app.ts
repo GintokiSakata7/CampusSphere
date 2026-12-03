@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { requestId } from "hono/request-id";
 import { secureHeaders } from "hono/secure-headers";
-import { jsonError } from "./lib/http.js";
+import { getPostgresErrorCode, jsonError } from "./lib/http.js";
 import { applicationsRouter } from "./modules/applications/routes.js";
 import { authRouter } from "./modules/auth/routes.js";
 import { companiesRouter } from "./modules/companies/routes.js";
@@ -103,6 +103,22 @@ app.notFound((context) =>
 );
 
 app.onError((error, context) => {
+  const pgCode = getPostgresErrorCode(error);
+  if (pgCode === "23505") {
+    return jsonError(context, 409, API_ERROR_CODES.CONFLICT, "A record with these unique details already exists.");
+  }
+  if (pgCode === "23503") {
+    return jsonError(
+      context,
+      400,
+      API_ERROR_CODES.VALIDATION_ERROR,
+      "Referenced resource does not exist or belongs to another institution."
+    );
+  }
+  if (pgCode === "22P02") {
+    return jsonError(context, 400, API_ERROR_CODES.VALIDATION_ERROR, "Invalid identifier format.");
+  }
+
   console.error("Unhandled API error", {
     request_id: context.get("requestId"),
     message: error.message,

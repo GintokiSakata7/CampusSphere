@@ -15,7 +15,7 @@ import {
   PlatformLoginSchema,
   type Role,
 } from "@campusbridge/shared";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from "../../lib/crypto.js";
 import { jsonError } from "../../lib/http.js";
@@ -42,6 +42,14 @@ interface InvitationMetadata {
   }>;
 }
 
+const ACTIVATION_INVITE_ROLES = ["tpo", "coordinator", "student", "recruiter"] as const;
+const LOGIN_ROLE_PRIORITY: Record<string, number> = {
+  tpo: 4,
+  coordinator: 3,
+  recruiter: 2,
+  student: 1,
+};
+
 /**
  * Public college portal login for Student, Staff (TPO / Coordinator), and Recruiter.
  * Super Admin accounts are deliberately rejected here and must use /auth/platform/login.
@@ -57,13 +65,16 @@ authRouter.post("/login", async (c) => {
   const { email, password, portal, tenant_slug } = parsed.data;
 
   const [userRow] = await db.select().from(users).where(eq(users.email, email)).limit(1);
-  if (!userRow || userRow.status !== "active") {
+  if (!userRow) {
     return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid email or password.");
   }
 
   const passwordValid = await verifyPassword(password, userRow.passwordHash);
   if (!passwordValid) {
     return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid email or password.");
+  }
+  if (userRow.status !== "active") {
+    return jsonError(c, 403, API_ERROR_CODES.TENANT_SUSPENDED, "Your account is currently suspended.");
   }
 
   const memberships = await db
@@ -88,9 +99,17 @@ authRouter.post("/login", async (c) => {
         ? new Set(["tpo", "coordinator"])
         : new Set(["recruiter"]);
 
-  const filtered = memberships.filter(
-    (m) => allowedRoles.has(m.role) && (!tenant_slug || m.tenantSlug === tenant_slug)
-  );
+  const filtered = memberships
+    .filter((m) => allowedRoles.has(m.role) && (!tenant_slug || m.tenantSlug === tenant_slug))
+    .sort((a, b) => {
+      const activeDiff =
+        Number(b.membershipStatus === "active" && b.tenantStatus === "active") -
+        Number(a.membershipStatus === "active" && a.tenantStatus === "active");
+      if (activeDiff !== 0) return activeDiff;
+      const ownerDiff = Number(b.isPrimaryOwner) - Number(a.isPrimaryOwner);
+      if (ownerDiff !== 0) return ownerDiff;
+      return (LOGIN_ROLE_PRIORITY[b.role] ?? 0) - (LOGIN_ROLE_PRIORITY[a.role] ?? 0);
+    });
 
   const selected = filtered[0];
   if (!selected) {
@@ -266,14 +285,25 @@ authRouter.get("/invitations/:token", async (c) => {
       expiresAt: invitations.expiresAt,
       tenantName: tenants.name,
       tenantSlug: tenants.slug,
+      tenantStatus: tenants.status,
     })
     .from(invitations)
     .innerJoin(tenants, eq(invitations.tenantId, tenants.id))
-    .where(and(eq(invitations.tokenHash, tokenHash), isNull(invitations.acceptedAt), gt(invitations.expiresAt, now)))
+    .where(
+      and(
+        eq(invitations.tokenHash, tokenHash),
+        inArray(invitations.role, [...ACTIVATION_INVITE_ROLES]),
+        isNull(invitations.acceptedAt),
+        gt(invitations.expiresAt, now)
+      )
+    )
     .limit(1);
 
   if (!inv) {
     return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Invitation link is invalid or has expired.");
+  }
+  if (inv.tenantStatus !== "active") {
+    return jsonError(c, 403, API_ERROR_CODES.TENANT_SUSPENDED, "Your institution is currently suspended.");
   }
 
   return c.json({
@@ -305,14 +335,25 @@ authRouter.post("/invitations/accept", async (c) => {
       invitation: invitations,
       tenantName: tenants.name,
       tenantSlug: tenants.slug,
+      tenantStatus: tenants.status,
     })
     .from(invitations)
     .innerJoin(tenants, eq(invitations.tenantId, tenants.id))
-    .where(and(eq(invitations.tokenHash, tokenHash), isNull(invitations.acceptedAt), gt(invitations.expiresAt, now)))
+    .where(
+      and(
+        eq(invitations.tokenHash, tokenHash),
+        inArray(invitations.role, [...ACTIVATION_INVITE_ROLES]),
+        isNull(invitations.acceptedAt),
+        gt(invitations.expiresAt, now)
+      )
+    )
     .limit(1);
 
   if (!inv) {
     return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Invitation link is invalid, already used, or expired.");
+  }
+  if (inv.tenantStatus !== "active") {
+    return jsonError(c, 403, API_ERROR_CODES.TENANT_SUSPENDED, "This institution is currently suspended.");
   }
 
   const meta = (inv.invitation.metadata ?? {}) as InvitationMetadata;
@@ -327,6 +368,10 @@ authRouter.post("/invitations/accept", async (c) => {
       .from(users)
       .where(eq(users.email, inv.invitation.email))
       .limit(1);
+
+    if (existingUser && existingUser.status === "suspended") {
+      return { error: "user_suspended" as const };
+    }
 
     const resolvedName = full_name?.trim() || meta.full_name || existingUser?.fullName || inv.invitation.email.split("@")[0] || "User";
 
@@ -375,6 +420,14 @@ authRouter.post("/invitations/accept", async (c) => {
       .returning();
 
     if (inv.invitation.role === "coordinator" && Array.isArray(meta.scopes) && meta.scopes.length > 0) {
+      await tx
+        .delete(coordinatorScopes)
+        .where(
+          and(
+            eq(coordinatorScopes.tenantId, inv.invitation.tenantId),
+            eq(coordinatorScopes.membershipId, membership!.id)
+          )
+        );
       for (const s of meta.scopes) {
         await tx.insert(coordinatorScopes).values({
           tenantId: inv.invitation.tenantId,
@@ -390,12 +443,33 @@ authRouter.post("/invitations/accept", async (c) => {
     }
 
     if (inv.invitation.role === "recruiter" && meta.company_id) {
-      await tx.insert(recruiters).values({
-        tenantId: inv.invitation.tenantId,
-        membershipId: membership!.id,
-        companyId: meta.company_id,
-        designation: meta.designation ?? null,
-      });
+      const [existingRecruiter] = await tx
+        .select({ id: recruiters.id })
+        .from(recruiters)
+        .where(
+          and(
+            eq(recruiters.tenantId, inv.invitation.tenantId),
+            eq(recruiters.membershipId, membership!.id)
+          )
+        )
+        .limit(1);
+
+      if (existingRecruiter) {
+        await tx
+          .update(recruiters)
+          .set({
+            companyId: meta.company_id,
+            designation: meta.designation ?? null,
+          })
+          .where(and(eq(recruiters.tenantId, inv.invitation.tenantId), eq(recruiters.id, existingRecruiter.id)));
+      } else {
+        await tx.insert(recruiters).values({
+          tenantId: inv.invitation.tenantId,
+          membershipId: membership!.id,
+          companyId: meta.company_id,
+          designation: meta.designation ?? null,
+        });
+      }
     }
 
     if (inv.invitation.role === "tpo" && meta.is_primary_owner) {
@@ -429,8 +503,12 @@ authRouter.post("/invitations/accept", async (c) => {
       requestId: c.get("requestId"),
     });
 
-    return { userRow, membership: membership! };
+    return { error: null, userRow, membership: membership! };
   });
+
+  if (activated.error === "user_suspended") {
+    return jsonError(c, 403, API_ERROR_CODES.TENANT_SUSPENDED, "Your account is currently suspended.");
+  }
 
   return c.json({
     data: {

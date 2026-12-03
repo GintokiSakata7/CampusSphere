@@ -6,7 +6,12 @@ import { getHomeRouteForRole, useAuth } from "./AuthContext.js";
 export function ProtectedRoute({ allowedRoles, children }: { allowedRoles: Role[]; children: ReactNode }) {
   const { session } = useAuth();
   if (!session) {
-    return <Navigate to={allowedRoles.includes("super_admin") ? "/platform/login" : "/login"} replace />;
+    const loginPath = allowedRoles.includes("super_admin")
+      ? "/platform/login"
+      : allowedRoles.length === 1 && allowedRoles[0] === "recruiter"
+        ? "/recruiter/login"
+        : "/login";
+    return <Navigate to={loginPath} replace />;
   }
   if (!allowedRoles.includes(session.role)) {
     return <Navigate to={getHomeRouteForRole(session.role)} replace />;

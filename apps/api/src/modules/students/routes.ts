@@ -2,6 +2,7 @@ import {
   batches,
   branches,
   departments,
+  fileMetadata,
   invitations,
   platformUsers,
   studentAcademicRecords,
@@ -219,6 +220,15 @@ studentsRouter.post("/", async (c) => {
       return { error: "duplicate_roll" as const };
     }
 
+    const [batchRow] = await tx
+      .select({ id: batches.id })
+      .from(batches)
+      .where(and(eq(batches.tenantId, actor.tenantId!), eq(batches.id, input.batch_id)))
+      .limit(1);
+    if (!batchRow) {
+      return { error: "batch_not_found" as const };
+    }
+
     const userId =
       existingUser?.id ??
       (
@@ -347,6 +357,9 @@ studentsRouter.post("/", async (c) => {
   if (created.error === "duplicate_roll") {
     return jsonError(c, 409, ERROR_CODES.CONFLICT, "A student with this roll number already exists.");
   }
+  if (created.error === "batch_not_found") {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Graduation batch not found in this institution.");
+  }
 
   let activationPath: string | null = null;
   let emailDelivery = null;
@@ -394,19 +407,47 @@ studentsRouter.post("/me/primary-resume", requirePermission("students:passport_o
   const actor = c.get("actor")!;
   const db = c.get("db");
 
-  const [updated] = await withTenantTx(db, actor.tenantId!, (tx) =>
-    tx
+  const outcome = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [fileRow] = await tx
+      .select()
+      .from(fileMetadata)
+      .where(and(eq(fileMetadata.tenantId, actor.tenantId!), eq(fileMetadata.id, parsed.data.file_id)))
+      .limit(1);
+
+    if (!fileRow) {
+      return { error: "file_not_found" as const };
+    }
+    if (fileRow.ownerUserId !== actor.userId) {
+      return { error: "forbidden_file" as const };
+    }
+    if (fileRow.category !== "resume" || fileRow.uploadStatus !== "active") {
+      return { error: "invalid_file_state" as const };
+    }
+
+    const [updated] = await tx
       .update(studentProfiles)
       .set({ primaryResumeFileId: parsed.data.file_id, updatedAt: new Date() })
       .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, actor.userId)))
-      .returning()
-  );
+      .returning();
 
-  if (!updated) {
-    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Student profile not found.");
+    if (!updated) {
+      return { error: "student_not_found" as const };
+    }
+
+    return { error: null, updated };
+  });
+
+  if (outcome.error === "file_not_found" || outcome.error === "student_not_found") {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Resume file or student profile not found.");
+  }
+  if (outcome.error === "forbidden_file") {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "You can only attach your own uploaded resume.");
+  }
+  if (outcome.error === "invalid_file_state") {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Resume upload must be confirmed and active before attaching.");
   }
 
-  return c.json({ data: updated });
+  return c.json({ data: outcome.updated });
 });
 
 studentsRouter.patch("/:id/academics", async (c) => {

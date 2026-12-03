@@ -6,7 +6,7 @@ import {
   BranchCreateSchema,
   DepartmentCreateSchema,
 } from "@campusbridge/shared";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -142,6 +142,14 @@ orgRouter.post("/branches", requirePermission("org:structure:write"), async (c) 
   const db = c.get("db");
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [dept] = await tx
+      .select({ id: departments.id })
+      .from(departments)
+      .where(and(eq(departments.tenantId, actor.tenantId!), eq(departments.id, parsed.data.department_id)))
+      .limit(1);
+
+    if (!dept) return null;
+
     const [row] = await tx
       .insert(branches)
       .values({
@@ -164,6 +172,10 @@ orgRouter.post("/branches", requirePermission("org:structure:write"), async (c) 
     });
     return row;
   });
+
+  if (!created) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Department not found in this institution.");
+  }
 
   return c.json({ data: created }, 201);
 });
@@ -188,6 +200,14 @@ orgRouter.post("/batches", requirePermission("org:structure:write"), async (c) =
   const db = c.get("db");
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [acadYear] = await tx
+      .select({ id: academicYears.id })
+      .from(academicYears)
+      .where(and(eq(academicYears.tenantId, actor.tenantId!), eq(academicYears.id, parsed.data.academic_year_id)))
+      .limit(1);
+
+    if (!acadYear) return null;
+
     const [row] = await tx
       .insert(batches)
       .values({
@@ -209,6 +229,10 @@ orgRouter.post("/batches", requirePermission("org:structure:write"), async (c) =
     });
     return row;
   });
+
+  if (!created) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Academic year not found in this institution.");
+  }
 
   return c.json({ data: created }, 201);
 });

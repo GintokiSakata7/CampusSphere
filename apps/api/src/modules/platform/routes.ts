@@ -147,8 +147,13 @@ platformRouter.post("/college-requests/:id/approve", requirePermission("platform
   if (!reqRow) {
     return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "College registration request not found.");
   }
-  if (reqRow.status === "approved") {
-    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, "College registration request is already approved.");
+  if (reqRow.status !== "submitted") {
+    return jsonError(
+      c,
+      409,
+      API_ERROR_CODES.CONFLICT,
+      `Only submitted registration requests can be approved (current status: ${reqRow.status}).`
+    );
   }
 
   const rawToken = generateOpaqueToken();

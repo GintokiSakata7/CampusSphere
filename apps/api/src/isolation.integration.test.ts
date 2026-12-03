@@ -932,4 +932,157 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
     expect(studentDash.body.data.profile.placement_status).toBe("placed_fte");
     expect(studentDash.body.data.stage_history.length).toBeGreaterThanOrEqual(2);
   });
+
+  it("TS-12: enforces login portal isolation, session revocation, invite integrity, constraint 409/400 envelopes, and suspension locks", async () => {
+    // 1. super_admin resolves cleanly on GET /api/v1/auth/me (including with X-Portal: platform)
+    const adminMeDefault = await apiJson<{ data: { actor: { role: string } } }>("/api/v1/auth/me", {}, superAdminToken);
+    expect(adminMeDefault.status).toBe(200);
+    expect(adminMeDefault.body.data.actor.role).toBe("super_admin");
+
+    const adminMePinned = await apiJson<{ data: { actor: { role: string } } }>(
+      "/api/v1/auth/me",
+      {},
+      superAdminToken,
+      { "X-Portal": "platform" }
+    );
+    expect(adminMePinned.status).toBe(200);
+    expect(adminMePinned.body.data.actor.role).toBe("super_admin");
+
+    // 2. X-Portal mismatch & malformed X-Tenant-ID rejected cleanly
+    const wrongPortalMe = await apiJson("/api/v1/auth/me", {}, studentA1Token, { "X-Portal": "staff" });
+    expect(wrongPortalMe.status).toBe(403);
+
+    const malformedTenantHeader = await apiJson("/api/v1/auth/me", {}, studentA1Token, { "X-Tenant-ID": "bad-uuid" });
+    expect(malformedTenantHeader.status).toBe(400);
+
+    // 3. Cross-portal login rejection across /auth/login and /auth/platform/login
+    const stuOnStaffPortal = await apiJson("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email: `${TEST_RUN_ID}_s1@alpha.edu.in`, password: PASS, portal: "staff" }),
+    });
+    expect(stuOnStaffPortal.status).toBe(403);
+
+    const tpoOnStudentPortal = await apiJson("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email: `${TEST_RUN_ID}_tpo_a@alpha.edu.in`, password: PASS, portal: "student" }),
+    });
+    expect(tpoOnStudentPortal.status).toBe(403);
+
+    const tpoOnPlatformPortal = await apiJson("/api/v1/auth/platform/login", {
+      method: "POST",
+      body: JSON.stringify({ email: `${TEST_RUN_ID}_tpo_a@alpha.edu.in`, password: PASS }),
+    });
+    expect(tpoOnPlatformPortal.status).toBe(401);
+
+    const adminOnPublicPortal = await apiJson("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email: `${TEST_RUN_ID}_admin@majinstudios.com`, password: PASS, portal: "staff" }),
+    });
+    expect(adminOnPublicPortal.status).toBe(403);
+
+    // 4. ownership_transfer token cannot be previewed or accepted via public /invitations endpoints
+    const initBackTransfer = await apiJson<{ data: { transfer_token: string } }>(
+      "/api/v1/staff/ownership-transfer/initiate",
+      {
+        method: "POST",
+        body: JSON.stringify({ target_membership_id: addlTpoAMembershipId, current_password: PASS }),
+      },
+      tpoAToken
+    );
+    expect(initBackTransfer.status).toBe(201);
+
+    const previewTransferAsInvite = await apiJson(
+      `/api/v1/auth/invitations/${encodeURIComponent(initBackTransfer.body.data.transfer_token)}`
+    );
+    expect(previewTransferAsInvite.status).toBe(404);
+
+    const acceptTransferAsInvite = await apiJson("/api/v1/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({
+        token: initBackTransfer.body.data.transfer_token,
+        password: PASS,
+        full_name: "Hijack Attempt",
+      }),
+    });
+    expect(acceptTransferAsInvite.status).toBe(404);
+
+    // 5. Malformed UUID path param & DB constraint conflicts return clean 400/409 envelopes (never 500)
+    const badOfferId = await apiJson(
+      "/api/v1/offers/not-a-uuid/respond",
+      { method: "POST", body: JSON.stringify({ decision: "accepted" }) },
+      studentA1Token
+    );
+    expect(badOfferId.status).toBe(400);
+
+    const dupDept = await apiJson<{ error: { code: string } }>(
+      "/api/v1/org/departments",
+      { method: "POST", body: JSON.stringify({ code: "CSE", name: "Duplicate CSE" }) },
+      addlTpoAToken
+    );
+    expect(dupDept.status).toBe(409);
+    expect(dupDept.body.error.code).toBe("CONFLICT");
+
+    const dupOfferRespond = await apiJson<{ error: { code: string } }>(
+      `/api/v1/offers/${offerA1Id}/respond`,
+      { method: "POST", body: JSON.stringify({ decision: "declined" }) },
+      studentA1Token
+    );
+    expect(dupOfferRespond.status).toBe(409);
+
+    // 6. Student cannot attach unowned file as primary resume; confirmed own resume works
+    const { fileA1Id_peer } = { fileA1Id_peer: "00000000-0000-4000-8000-000000000099" };
+    const missingResumeAttach = await apiJson(
+      "/api/v1/students/me/primary-resume",
+      { method: "POST", body: JSON.stringify({ file_id: fileA1Id_peer }) },
+      studentA1Token
+    );
+    expect(missingResumeAttach.status).toBe(404);
+
+    const peerResumeAttach = await apiJson(
+      "/api/v1/students/me/primary-resume",
+      { method: "POST", body: JSON.stringify({ file_id: fileA1Id }) },
+      studentA2Token
+    );
+    expect(peerResumeAttach.status).toBe(403);
+
+    const ownResumeAttach = await apiJson(
+      "/api/v1/students/me/primary-resume",
+      { method: "POST", body: JSON.stringify({ file_id: fileA1Id }) },
+      studentA1Token
+    );
+    expect(ownResumeAttach.status).toBe(200);
+
+    // 7. Tenant suspension immediately blocks logins & API calls; reactivation restores access
+    const suspendTenant = await apiJson(
+      `/api/v1/platform/tenants/${tenantAId}/suspend`,
+      { method: "POST" },
+      superAdminToken
+    );
+    expect(suspendTenant.status).toBe(200);
+
+    const suspendedMe = await apiJson<{ error: { code: string } }>("/api/v1/auth/me", {}, studentA1Token);
+    expect(suspendedMe.status).toBe(403);
+    expect(suspendedMe.body.error.code).toBe("TENANT_SUSPENDED");
+
+    const suspendedLogin = await apiJson<{ error: { code: string } }>("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email: `${TEST_RUN_ID}_s1@alpha.edu.in`, password: PASS, portal: "student" }),
+    });
+    expect(suspendedLogin.status).toBe(403);
+    expect(suspendedLogin.body.error.code).toBe("TENANT_SUSPENDED");
+
+    const reactivateTenant = await apiJson(
+      `/api/v1/platform/tenants/${tenantAId}/reactivate`,
+      { method: "POST" },
+      superAdminToken
+    );
+    expect(reactivateTenant.status).toBe(200);
+
+    // 8. Logout revokes session token immediately
+    const logoutRes = await apiJson("/api/v1/auth/logout", { method: "POST" }, studentA1Token);
+    expect(logoutRes.status).toBe(200);
+
+    const afterLogoutMe = await apiJson("/api/v1/auth/me", {}, studentA1Token);
+    expect(afterLogoutMe.status).toBe(401);
+  });
 });

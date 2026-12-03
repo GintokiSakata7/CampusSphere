@@ -1,27 +1,106 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { saveStoredSession, type StoredSession } from "../lib/api.js";
 import { AppRoutes } from "./App.js";
 import { AuthProvider } from "./AuthContext.js";
 
+function renderRoute(initialEntry: string) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AuthProvider>
+    </QueryClientProvider>
+  );
+}
+
 describe("CampusBridge authentication & portal boundaries", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
   it("renders Student and Staff sign-in tabs without exposing Majin Super Admin login in public UI", () => {
-    const queryClient = new QueryClient();
-    render(
-      <QueryClientProvider client={queryClient}>
-        <AuthProvider>
-          <MemoryRouter initialEntries={["/login"]}>
-            <AppRoutes />
-          </MemoryRouter>
-        </AuthProvider>
-      </QueryClientProvider>
-    );
+    renderRoute("/login");
 
     expect(screen.getByRole("tab", { name: "Student" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Staff" })).toBeInTheDocument();
     expect(screen.getByText(/Register an institution/i)).toBeInTheDocument();
+    expect(screen.getByText(/Partner Recruiter sign-in/i)).toBeInTheDocument();
     expect(screen.queryByText(/Super Admin/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Majin/i)).not.toBeInTheDocument();
+  });
+
+  it("renders Recruiter, Platform Operations, and College Registration routes cleanly", () => {
+    const recruiterView = renderRoute("/recruiter/login");
+    expect(screen.getByText(/Partner Recruiter Sign-In/i)).toBeInTheDocument();
+    recruiterView.unmount();
+
+    const platformView = renderRoute("/platform/login");
+    expect(screen.getByText(/Platform Operations/i)).toBeInTheDocument();
+    platformView.unmount();
+
+    renderRoute("/register-college");
+    expect(screen.getByText(/Institution Onboarding Request/i)).toBeInTheDocument();
+  });
+
+  it("redirects unauthenticated visitors on protected portals to their respective login routes", () => {
+    const tpoView = renderRoute("/tpo");
+    expect(screen.getByText(/Sign in to your placement portal/i)).toBeInTheDocument();
+    tpoView.unmount();
+
+    const recView = renderRoute("/recruiter");
+    expect(screen.getByText(/Partner Recruiter Sign-In/i)).toBeInTheDocument();
+    recView.unmount();
+
+    renderRoute("/platform");
+    expect(screen.getByText(/Platform Operations/i)).toBeInTheDocument();
+  });
+
+  it("blocks cross-role route access and clears expired sessions on 401 from /auth/me", async () => {
+    const studentSession: StoredSession = {
+      token: "test-token",
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      user: { id: "u1", email: "stu@college.edu.in", full_name: "Student One" },
+      role: "student",
+      membership: {
+        id: "m1",
+        tenant_id: "t1",
+        tenant_name: "Alpha Tech",
+        tenant_slug: "alpha-tech",
+        role: "student",
+        is_primary_owner: false,
+      },
+      coordinator_scopes: [],
+    };
+    saveStoredSession(studentSession);
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: { code: "UNAUTHORIZED", message: "Invalid, expired, or suspended session.", request_id: "req-1" },
+        }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    renderRoute("/tpo");
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+      expect(localStorage.getItem("cb_session_v1")).toBeNull();
+      expect(screen.getByText(/Sign in to your placement portal/i)).toBeInTheDocument();
+    });
   });
 });

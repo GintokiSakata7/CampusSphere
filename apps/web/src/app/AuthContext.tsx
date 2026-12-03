@@ -1,6 +1,13 @@
 import type { Role } from "@campusbridge/shared";
-import { createContext, useContext, useState, type ReactNode } from "react";
-import { apiRequest, loadStoredSession, saveStoredSession, type StoredSession } from "../lib/api.js";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import {
+  ApiError,
+  apiRequest,
+  fetchCurrentSession,
+  loadStoredSession,
+  saveStoredSession,
+  type StoredSession,
+} from "../lib/api.js";
 
 interface AuthContextValue {
   session: StoredSession | null;
@@ -17,6 +24,56 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     saveStoredSession(next);
     setSessionState(next);
   }
+
+  useEffect(() => {
+    function handleUnauthorized() {
+      saveStoredSession(null);
+      setSessionState(null);
+    }
+    window.addEventListener("cb:unauthorized", handleUnauthorized);
+    return () => window.removeEventListener("cb:unauthorized", handleUnauthorized);
+  }, []);
+
+  useEffect(() => {
+    const activeToken = session?.token;
+    if (!activeToken) return;
+
+    let cancelled = false;
+    fetchCurrentSession()
+      .then((res) => {
+        if (cancelled) return;
+        const { actor, coordinator_scopes } = res.data;
+        setSessionState((prev) => {
+          if (!prev || prev.token !== activeToken) return prev;
+          const nextMembership = prev.membership
+            ? {
+                ...prev.membership,
+                role: actor.role,
+                is_primary_owner: actor.isPrimaryOwner,
+              }
+            : null;
+          const updated: StoredSession = {
+            ...prev,
+            role: actor.role,
+            membership: nextMembership,
+            coordinator_scopes,
+          };
+          saveStoredSession(updated);
+          return updated;
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          saveStoredSession(null);
+          setSessionState(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.token]);
 
   async function logout() {
     try {

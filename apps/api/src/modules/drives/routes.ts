@@ -1,6 +1,8 @@
 import {
   academicYears,
   applications,
+  batches,
+  branches,
   companies,
   driveEligibilityRules,
   driveStages,
@@ -21,7 +23,7 @@ import {
   EligibilityOverrideSchema,
   hasPermission,
 } from "@campusbridge/shared";
-import { and, count, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { jsonError } from "../../lib/http.js";
@@ -153,6 +155,10 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
   const actor = c.get("actor")!;
   const db = c.get("db");
   const input = parsed.data;
+  if (input.ctc_min !== undefined && input.ctc_max !== undefined && input.ctc_min > input.ctc_max) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Maximum CTC must be greater than or equal to minimum CTC.");
+  }
+
   const stageInputs = input.stages && input.stages.length > 0 ? input.stages : DEFAULT_STAGES;
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
@@ -169,7 +175,29 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
       .limit(1);
 
     if (!comp || !acadYear) {
-      return null;
+      return { error: "not_found" as const };
+    }
+
+    const uniqueBranchIds = [...new Set(input.allowed_branch_ids)];
+    if (uniqueBranchIds.length > 0) {
+      const validBranches = await tx
+        .select({ id: branches.id })
+        .from(branches)
+        .where(and(eq(branches.tenantId, actor.tenantId!), inArray(branches.id, uniqueBranchIds)));
+      if (validBranches.length !== uniqueBranchIds.length) {
+        return { error: "invalid_cohort" as const };
+      }
+    }
+
+    const uniqueBatchIds = [...new Set(input.allowed_batch_ids)];
+    if (uniqueBatchIds.length > 0) {
+      const validBatches = await tx
+        .select({ id: batches.id })
+        .from(batches)
+        .where(and(eq(batches.tenantId, actor.tenantId!), inArray(batches.id, uniqueBatchIds)));
+      if (validBatches.length !== uniqueBatchIds.length) {
+        return { error: "invalid_cohort" as const };
+      }
     }
 
     const regEnd = input.registration_end_at ? new Date(input.registration_end_at) : null;
@@ -199,8 +227,8 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
     await tx.insert(driveEligibilityRules).values({
       driveId: drive!.id,
       tenantId: actor.tenantId!,
-      allowedBranchIds: input.allowed_branch_ids.length > 0 ? input.allowed_branch_ids : null,
-      allowedBatchIds: input.allowed_batch_ids.length > 0 ? input.allowed_batch_ids : null,
+      allowedBranchIds: uniqueBranchIds.length > 0 ? uniqueBranchIds : null,
+      allowedBatchIds: uniqueBatchIds.length > 0 ? uniqueBatchIds : null,
       minCgpa: input.min_cgpa.toFixed(2),
       maxActiveBacklogs: input.max_active_backlogs,
       placedStudentPolicy: input.placed_student_policy,
@@ -231,14 +259,22 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
       requestId: c.get("requestId"),
     });
 
-    return { drive: drive!, stages };
+    return { error: null, drive: drive!, stages };
   });
 
-  if (!created) {
+  if (created.error === "not_found") {
     return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Company or Academic Year not found in this institution.");
   }
+  if (created.error === "invalid_cohort") {
+    return jsonError(
+      c,
+      422,
+      API_ERROR_CODES.VALIDATION_ERROR,
+      "One or more allowed departments or graduation batches do not belong to this institution."
+    );
+  }
 
-  return c.json({ data: created }, 201);
+  return c.json({ data: { drive: created.drive, stages: created.stages } }, 201);
 });
 
 drivesRouter.post("/:id/recruiters", requirePermission("recruiters:authorize"), async (c) => {

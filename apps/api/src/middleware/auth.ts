@@ -2,16 +2,15 @@ import { coordinatorScopes, platformUsers, sessions, tenantMemberships, tenants,
 import { ERROR_CODES, type ActorContext, type SystemRole } from "@campusbridge/shared";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import type { MiddlewareHandler } from "hono";
-import { jsonError } from "../lib/http.js";
+import { sha256Hex } from "../lib/crypto.js";
+import { isValidUuid, jsonError } from "../lib/http.js";
 import type { AppEnv } from "../types.js";
 
-async function sha256Hex(value: string): Promise<string> {
-  const data = new TextEncoder().encode(value);
-  const digest = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
+const PORTAL_ROLES: Record<string, ReadonlySet<string>> = {
+  student: new Set(["student"]),
+  staff: new Set(["tpo", "coordinator"]),
+  recruiter: new Set(["recruiter"]),
+};
 
 /**
  * Resolves authenticated user + active tenant membership or platform super_admin role.
@@ -44,7 +43,7 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
     return jsonError(c, 401, ERROR_CODES.UNAUTHORIZED, "Invalid, expired, or suspended session.");
   }
 
-  // Check if route is platform-level Super Admin
+  // Check if user is an active Majin platform super_admin
   const [platformRow] = await db
     .select({ isActive: platformUsers.isActive })
     .from(platformUsers)
@@ -52,8 +51,35 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
     .limit(1);
 
   const requestedTenantHeader = c.req.header("X-Tenant-ID");
+  if (requestedTenantHeader && !isValidUuid(requestedTenantHeader)) {
+    return jsonError(c, 400, ERROR_CODES.TENANT_MISMATCH, "Invalid tenant header.");
+  }
 
-  if (c.req.path.startsWith("/api/v1/platform") && platformRow?.isActive) {
+  const portalHeader = c.req.header("X-Portal");
+  const isPlatformRoute = c.req.path.startsWith("/api/v1/platform");
+  const isAuthSessionRoute = c.req.path === "/api/v1/auth/me" || c.req.path === "/api/v1/auth/logout";
+
+  if (isPlatformRoute) {
+    if (!platformRow?.isActive) {
+      return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Missing required permission: platform:tenants:manage");
+    }
+    const actor: ActorContext = {
+      userId: sessionRow.userId,
+      email: sessionRow.email,
+      role: "super_admin",
+      tenantId: null,
+      membershipId: null,
+      isPrimaryOwner: false,
+    };
+    c.set("actor", actor);
+    await next();
+    return;
+  }
+
+  if (portalHeader === "platform") {
+    if (!platformRow?.isActive) {
+      return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Platform administrator access denied.");
+    }
     const actor: ActorContext = {
       userId: sessionRow.userId,
       email: sessionRow.email,
@@ -81,15 +107,33 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
     .innerJoin(tenants, eq(tenantMemberships.tenantId, tenants.id))
     .where(eq(tenantMemberships.userId, sessionRow.userId));
 
+  // Allow super_admin users calling /auth/me or /auth/logout without X-Portal when they have no tenant memberships
+  if (isAuthSessionRoute && !requestedTenantHeader && !portalHeader && platformRow?.isActive && memberships.length === 0) {
+    const actor: ActorContext = {
+      userId: sessionRow.userId,
+      email: sessionRow.email,
+      role: "super_admin",
+      tenantId: null,
+      membershipId: null,
+      isPrimaryOwner: false,
+    };
+    c.set("actor", actor);
+    await next();
+    return;
+  }
+
   const rolePriority: Record<string, number> = {
     tpo: 4,
     coordinator: 3,
     recruiter: 2,
     student: 1,
   };
-  const candidates = requestedTenantHeader
-    ? memberships.filter((m) => m.tenantId === requestedTenantHeader)
-    : memberships;
+  const portalAllowed = portalHeader ? PORTAL_ROLES[portalHeader] : undefined;
+  const candidates = memberships.filter(
+    (m) =>
+      (!requestedTenantHeader || m.tenantId === requestedTenantHeader) &&
+      (!portalAllowed || portalAllowed.has(m.role))
+  );
   const matched = [...candidates].sort((a, b) => {
     const activeDiff =
       Number(b.membershipStatus === "active" && b.tenantStatus === "active") -

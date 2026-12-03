@@ -32,9 +32,10 @@ export function WorkspaceLayout({
   const [mobileOpen, setMobileOpen] = useState(false);
 
   async function handleSignOut() {
-    const isAdmin = session?.role === "super_admin";
+    const role = session?.role;
     await logout();
-    navigate(isAdmin ? "/platform/login" : "/login", { replace: true });
+    const target = role === "super_admin" ? "/platform/login" : role === "recruiter" ? "/recruiter/login" : "/login";
+    navigate(target, { replace: true });
   }
 
   const navContent = (

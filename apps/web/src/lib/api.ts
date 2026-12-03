@@ -33,6 +33,32 @@ export interface StoredSession {
   coordinator_scopes: CoordinatorScopeDto[];
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function getPortalHeaderForRole(role: Role): "student" | "staff" | "recruiter" | "platform" {
+  switch (role) {
+    case "super_admin":
+      return "platform";
+    case "recruiter":
+      return "recruiter";
+    case "student":
+      return "student";
+    case "tpo":
+    case "coordinator":
+      return "staff";
+  }
+}
+
 export function loadStoredSession(): StoredSession | null {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
@@ -64,24 +90,55 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   };
   if (session?.token && !headers.Authorization) {
     headers.Authorization = `Bearer ${session.token}`;
+    if (session.membership?.tenant_id && !headers["X-Tenant-ID"]) {
+      headers["X-Tenant-ID"] = session.membership.tenant_id;
+    }
+    if (session.role && !headers["X-Portal"]) {
+      headers["X-Portal"] = getPortalHeaderForRole(session.role);
+    }
   }
 
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
+    const isAuthAttempt =
+      path.startsWith("/api/v1/auth/login") ||
+      path.startsWith("/api/v1/auth/platform/login") ||
+      path.startsWith("/api/v1/auth/invitations");
+    if (res.status === 401 && session?.token && !isAuthAttempt && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("cb:unauthorized"));
+    }
+
     const baseMsg: string = payload?.error?.message ?? `Request failed (${res.status})`;
+    const errorCode: string | undefined = payload?.error?.code;
     const fieldErrors = payload?.error?.details?.fieldErrors as Record<string, string[] | undefined> | undefined;
     if (fieldErrors) {
       const details = Object.entries(fieldErrors)
         .flatMap(([field, msgs]) => (msgs ?? []).map((m) => `${field}: ${m}`))
         .join("; ");
       if (details) {
-        throw new Error(`${baseMsg} (${details})`);
+        throw new ApiError(`${baseMsg} (${details})`, res.status, errorCode);
       }
     }
-    throw new Error(baseMsg);
+    throw new ApiError(baseMsg, res.status, errorCode);
   }
   return payload as T;
+}
+
+export function fetchCurrentSession() {
+  return apiRequest<{
+    data: {
+      actor: {
+        userId: string;
+        email: string;
+        role: Role;
+        tenantId: string | null;
+        membershipId: string | null;
+        isPrimaryOwner: boolean;
+      };
+      coordinator_scopes: CoordinatorScopeDto[];
+    };
+  }>("/api/v1/auth/me");
 }
 
 export type CollegeRegistrationInput = z.infer<typeof CollegeRegistrationRequestSchema>;

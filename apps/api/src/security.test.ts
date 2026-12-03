@@ -17,6 +17,7 @@ import {
   type ActorContext,
 } from "@campusbridge/shared";
 import { hashPassword, verifyPassword } from "./lib/crypto.js";
+import { getPostgresErrorCode, isValidUuid } from "./lib/http.js";
 import { isStudentInCoordinatorScopes } from "./middleware/rbac.js";
 import { matchesExpectedMagicBytes } from "./modules/files/storage.js";
 import {
@@ -363,5 +364,16 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
     });
     expect(offerMail.subject).toBe("Official Placement Offer: Acme & Co (SDE <FTE>)");
     expect(offerMail.html).toContain("SDE &lt;FTE&gt;");
+  });
+
+  it("validates UUID strings and extracts PostgreSQL error codes reliably", () => {
+    expect(isValidUuid("00000000-0000-4000-8000-000000000008")).toBe(true);
+    expect(isValidUuid("not-a-uuid")).toBe(false);
+    expect(isValidUuid("")).toBe(false);
+
+    expect(getPostgresErrorCode({ code: "23505" })).toBe("23505");
+    expect(getPostgresErrorCode({ message: "wrap", cause: { code: "22P02" } })).toBe("22P02");
+    expect(getPostgresErrorCode(new Error("plain error"))).toBeNull();
+    expect(getPostgresErrorCode(null)).toBeNull();
   });
 });

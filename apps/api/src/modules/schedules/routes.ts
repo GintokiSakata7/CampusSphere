@@ -202,6 +202,21 @@ schedulesRouter.post("/drives/:driveId", async (c) => {
 
     if (!appRow) return { error: "not_found" as const };
 
+    if (input.drive_stage_id) {
+      const [stageRow] = await tx
+        .select({ id: driveStages.id })
+        .from(driveStages)
+        .where(
+          and(
+            eq(driveStages.tenantId, actor.tenantId!),
+            eq(driveStages.driveId, driveId),
+            eq(driveStages.id, input.drive_stage_id)
+          )
+        )
+        .limit(1);
+      if (!stageRow) return { error: "stage_not_found" as const };
+    }
+
     const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
 
     const [row] = await tx
@@ -248,6 +263,9 @@ schedulesRouter.post("/drives/:driveId", async (c) => {
   }
   if (created.error === "not_found") {
     return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Application not found for this drive.");
+  }
+  if (created.error === "stage_not_found") {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive stage not found for this drive.");
   }
 
   const mail = buildScheduleAssignedEmail({

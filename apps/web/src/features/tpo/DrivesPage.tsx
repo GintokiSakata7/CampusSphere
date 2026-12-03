@@ -73,6 +73,12 @@ export function DrivesPage() {
   const [targetStageId, setTargetStageId] = useState("");
   const [stageOutcome, setStageOutcome] = useState<"passed" | "failed" | "on_hold">("passed");
   const [assignRecruiterId, setAssignRecruiterId] = useState("");
+  const [overrideTarget, setOverrideTarget] = useState<{
+    studentId: string;
+    fullName: string;
+    overrideType: "force_eligible" | "force_ineligible";
+  } | null>(null);
+  const [overrideReason, setOverrideReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -154,17 +160,22 @@ export function DrivesPage() {
     }
   }
 
-  async function handleOverride(studentId: string, overrideType: "force_eligible" | "force_ineligible") {
-    if (!selectedDrive) return;
-    const reason = window.prompt("Mandatory audit reason for eligibility override (min 5 chars):");
-    if (!reason || reason.trim().length < 5) return;
+  async function handleSubmitOverride(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedDrive || !overrideTarget || overrideReason.trim().length < 5) return;
     setError(null);
     try {
       await apiRequest(`/api/v1/drives/${selectedDrive.id}/eligibility/overrides`, {
         method: "POST",
-        body: JSON.stringify({ student_id: studentId, override_type: overrideType, reason: reason.trim() }),
+        body: JSON.stringify({
+          student_id: overrideTarget.studentId,
+          override_type: overrideTarget.overrideType,
+          reason: overrideReason.trim(),
+        }),
       });
-      setNotice("Eligibility override saved and logged in audit trail.");
+      setNotice(`Eligibility override saved for ${overrideTarget.fullName} and logged in the audit trail.`);
+      setOverrideTarget(null);
+      setOverrideReason("");
       await handlePreviewEligibility(selectedDrive.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Override failed.");
@@ -245,9 +256,9 @@ export function DrivesPage() {
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
       <div className="mb-6">
-        <h1 className="text-xl font-semibold text-slate-900">Placement Drives &amp; Official Offers</h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Create drives, preview eligibility, publish opportunities, manage stages, and confirm official offers.
+        <h1 className="text-2xl font-semibold text-slate-900">Placement Drives &amp; Official Offers</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Workflow: Create Draft &rarr; Check Eligibility &amp; Assign Recruiter &rarr; Publish Drive &rarr; Confirm Official Offers.
         </p>
       </div>
 
@@ -286,6 +297,7 @@ export function DrivesPage() {
               <select
                 name="academic_year_id"
                 required
+                defaultValue={acadYears.length === 1 ? acadYears[0]?.id : ""}
                 className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
               >
                 <option value="">Select year...</option>
@@ -436,11 +448,11 @@ export function DrivesPage() {
                 </div>
               )}
               <div className="overflow-x-auto max-h-64">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                     <tr>
                       <th className="px-3 py-2">Roll No</th>
-                      <th className="px-3 py-2">Student</th>
+                      <th className="px-3 py-2">Student (Dept)</th>
                       <th className="px-3 py-2">CGPA</th>
                       <th className="px-3 py-2">Eligibility</th>
                       <th className="px-3 py-2 text-right">Override</th>
@@ -449,7 +461,7 @@ export function DrivesPage() {
                   <tbody className="divide-y divide-slate-100">
                     {preview.students.map((s) => (
                       <tr key={s.studentId}>
-                        <td className="px-3 py-2 font-mono">{s.rollNumber}</td>
+                        <td className="px-3 py-2 font-mono text-xs">{s.rollNumber}</td>
                         <td className="px-3 py-2">
                           {s.fullName} ({s.branchCode})
                         </td>
@@ -458,23 +470,37 @@ export function DrivesPage() {
                           {s.evaluation.isEligible ? (
                             <Badge tone="success">{s.evaluation.overridden ? "Eligible (Override)" : "Eligible"}</Badge>
                           ) : (
-                            <span className="text-rose-700">{s.evaluation.unmetReasons.join("; ")}</span>
+                            <span className="text-rose-700 text-xs">{s.evaluation.unmetReasons.join("; ")}</span>
                           )}
                         </td>
-                        <td className="px-3 py-2 text-right">
+                        <td className="px-3 py-2 text-right text-xs">
                           {!s.evaluation.isEligible ? (
                             <button
                               type="button"
-                              onClick={() => handleOverride(s.studentId, "force_eligible")}
-                              className="text-blue-900 hover:underline cursor-pointer"
+                              onClick={() => {
+                                setOverrideTarget({
+                                  studentId: s.studentId,
+                                  fullName: s.fullName,
+                                  overrideType: "force_eligible",
+                                });
+                                setOverrideReason("");
+                              }}
+                              className="text-blue-900 font-medium hover:underline cursor-pointer"
                             >
-                              Force Eligible
+                              Allow Override
                             </button>
                           ) : (
                             <button
                               type="button"
-                              onClick={() => handleOverride(s.studentId, "force_ineligible")}
-                              className="text-rose-700 hover:underline cursor-pointer"
+                              onClick={() => {
+                                setOverrideTarget({
+                                  studentId: s.studentId,
+                                  fullName: s.fullName,
+                                  overrideType: "force_ineligible",
+                                });
+                                setOverrideReason("");
+                              }}
+                              className="text-rose-700 font-medium hover:underline cursor-pointer"
                             >
                               Exclude
                             </button>
@@ -485,6 +511,33 @@ export function DrivesPage() {
                   </tbody>
                 </table>
               </div>
+              {overrideTarget && (
+                <form
+                  onSubmit={handleSubmitOverride}
+                  className="mt-3 pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end gap-2"
+                >
+                  <div className="flex-1">
+                    <FieldLabel>
+                      {overrideTarget.overrideType === "force_eligible" ? "Allow" : "Exclude"} {overrideTarget.fullName} — Audit Reason (required)
+                    </FieldLabel>
+                    <Input
+                      required
+                      minLength={5}
+                      value={overrideReason}
+                      onChange={(e) => setOverrideReason(e.target.value)}
+                      placeholder="e.g. Verified revised mark sheet from Exam Cell"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <Button type="submit" disabled={overrideReason.trim().length < 5}>
+                      Save Override
+                    </Button>
+                    <Button type="button" variant="secondary" onClick={() => setOverrideTarget(null)}>
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              )}
             </div>
           )}
 

@@ -28,14 +28,14 @@ export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInpu
   return (
     <input
       {...props}
-      className={`w-full px-3 py-2 bg-white border border-slate-300 rounded-md text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900 ${className}`}
+      className={`w-full px-3 py-2 bg-white border border-slate-300 rounded-md text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900 disabled:bg-slate-50 disabled:text-slate-500 ${className}`}
     />
   );
 }
 
 export function FieldLabel({ children, htmlFor }: { children: ReactNode; htmlFor?: string }) {
   return (
-    <label htmlFor={htmlFor} className="block text-xs font-medium text-slate-700 mb-1">
+    <label htmlFor={htmlFor} className="block text-sm font-medium text-slate-700 mb-1.5">
       {children}
     </label>
   );
@@ -69,13 +69,13 @@ export function Alert({ tone = "info", children }: { tone?: "info" | "success" |
       : tone === "danger"
         ? "bg-rose-50 border-rose-200 text-rose-900"
         : "bg-slate-50 border-slate-200 text-slate-800";
-  return <div className={`p-3 rounded-md border text-xs leading-relaxed ${styles}`}>{children}</div>;
+  return <div className={`p-3.5 rounded-md border text-sm leading-relaxed ${styles}`}>{children}</div>;
 }
 
 export function StatCard({ label, value, hint }: { label: string; value: string | number; hint?: string }) {
   return (
     <Card className="p-4">
-      <div className="text-xs font-medium text-slate-500">{label}</div>
+      <div className="text-sm font-medium text-slate-500">{label}</div>
       <div className="text-2xl font-semibold text-slate-900 mt-1 tabular-nums">{value}</div>
       {hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}
     </Card>

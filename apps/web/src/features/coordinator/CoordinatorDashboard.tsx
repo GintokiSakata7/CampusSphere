@@ -33,7 +33,6 @@ interface OrgOpt {
 export function CoordinatorDashboard() {
   const [data, setData] = useState<CoordinatorData | null>(null);
   const [departments, setDepartments] = useState<OrgOpt[]>([]);
-  const [branches, setBranches] = useState<OrgOpt[]>([]);
   const [batches, setBatches] = useState<OrgOpt[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -42,13 +41,11 @@ export function CoordinatorDashboard() {
     Promise.all([
       apiRequest<{ data: CoordinatorData }>("/api/v1/dashboards/coordinator"),
       apiRequest<{ data: OrgOpt[] }>("/api/v1/org/departments"),
-      apiRequest<{ data: OrgOpt[] }>("/api/v1/org/branches"),
       apiRequest<{ data: OrgOpt[] }>("/api/v1/org/batches"),
     ])
-      .then(([dash, d, br, ba]) => {
+      .then(([dash, d, ba]) => {
         setData(dash.data);
         setDepartments(d.data);
-        setBranches(br.data);
         setBatches(ba.data);
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load coordinator workspace."));
@@ -77,7 +74,6 @@ export function CoordinatorDashboard() {
           full_name: String(fd.get("full_name")),
           email: String(fd.get("email")),
           department_id: String(fd.get("department_id")),
-          branch_id: String(fd.get("branch_id")),
           batch_id: String(fd.get("batch_id")),
           current_cgpa: Number(fd.get("current_cgpa")),
           active_backlogs: Number(fd.get("active_backlogs")),
@@ -170,22 +166,7 @@ export function CoordinatorDashboard() {
               </select>
             </div>
             <div>
-              <FieldLabel>Branch</FieldLabel>
-              <select
-                name="branch_id"
-                required
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-              >
-                <option value="">Select branch...</option>
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.code} — {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <FieldLabel>Batch</FieldLabel>
+              <FieldLabel>Graduation Batch</FieldLabel>
               <select
                 name="batch_id"
                 required

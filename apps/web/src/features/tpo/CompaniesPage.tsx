@@ -100,9 +100,9 @@ export function CompaniesPage() {
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
       <div className="mb-6">
-        <h1 className="text-xl font-semibold text-slate-900">Companies &amp; Authorized Recruiters</h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Register hiring partners and issue TPO-authorized recruiter invitations.
+        <h1 className="text-2xl font-semibold text-slate-900">Companies &amp; Recruiters</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Step 1: Add a hiring partner company. Step 2: Invite a recruiter (they only see drives assigned to them).
         </p>
       </div>
 
@@ -118,8 +118,8 @@ export function CompaniesPage() {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-        <Card className="p-5">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Register Company</h2>
+        <Card className="p-6">
+          <h2 className="text-base font-semibold text-slate-900 mb-3">1. Register Company</h2>
           <form onSubmit={handleCreateCompany} className="space-y-3">
             <div>
               <FieldLabel>Company Name</FieldLabel>
@@ -152,8 +152,8 @@ export function CompaniesPage() {
           </form>
         </Card>
 
-        <Card className="p-5">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Invite Partner Recruiter</h2>
+        <Card className="p-6">
+          <h2 className="text-base font-semibold text-slate-900 mb-3">2. Invite Partner Recruiter</h2>
           <form onSubmit={handleInviteRecruiter} className="space-y-3">
             <div>
               <FieldLabel>Company</FieldLabel>

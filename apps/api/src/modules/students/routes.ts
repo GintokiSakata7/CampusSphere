@@ -1,4 +1,6 @@
 import {
+  branches,
+  departments,
   invitations,
   studentAcademicRecords,
   studentProfiles,
@@ -121,7 +123,7 @@ studentsRouter.post("/", async (c) => {
     const inScope = isStudentInCoordinatorScopes(
       {
         departmentId: input.department_id,
-        branchId: input.branch_id,
+        branchId: input.branch_id ?? "",
         batchId: input.batch_id,
         classSection: input.class_section ?? null,
       },
@@ -132,7 +134,7 @@ studentsRouter.post("/", async (c) => {
         c,
         403,
         ERROR_CODES.OUT_OF_SCOPE,
-        "Coordinators can only add students within their assigned department, branch, or batch scope."
+        "Coordinators can only add students within their assigned department or batch scope."
       );
     }
   }
@@ -170,6 +172,42 @@ studentsRouter.post("/", async (c) => {
       })
       .onConflictDoNothing();
 
+    let resolvedBranchId = input.branch_id;
+    if (!resolvedBranchId) {
+      const [existingBranch] = await tx
+        .select({ id: branches.id })
+        .from(branches)
+        .where(and(eq(branches.tenantId, actor.tenantId!), eq(branches.departmentId, input.department_id)))
+        .limit(1);
+
+      if (existingBranch) {
+        resolvedBranchId = existingBranch.id;
+      } else {
+        const [deptRow] = await tx
+          .select()
+          .from(departments)
+          .where(and(eq(departments.tenantId, actor.tenantId!), eq(departments.id, input.department_id)))
+          .limit(1);
+
+        if (!deptRow) {
+          throw new Error("Selected department does not belong to this institution.");
+        }
+
+        const [createdBranch] = await tx
+          .insert(branches)
+          .values({
+            tenantId: actor.tenantId!,
+            departmentId: deptRow.id,
+            code: deptRow.code,
+            name: deptRow.name,
+            degreeType: "BTech",
+          })
+          .returning({ id: branches.id });
+
+        resolvedBranchId = createdBranch!.id;
+      }
+    }
+
     const [profile] = await tx
       .insert(studentProfiles)
       .values({
@@ -177,7 +215,7 @@ studentsRouter.post("/", async (c) => {
         userId,
         rollNumber: input.roll_number,
         departmentId: input.department_id,
-        branchId: input.branch_id,
+        branchId: resolvedBranchId,
         batchId: input.batch_id,
         classSection: input.class_section ?? null,
         customAttributes: input.custom_attributes,

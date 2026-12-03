@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Alert, Button, Card, FieldLabel, Input } from "../../components/ui/primitives.js";
+import { Alert, Badge, Button, Card, FieldLabel, Input } from "../../components/ui/primitives.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { TPO_NAV } from "./TpoDashboard.js";
@@ -7,19 +7,16 @@ import { TPO_NAV } from "./TpoDashboard.js";
 interface AcademicYear {
   id: string;
   label: string;
+  startsOn?: string;
+  endsOn?: string;
 }
+
 interface Department {
   id: string;
   code: string;
   name: string;
 }
-interface Branch {
-  id: string;
-  departmentId: string;
-  code: string;
-  name: string;
-  degreeType: string;
-}
+
 interface Batch {
   id: string;
   graduationYear: number;
@@ -29,8 +26,12 @@ interface Batch {
 export function OrgSetupPage() {
   const [acadYears, setAcadYears] = useState<AcademicYear[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
-  const [branches, setBranches] = useState<Branch[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
+  const [selectedYearId, setSelectedYearId] = useState("");
+  const [gradYear, setGradYear] = useState("2027");
+  const [batchLabel, setBatchLabel] = useState("Batch of 2027");
+  const [customBatchLabel, setCustomBatchLabel] = useState(false);
+
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -38,16 +39,15 @@ export function OrgSetupPage() {
     Promise.all([
       apiRequest<{ data: AcademicYear[] }>("/api/v1/org/academic-years"),
       apiRequest<{ data: Department[] }>("/api/v1/org/departments"),
-      apiRequest<{ data: Branch[] }>("/api/v1/org/branches"),
       apiRequest<{ data: Batch[] }>("/api/v1/org/batches"),
     ])
-      .then(([y, d, br, ba]) => {
+      .then(([y, d, ba]) => {
         setAcadYears(y.data);
         setDepartments(d.data);
-        setBranches(br.data);
         setBatches(ba.data);
+        setSelectedYearId((prev) => prev || y.data[0]?.id || "");
       })
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load org structure."));
+      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load organization setup."));
   }, []);
 
   useEffect(() => {
@@ -87,7 +87,10 @@ export function OrgSetupPage() {
     try {
       await apiRequest("/api/v1/org/departments", {
         method: "POST",
-        body: JSON.stringify({ code: String(fd.get("code")), name: String(fd.get("name")) }),
+        body: JSON.stringify({
+          code: String(fd.get("code")),
+          name: String(fd.get("name")),
+        }),
       });
       form.reset();
       setSuccess("Department added.");
@@ -97,47 +100,22 @@ export function OrgSetupPage() {
     }
   }
 
-  async function createBranch(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const form = e.currentTarget;
-    setError(null);
-    setSuccess(null);
-    const fd = new FormData(form);
-    try {
-      await apiRequest("/api/v1/org/branches", {
-        method: "POST",
-        body: JSON.stringify({
-          department_id: String(fd.get("department_id")),
-          code: String(fd.get("code")),
-          name: String(fd.get("name")),
-          degree_type: String(fd.get("degree_type")),
-        }),
-      });
-      form.reset();
-      setSuccess("Branch added.");
-      loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create branch.");
-    }
-  }
-
   async function createBatch(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const form = e.currentTarget;
+    if (!selectedYearId) return;
     setError(null);
     setSuccess(null);
-    const fd = new FormData(form);
     try {
       await apiRequest("/api/v1/org/batches", {
         method: "POST",
         body: JSON.stringify({
-          academic_year_id: String(fd.get("academic_year_id")),
-          graduation_year: Number(fd.get("graduation_year")),
-          label: String(fd.get("label")),
+          academic_year_id: selectedYearId,
+          graduation_year: Number(gradYear),
+          label: batchLabel.trim() || `Batch of ${gradYear}`,
         }),
       });
-      form.reset();
-      setSuccess("Batch added.");
+      setCustomBatchLabel(false);
+      setSuccess("Graduation batch added.");
       loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create batch.");
@@ -146,140 +124,194 @@ export function OrgSetupPage() {
 
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
-      <div className="mb-6">
-        <h1 className="text-xl font-semibold text-slate-900">Organization Setup</h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Define Academic Years, Departments, Branches, and Graduation Batches.
+      <div className="mb-6 max-w-4xl">
+        <h1 className="text-2xl font-semibold text-slate-900">Organization Setup</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Set up your placement cycle, engineering departments, and graduating batches in three quick steps.
         </p>
       </div>
 
       {error && (
-        <div className="mb-4">
+        <div className="mb-4 max-w-4xl">
           <Alert tone="danger">{error}</Alert>
         </div>
       )}
       {success && (
-        <div className="mb-4">
+        <div className="mb-4 max-w-4xl">
           <Alert tone="success">{success}</Alert>
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card className="p-5">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Academic Years ({acadYears.length})</h2>
-          <form onSubmit={createAcademicYear} className="grid grid-cols-3 gap-2 mb-4">
-            <Input name="label" required placeholder="2026-27" />
-            <Input name="starts_on" type="date" required />
-            <Input name="ends_on" type="date" required />
-            <Button type="submit" className="col-span-3">
-              Add Academic Year
-            </Button>
-          </form>
-          <ul className="text-xs text-slate-600 space-y-1">
-            {acadYears.map((y) => (
-              <li key={y.id} className="py-1 border-t border-slate-100">
-                {y.label}
-              </li>
-            ))}
-          </ul>
-        </Card>
-
-        <Card className="p-5">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Departments ({departments.length})</h2>
-          <form onSubmit={createDepartment} className="grid grid-cols-3 gap-2 mb-4">
-            <Input name="code" required placeholder="CSE" />
-            <Input name="name" required placeholder="Computer Science & Engineering" className="col-span-2" />
-            <Button type="submit" className="col-span-3">
-              Add Department
-            </Button>
-          </form>
-          <ul className="text-xs text-slate-600 space-y-1">
-            {departments.map((d) => (
-              <li key={d.id} className="py-1 border-t border-slate-100">
-                <span className="font-mono font-medium text-slate-900">{d.code}</span> &mdash; {d.name}
-              </li>
-            ))}
-          </ul>
-        </Card>
-
-        <Card className="p-5">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Branches ({branches.length})</h2>
-          <form onSubmit={createBranch} className="space-y-2.5 mb-4">
+      <div className="space-y-6 max-w-4xl">
+        <Card className="p-6">
+          <div className="flex items-start justify-between gap-4 mb-4">
             <div>
-              <FieldLabel>Department</FieldLabel>
-              <select
-                name="department_id"
-                required
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-              >
-                <option value="">Select department...</option>
-                {departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.code} — {d.name}
-                  </option>
-                ))}
-              </select>
+              <h2 className="text-base font-semibold text-slate-900">1. Academic Year</h2>
+              <p className="text-sm text-slate-500 mt-0.5">
+                Define the placement season dates (for example, 2026-27).
+              </p>
             </div>
-            <div className="grid grid-cols-3 gap-2">
-              <Input name="code" required placeholder="CS" />
-              <Input name="name" required placeholder="B.Tech CSE" className="col-span-2" />
+            <Badge tone={acadYears.length > 0 ? "success" : "neutral"}>{acadYears.length} added</Badge>
+          </div>
+
+          <form onSubmit={createAcademicYear} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+            <div>
+              <FieldLabel>Academic Year Label</FieldLabel>
+              <Input name="label" required placeholder="e.g. 2026-27" />
             </div>
-            <select
-              name="degree_type"
-              defaultValue="BTech"
-              className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-            >
-              <option value="BTech">BTech</option>
-              <option value="BE">BE</option>
-              <option value="MTech">MTech</option>
-              <option value="MCA">MCA</option>
-            </select>
-            <Button type="submit" className="w-full">
-              Add Branch
-            </Button>
+            <div>
+              <FieldLabel>Start Date</FieldLabel>
+              <Input name="starts_on" type="date" required />
+            </div>
+            <div>
+              <FieldLabel>End Date</FieldLabel>
+              <Input name="ends_on" type="date" required />
+            </div>
+            <div>
+              <Button type="submit" className="w-full">
+                Add Year
+              </Button>
+            </div>
           </form>
-          <ul className="text-xs text-slate-600 space-y-1">
-            {branches.map((b) => (
-              <li key={b.id} className="py-1 border-t border-slate-100">
-                <span className="font-mono font-medium text-slate-900">{b.code}</span> &mdash; {b.name} ({b.degreeType})
-              </li>
-            ))}
-          </ul>
+
+          {acadYears.length > 0 && (
+            <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap gap-2">
+              {acadYears.map((y) => (
+                <div
+                  key={y.id}
+                  className="px-3 py-1.5 rounded-md bg-slate-50 border border-slate-200 text-sm text-slate-800"
+                >
+                  <span className="font-medium">{y.label}</span>
+                  {y.startsOn && y.endsOn ? (
+                    <span className="text-slate-500 ml-2">
+                      ({y.startsOn} to {y.endsOn})
+                    </span>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
         </Card>
 
-        <Card className="p-5">
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Graduation Batches ({batches.length})</h2>
-          <form onSubmit={createBatch} className="space-y-2.5 mb-4">
+        <Card className="p-6">
+          <div className="flex items-start justify-between gap-4 mb-4">
             <div>
-              <FieldLabel>Academic Year</FieldLabel>
-              <select
-                name="academic_year_id"
-                required
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-              >
-                <option value="">Select academic year...</option>
-                {acadYears.map((y) => (
-                  <option key={y.id} value={y.id}>
-                    {y.label}
-                  </option>
-                ))}
-              </select>
+              <h2 className="text-base font-semibold text-slate-900">2. Departments</h2>
+              <p className="text-sm text-slate-500 mt-0.5">
+                Add each engineering department (for example: CSE, ECE, IT, MECH).
+              </p>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <Input name="graduation_year" type="number" required defaultValue={2027} />
-              <Input name="label" required placeholder="Batch of 2027" />
+            <Badge tone={departments.length > 0 ? "success" : "neutral"}>{departments.length} added</Badge>
+          </div>
+
+          <form onSubmit={createDepartment} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+            <div>
+              <FieldLabel>Short Code</FieldLabel>
+              <Input name="code" required placeholder="e.g. CSE" />
             </div>
-            <Button type="submit" className="w-full">
-              Add Batch
-            </Button>
+            <div className="sm:col-span-2">
+              <FieldLabel>Full Department Name</FieldLabel>
+              <Input name="name" required placeholder="e.g. Computer Science & Engineering" />
+            </div>
+            <div>
+              <Button type="submit" className="w-full">
+                Add Department
+              </Button>
+            </div>
           </form>
-          <ul className="text-xs text-slate-600 space-y-1">
-            {batches.map((b) => (
-              <li key={b.id} className="py-1 border-t border-slate-100">
-                {b.label} ({b.graduationYear})
-              </li>
-            ))}
-          </ul>
+
+          {departments.length > 0 && (
+            <div className="mt-4 pt-4 border-t border-slate-100 divide-y divide-slate-100">
+              {departments.map((d) => (
+                <div key={d.id} className="py-2 flex items-center gap-3 text-sm">
+                  <span className="font-mono font-semibold text-slate-900 min-w-16">{d.code}</span>
+                  <span className="text-slate-700">{d.name}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <Card className="p-6">
+          <div className="flex items-start justify-between gap-4 mb-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">3. Graduation Batches</h2>
+              <p className="text-sm text-slate-500 mt-0.5">
+                Add passing-out batches (for example, Batch of 2027) linked to an academic year.
+              </p>
+            </div>
+            <Badge tone={batches.length > 0 ? "success" : "neutral"}>{batches.length} added</Badge>
+          </div>
+
+          {acadYears.length === 0 ? (
+            <p className="text-sm text-slate-500">Add an Academic Year in Step 1 first before creating batches.</p>
+          ) : (
+            <form onSubmit={createBatch} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+              <div>
+                <FieldLabel>Academic Year</FieldLabel>
+                <select
+                  required
+                  value={selectedYearId}
+                  onChange={(e) => setSelectedYearId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                >
+                  {acadYears.map((y) => (
+                    <option key={y.id} value={y.id}>
+                      {y.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <FieldLabel>Passing Year</FieldLabel>
+                <Input
+                  type="number"
+                  min="2020"
+                  max="2040"
+                  required
+                  value={gradYear}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setGradYear(v);
+                    if (!customBatchLabel && v.length === 4) {
+                      setBatchLabel(`Batch of ${v}`);
+                    }
+                  }}
+                />
+              </div>
+              <div>
+                <FieldLabel>Batch Name</FieldLabel>
+                <Input
+                  required
+                  value={batchLabel}
+                  onChange={(e) => {
+                    setBatchLabel(e.target.value);
+                    setCustomBatchLabel(true);
+                  }}
+                  placeholder="Batch of 2027"
+                />
+              </div>
+              <div>
+                <Button type="submit" className="w-full">
+                  Add Batch
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {batches.length > 0 && (
+            <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap gap-2">
+              {batches.map((b) => (
+                <div
+                  key={b.id}
+                  className="px-3 py-1.5 rounded-md bg-slate-50 border border-slate-200 text-sm text-slate-800"
+                >
+                  <span className="font-medium">{b.label}</span>
+                  <span className="text-slate-500 ml-1.5">({b.graduationYear})</span>
+                </div>
+              ))}
+            </div>
+          )}
         </Card>
       </div>
     </WorkspaceLayout>

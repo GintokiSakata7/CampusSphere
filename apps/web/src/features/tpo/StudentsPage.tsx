@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { Alert, Badge, Button, Card, FieldLabel, Input } from "../../components/ui/primitives.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
@@ -24,7 +25,6 @@ interface OrgOpt {
 export function StudentsPage() {
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [departments, setDepartments] = useState<OrgOpt[]>([]);
-  const [branches, setBranches] = useState<OrgOpt[]>([]);
   const [batches, setBatches] = useState<OrgOpt[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -33,13 +33,11 @@ export function StudentsPage() {
     Promise.all([
       apiRequest<{ data: StudentRow[] }>("/api/v1/students"),
       apiRequest<{ data: OrgOpt[] }>("/api/v1/org/departments"),
-      apiRequest<{ data: OrgOpt[] }>("/api/v1/org/branches"),
       apiRequest<{ data: OrgOpt[] }>("/api/v1/org/batches"),
     ])
-      .then(([s, d, br, ba]) => {
+      .then(([s, d, ba]) => {
         setStudents(s.data);
         setDepartments(d.data);
-        setBranches(br.data);
         setBatches(ba.data);
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load students."));
@@ -68,7 +66,6 @@ export function StudentsPage() {
           full_name: String(fd.get("full_name")),
           email: String(fd.get("email")),
           department_id: String(fd.get("department_id")),
-          branch_id: String(fd.get("branch_id")),
           batch_id: String(fd.get("batch_id")),
           current_cgpa: Number(fd.get("current_cgpa")),
           active_backlogs: Number(fd.get("active_backlogs")),
@@ -93,11 +90,23 @@ export function StudentsPage() {
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
       <div className="mb-6">
-        <h1 className="text-xl font-semibold text-slate-900">Student Registry</h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Manage verified student profiles and academic records.
+        <h1 className="text-2xl font-semibold text-slate-900">Students</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Add students with verified CGPA and backlog counts, and email them an account activation link.
         </p>
       </div>
+
+      {(departments.length === 0 || batches.length === 0) && (
+        <div className="mb-4">
+          <Alert tone="info">
+            Add at least one Department and Graduation Batch in{" "}
+            <Link to="/tpo/organization" className="font-semibold underline">
+              Organization Setup
+            </Link>{" "}
+            before adding students.
+          </Alert>
+        </div>
+      )}
 
       {error && (
         <div className="mb-4">
@@ -131,6 +140,7 @@ export function StudentsPage() {
               <select
                 name="department_id"
                 required
+                defaultValue={departments.length === 1 ? departments[0]?.id : ""}
                 className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
               >
                 <option value="">Select department...</option>
@@ -142,25 +152,11 @@ export function StudentsPage() {
               </select>
             </div>
             <div>
-              <FieldLabel>Branch</FieldLabel>
-              <select
-                name="branch_id"
-                required
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-              >
-                <option value="">Select branch...</option>
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.code} — {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <FieldLabel>Batch</FieldLabel>
+              <FieldLabel>Graduation Batch</FieldLabel>
               <select
                 name="batch_id"
                 required
+                defaultValue={batches.length === 1 ? batches[0]?.id : ""}
                 className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
               >
                 <option value="">Select batch...</option>

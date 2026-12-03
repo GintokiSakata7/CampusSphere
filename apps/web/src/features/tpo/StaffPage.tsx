@@ -32,11 +32,10 @@ export function StaffPage() {
   const [members, setMembers] = useState<StaffMember[]>([]);
   const [pending, setPending] = useState<PendingInvite[]>([]);
   const [departments, setDepartments] = useState<OrgOption[]>([]);
-  const [branches, setBranches] = useState<OrgOption[]>([]);
   const [batches, setBatches] = useState<OrgOption[]>([]);
 
   const [role, setRole] = useState<"tpo" | "coordinator">("coordinator");
-  const [scopeType, setScopeType] = useState<"department" | "branch" | "batch">("department");
+  const [scopeType, setScopeType] = useState<"department" | "batch">("department");
   const [scopeTargetId, setScopeTargetId] = useState("");
   const [inviteNotice, setInviteNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -45,14 +44,12 @@ export function StaffPage() {
     Promise.all([
       apiRequest<{ data: { members: StaffMember[]; pending_invitations: PendingInvite[] } }>("/api/v1/staff"),
       apiRequest<{ data: OrgOption[] }>("/api/v1/org/departments"),
-      apiRequest<{ data: OrgOption[] }>("/api/v1/org/branches"),
       apiRequest<{ data: OrgOption[] }>("/api/v1/org/batches"),
     ])
-      .then(([s, d, br, ba]) => {
+      .then(([s, d, ba]) => {
         setMembers(s.data.members);
         setPending(s.data.pending_invitations);
         setDepartments(d.data);
-        setBranches(br.data);
         setBatches(ba.data);
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load staff."));
@@ -75,7 +72,6 @@ export function StaffPage() {
             {
               scope_type: scopeType,
               department_id: scopeType === "department" ? scopeTargetId : null,
-              branch_id: scopeType === "branch" ? scopeTargetId : null,
               batch_id: scopeType === "batch" ? scopeTargetId : null,
             },
           ]
@@ -141,14 +137,14 @@ export function StaffPage() {
     }
   }
 
-  const scopeChoices = scopeType === "department" ? departments : scopeType === "branch" ? branches : batches;
+  const scopeChoices = scopeType === "department" ? departments : batches;
 
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
       <div className="mb-6">
-        <h1 className="text-xl font-semibold text-slate-900">Staff &amp; Coordinator Roles</h1>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Assign placement staff roles. Staff members sign in via the Staff portal and receive the role set here.
+        <h1 className="text-2xl font-semibold text-slate-900">Staff &amp; Coordinators</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Invite faculty Coordinators (restricted to a department or batch) or Additional TPOs (full access).
         </p>
       </div>
 
@@ -188,29 +184,28 @@ export function StaffPage() {
             </div>
 
             {role === "coordinator" && (
-              <div className="p-3 rounded-md bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 space-y-3">
                 <div>
-                  <FieldLabel>Scope Type</FieldLabel>
+                  <FieldLabel>Limit Coordinator Access By</FieldLabel>
                   <select
                     value={scopeType}
                     onChange={(e) => {
-                      setScopeType(e.target.value as "department" | "branch" | "batch");
+                      setScopeType(e.target.value as "department" | "batch");
                       setScopeTargetId("");
                     }}
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
                   >
                     <option value="department">Department</option>
-                    <option value="branch">Branch</option>
-                    <option value="batch">Batch</option>
+                    <option value="batch">Graduation Batch</option>
                   </select>
                 </div>
                 <div>
-                  <FieldLabel>Assigned {scopeType}</FieldLabel>
+                  <FieldLabel>{scopeType === "department" ? "Department" : "Batch"}</FieldLabel>
                   <select
                     required
                     value={scopeTargetId}
                     onChange={(e) => setScopeTargetId(e.target.value)}
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
                   >
                     <option value="">Select {scopeType}...</option>
                     {scopeChoices.map((opt) => (
@@ -224,7 +219,7 @@ export function StaffPage() {
             )}
 
             <Button type="submit" className="w-full">
-              Create Staff Invitation
+              Send Invitation
             </Button>
           </form>
         </Card>

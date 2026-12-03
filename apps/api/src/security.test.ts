@@ -6,6 +6,7 @@ import {
   InviteRecruiterSchema,
   InviteStaffSchema,
   LoginSchema,
+  StudentCreateSchema,
   hasPermission,
   type ActorContext,
 } from "@campusbridge/shared";
@@ -247,6 +248,18 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
         application_ids: ["00000000-0000-4000-8000-000000000004"],
         offer_type: "fte",
         ctc_amount: 1200000,
+      }).success
+    ).toBe(true);
+
+    expect(
+      StudentCreateSchema.safeParse({
+        roll_number: "23CS001",
+        full_name: "Aarav",
+        email: "aarav@college.edu.in",
+        department_id: "00000000-0000-4000-8000-000000000005",
+        batch_id: "00000000-0000-4000-8000-000000000006",
+        current_cgpa: 8.4,
+        active_backlogs: 0,
       }).success
     ).toBe(true);
   });

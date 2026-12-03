@@ -1,6 +1,6 @@
 import {
-  branches,
   batches,
+  departments,
   driveEligibilityRules,
   driveStudentEligibility,
   eligibilityOverrides,
@@ -72,13 +72,13 @@ export async function evaluateDriveCohort(
       activeBacklogs: studentAcademicRecords.activeBacklogs,
       fullName: users.fullName,
       email: users.email,
-      branchCode: branches.code,
+      branchCode: departments.code,
       batchLabel: batches.label,
     })
     .from(studentProfiles)
     .innerJoin(users, eq(studentProfiles.userId, users.id))
     .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
-    .innerJoin(branches, eq(studentProfiles.branchId, branches.id))
+    .innerJoin(departments, eq(studentProfiles.departmentId, departments.id))
     .innerJoin(batches, eq(studentProfiles.batchId, batches.id))
     .where(eq(studentProfiles.tenantId, tenantId));
 

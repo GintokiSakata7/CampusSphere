@@ -93,6 +93,20 @@ orgRouter.post("/departments", requirePermission("org:structure:write"), async (
       })
       .returning();
 
+    if (row) {
+      // Engineering colleges treat departments and branches identically; maintain a 1:1 row automatically.
+      await tx
+        .insert(branches)
+        .values({
+          tenantId: actor.tenantId!,
+          departmentId: row.id,
+          code: row.code,
+          name: row.name,
+          degreeType: "BTech",
+        })
+        .onConflictDoNothing();
+    }
+
     await recordTenantAudit(tx, {
       tenantId: actor.tenantId!,
       actor,
@@ -183,6 +197,16 @@ orgRouter.post("/batches", requirePermission("org:structure:write"), async (c) =
         label: parsed.data.label,
       })
       .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "org.batch_created",
+      resourceType: "batch",
+      resourceId: row?.id,
+      newState: row,
+      requestId: c.get("requestId"),
+    });
     return row;
   });
 

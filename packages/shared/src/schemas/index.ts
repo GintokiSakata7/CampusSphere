@@ -102,7 +102,7 @@ export const StudentCreateSchema = z.object({
   email: z.string().trim().email().toLowerCase(),
   phone: z.string().trim().min(8).max(20).optional(),
   department_id: z.string().uuid(),
-  branch_id: z.string().uuid(),
+  branch_id: z.string().uuid().optional(),
   batch_id: z.string().uuid(),
   class_section: z.string().trim().max(20).optional(),
   current_cgpa: z.number().min(0).max(10).default(0),

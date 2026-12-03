@@ -165,9 +165,9 @@ export function StudentDashboard() {
     <WorkspaceLayout navItems={[{ label: "Opportunity Radar", to: "/student" }]}>
       <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Student Placement Portal</h1>
-          <p className="text-sm text-slate-600 mt-0.5">
-            {p ? `${p.roll_number} • ${p.branch ?? ""} • ${p.batch ?? ""}` : "Your personalized opportunity radar."}
+          <h1 className="text-2xl font-semibold text-slate-900">Student Placement Portal</h1>
+          <p className="text-sm text-slate-600 mt-1">
+            {p ? `${p.roll_number} • ${p.department ?? p.branch ?? ""} • ${p.batch ?? ""}` : "Your placement status and open campus drives."}
           </p>
         </div>
         {p && <Badge tone={p.placement_status === "unplaced" ? "info" : "success"}>{p.placement_status}</Badge>}
@@ -188,12 +188,12 @@ export function StudentDashboard() {
         <StatCard label="Verified CGPA" value={p?.current_cgpa ?? "—"} hint={`${p?.active_backlogs ?? 0} active backlogs`} />
         <StatCard label="Eligible Open Drives" value={eligibleCount} />
         <Card className="p-4">
-          <div className="text-xs font-medium text-slate-500">Primary Resume (PDF)</div>
+          <div className="text-sm font-medium text-slate-500">Primary Resume (PDF)</div>
           <div className="mt-2 flex items-center justify-between gap-2">
             <Badge tone={p?.primary_resume_file_id ? "success" : "warn"}>
               {p?.primary_resume_file_id ? "Ready" : "Not Uploaded"}
             </Badge>
-            <label className="text-xs font-medium text-blue-900 hover:underline cursor-pointer">
+            <label className="text-sm font-medium text-blue-900 hover:underline cursor-pointer">
               {uploading ? "Uploading..." : "Upload PDF"}
               <input
                 type="file"

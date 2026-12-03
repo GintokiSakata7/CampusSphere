@@ -58,6 +58,22 @@ interface StageHistoryItem {
   createdAt: string;
 }
 
+interface ScheduleEntry {
+  schedule: {
+    id: string;
+    slotType: string;
+    title: string;
+    scheduledStart: string;
+    scheduledEnd: string;
+    mode: string;
+    locationOrLink: string | null;
+    interviewerName: string | null;
+    status: string;
+  };
+  driveTitle: string;
+  companyName: string;
+}
+
 interface StudentDashboardData {
   profile: {
     id: string;
@@ -74,6 +90,7 @@ interface StudentDashboardData {
   } | null;
   radar: RadarDrive[];
   stage_history?: StageHistoryItem[];
+  schedules?: ScheduleEntry[];
   offers: StudentOfferItem[];
 }
 
@@ -197,6 +214,7 @@ export function StudentDashboard() {
   const appliedDrives = radar.filter((d) => d.application_id !== null);
   const eligibleCount = radar.filter((d) => d.is_eligible).length;
   const stageHistory = data?.stage_history ?? [];
+  const schedules = data?.schedules ?? [];
 
   const filteredRadar = radar.filter((d) => {
     if (radarFilter === "eligible") return d.is_eligible;
@@ -262,7 +280,7 @@ export function StudentDashboard() {
         onChange={setTab}
         items={[
           { id: "radar", label: "Opportunity Radar", count: radar.length },
-          { id: "applications", label: "My Applications & Stages", count: appliedDrives.length },
+          { id: "applications", label: "Applications & Schedule", count: appliedDrives.length },
           { id: "offers", label: "Official Offers", count: offers.length },
         ]}
       />
@@ -355,48 +373,79 @@ export function StudentDashboard() {
       )}
 
       {tab === "applications" && (
-        <Card className="overflow-hidden">
-          {appliedDrives.length === 0 ? (
-            <EmptyState title="No applications submitted yet" description="Apply to an eligible open drive on the Opportunity Radar tab to track recruitment stages here." />
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {appliedDrives.map((d) => {
-                const logs = stageHistory.filter((h) => h.applicationId === d.application_id);
-                return (
-                  <div key={d.drive_id} className="p-4 space-y-2.5">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
-                        <div className="font-medium text-slate-900">
-                          {d.company_name} &mdash; {d.title}
-                        </div>
-                        <div className="text-xs text-slate-500">
-                          Current Stage: {d.current_stage_name ?? "Registered"}
-                        </div>
-                      </div>
-                      <Badge tone={d.application_status === "selected" ? "success" : d.application_status === "rejected" ? "danger" : "info"}>
-                        {formatLabel(d.application_status)}
-                      </Badge>
-                    </div>
-                    {logs.length > 0 && (
-                      <div className="bg-slate-50 rounded-md p-3 border border-slate-200 space-y-1.5">
-                        <div className="text-xs font-medium text-slate-600">Stage History</div>
-                        {logs.map((l) => (
-                          <div key={l.id} className="text-xs text-slate-700 flex flex-wrap justify-between gap-2">
-                            <span>
-                              <span className="font-medium">{l.stageName}</span> &bull; {formatLabel(l.outcome)}
-                              {l.remarks ? ` — ${l.remarks}` : ""}
-                            </span>
-                            <span className="text-slate-400">{formatDateTime(l.createdAt)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+        <div className="space-y-6">
+          <Card className="overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200">
+              <h2 className="text-sm font-semibold text-slate-900">Upcoming Interviews &amp; Assessments ({schedules.length})</h2>
             </div>
-          )}
-        </Card>
+            {schedules.length === 0 ? (
+              <div className="p-4 text-xs text-slate-500">No interview or assessment slots assigned yet.</div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {schedules.map(({ schedule: s, companyName, driveTitle }) => (
+                  <div key={s.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div className="font-medium text-slate-900">
+                        {companyName} &mdash; {s.title} ({driveTitle})
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {formatLabel(s.slotType)} &bull; {formatDateTime(s.scheduledStart)} &bull; {formatLabel(s.mode)}
+                        {s.locationOrLink ? ` (${s.locationOrLink})` : ""}
+                        {s.interviewerName ? ` • ${s.interviewerName}` : ""}
+                      </div>
+                    </div>
+                    <Badge tone={s.status === "completed" ? "success" : s.status === "cancelled" ? "danger" : "info"}>
+                      {formatLabel(s.status)}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card className="overflow-hidden">
+            {appliedDrives.length === 0 ? (
+              <EmptyState title="No applications submitted yet" description="Apply to an eligible open drive on the Opportunity Radar tab to track recruitment stages here." />
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {appliedDrives.map((d) => {
+                  const logs = stageHistory.filter((h) => h.applicationId === d.application_id);
+                  return (
+                    <div key={d.drive_id} className="p-4 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <div className="font-medium text-slate-900">
+                            {d.company_name} &mdash; {d.title}
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            Current Stage: {d.current_stage_name ?? "Registered"}
+                          </div>
+                        </div>
+                        <Badge tone={d.application_status === "selected" ? "success" : d.application_status === "rejected" ? "danger" : "info"}>
+                          {formatLabel(d.application_status)}
+                        </Badge>
+                      </div>
+                      {logs.length > 0 && (
+                        <div className="bg-slate-50 rounded-md p-3 border border-slate-200 space-y-1.5">
+                          <div className="text-xs font-medium text-slate-600">Stage History</div>
+                          {logs.map((l) => (
+                            <div key={l.id} className="text-xs text-slate-700 flex flex-wrap justify-between gap-2">
+                              <span>
+                                <span className="font-medium">{l.stageName}</span> &bull; {formatLabel(l.outcome)}
+                                {l.remarks ? ` — ${l.remarks}` : ""}
+                              </span>
+                              <span className="text-slate-400">{formatDateTime(l.createdAt)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+        </div>
       )}
 
       {tab === "offers" && (

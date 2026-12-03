@@ -1,5 +1,6 @@
 import { Briefcase } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { DriveSchedulePanel, type ScheduleItem } from "../../components/DriveSchedulePanel.js";
 import {
   Badge,
   Button,
@@ -59,6 +60,7 @@ export function RecruiterDashboard() {
   const [selectedDriveId, setSelectedDriveId] = useState<string | null>(null);
   const [stages, setStages] = useState<DriveStage[]>([]);
   const [applicants, setApplicants] = useState<DriveApplicant[]>([]);
+  const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [loadingDrive, setLoadingDrive] = useState(false);
 
@@ -86,11 +88,15 @@ export function RecruiterDashboard() {
       setSelectedDriveId(driveId);
       setSelectedAppIds([]);
       try {
-        const res = await apiRequest<{ data: { stages: DriveStage[]; applicants: DriveApplicant[] } }>(
-          `/api/v1/applications/drives/${driveId}`
-        );
+        const [res, schedRes] = await Promise.all([
+          apiRequest<{ data: { stages: DriveStage[]; applicants: DriveApplicant[] } }>(
+            `/api/v1/applications/drives/${driveId}`
+          ),
+          apiRequest<{ data: ScheduleItem[] }>(`/api/v1/schedules/drives/${driveId}`),
+        ]);
         setStages(res.data.stages);
         setApplicants(res.data.applicants);
+        setSchedules(schedRes.data);
         setTargetStageId((prev) => prev || res.data.stages[0]?.id || "");
       } catch (err) {
         showError(err, "Failed to load drive applicants.");
@@ -430,6 +436,21 @@ export function RecruiterDashboard() {
               </form>
             </div>
           )}
+
+          <div className="p-4">
+            <DriveSchedulePanel
+              driveId={activeDrive.drive_id}
+              canSchedule={activeDrive.can_schedule_interviews}
+              schedules={schedules}
+              applicants={applicants}
+              stages={stages}
+              busy={busy}
+              setBusy={setBusy}
+              onSuccess={showNotice}
+              onError={showError}
+              onReload={() => loadDriveApplicants(activeDrive.drive_id)}
+            />
+          </div>
         </Card>
       )}
     </WorkspaceLayout>

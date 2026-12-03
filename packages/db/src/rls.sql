@@ -29,6 +29,7 @@ DECLARE
     'application_stage_history',
     'offers',
     'offer_status_history',
+    'drive_schedules',
     'file_metadata',
     'file_access_logs',
     'audit_logs'

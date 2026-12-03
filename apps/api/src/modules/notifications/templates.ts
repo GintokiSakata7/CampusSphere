@@ -241,3 +241,56 @@ export function buildOfferReleasedEmail(input: {
   });
   return { subject, ...content };
 }
+
+export function buildScheduleAssignedEmail(input: {
+  collegeName: string;
+  studentName: string;
+  companyName: string;
+  driveTitle: string;
+  slotType: string;
+  title: string;
+  whenText: string;
+  modeText: string;
+  portalUrl: string;
+}) {
+  const subject = `${input.slotType === "assessment" ? "Assessment" : "Interview"} Scheduled: ${input.companyName} (${input.title})`;
+  const content = renderInvitationShell({
+    eyebrow: `${input.collegeName} • Campus Recruitment Schedule`,
+    heading: `${input.slotType === "assessment" ? "Assessment" : "Interview"} scheduled with ${input.companyName}`,
+    badgeText: input.slotType.toUpperCase(),
+    intro: `Hello ${input.studentName}, an interview/assessment slot has been scheduled for your application to ${input.companyName} (${input.driveTitle}).`,
+    details: [
+      { label: "Session", value: input.title },
+      { label: "Schedule", value: input.whenText },
+      { label: "Mode / Venue", value: input.modeText },
+    ],
+    ctaLabel: "View Schedule on CampusBridge",
+    ctaUrl: input.portalUrl,
+    expiryNote: "Please arrive or join 10 minutes before the scheduled start time.",
+  });
+  return { subject, ...content };
+}
+
+export function buildOwnershipTransferEmail(input: {
+  collegeName: string;
+  fromTpoName: string;
+  targetTpoName: string;
+  staffUrl: string;
+}) {
+  const subject = `Action Required: Primary TPO Ownership Transfer — ${input.collegeName}`;
+  const content = renderInvitationShell({
+    eyebrow: `${input.collegeName} • Institutional Governance`,
+    heading: "Confirm Primary TPO Ownership Transfer",
+    badgeText: "Requires Password Confirmation",
+    intro: `Hello ${input.targetTpoName}, ${input.fromTpoName} has initiated a transfer of Primary TPO ownership for ${input.collegeName} to your account. Review and accept using the transfer code on your Staff & Coordinators page.`,
+    details: [
+      { label: "Institution", value: input.collegeName },
+      { label: "Initiated By", value: input.fromTpoName },
+      { label: "Recipient", value: input.targetTpoName },
+    ],
+    ctaLabel: "Review on Staff & Coordinators",
+    ctaUrl: input.staffUrl,
+    expiryNote: "This ownership transfer request expires in 24 hours.",
+  });
+  return { subject, ...content };
+}

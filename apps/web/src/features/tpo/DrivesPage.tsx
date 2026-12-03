@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { DriveSchedulePanel, type ScheduleItem } from "../../components/DriveSchedulePanel.js";
 import {
   Badge,
   Button,
@@ -86,11 +87,15 @@ export function DrivesPage() {
   const [selectedDrive, setSelectedDrive] = useState<DriveRow | null>(null);
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [applicants, setApplicants] = useState<ApplicantRow[]>([]);
+  const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
   const [targetStageId, setTargetStageId] = useState("");
   const [stageOutcome, setStageOutcome] = useState<"passed" | "failed" | "on_hold">("passed");
 
   const [assignRecruiterId, setAssignRecruiterId] = useState("");
+  const [canUpdateStages, setCanUpdateStages] = useState(true);
+  const [canScheduleInterviews, setCanScheduleInterviews] = useState(true);
+  const [canExportApplicants, setCanExportApplicants] = useState(false);
   const [acadYearId, setAcadYearId] = useState("");
   const [companyId, setCompanyId] = useState("");
 
@@ -176,11 +181,16 @@ export function DrivesPage() {
     setShowCancelForm(false);
     setShowOfferConfirm(false);
     setApplicants([]);
+    setSchedules([]);
     setSelectedAppIds([]);
     setTargetStageId(d.stages[0]?.id ?? "");
     try {
-      const appRes = await apiRequest<{ data: { applicants: ApplicantRow[] } }>(`/api/v1/applications/drives/${d.id}`);
+      const [appRes, schedRes] = await Promise.all([
+        apiRequest<{ data: { applicants: ApplicantRow[] } }>(`/api/v1/applications/drives/${d.id}`),
+        apiRequest<{ data: ScheduleItem[] }>(`/api/v1/schedules/drives/${d.id}`),
+      ]);
       setApplicants(appRes.data.applicants);
+      setSchedules(schedRes.data);
     } catch {
       // ignore if none
     }
@@ -287,7 +297,12 @@ export function DrivesPage() {
     try {
       await apiRequest(`/api/v1/drives/${selectedDrive.id}/recruiters`, {
         method: "POST",
-        body: JSON.stringify({ recruiter_id: assignRecruiterId, can_update_stages: true }),
+        body: JSON.stringify({
+          recruiter_id: assignRecruiterId,
+          can_update_stages: canUpdateStages,
+          can_schedule_interviews: canScheduleInterviews,
+          can_export_applicants: canExportApplicants,
+        }),
       });
       showNotice("Recruiter assigned to drive.");
       setAssignRecruiterId("");
@@ -624,29 +639,53 @@ export function DrivesPage() {
                 </form>
               )}
 
-              <div className="flex flex-wrap items-end gap-2 bg-slate-50 p-3.5 rounded-md border border-slate-200">
-                <div className="flex-1 min-w-52">
-                  <FieldLabel>Assign Authorized Recruiter to Drive</FieldLabel>
-                  <select
-                    value={assignRecruiterId}
-                    onChange={(e) => setAssignRecruiterId(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+              <div className="bg-slate-50 p-3.5 rounded-md border border-slate-200 space-y-2.5">
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="flex-1 min-w-52">
+                    <FieldLabel>Assign Authorized Recruiter to Drive</FieldLabel>
+                    <select
+                      value={assignRecruiterId}
+                      onChange={(e) => setAssignRecruiterId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                    >
+                      <option value="">Select recruiter...</option>
+                      {recruiters.map((r) => (
+                        <option key={r.recruiterId} value={r.recruiterId}>
+                          {r.fullName} ({r.companyName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    disabled={busy !== null || !assignRecruiterId}
+                    onClick={handleAssignRecruiter}
                   >
-                    <option value="">Select recruiter...</option>
-                    {recruiters.map((r) => (
-                      <option key={r.recruiterId} value={r.recruiterId}>
-                        {r.fullName} ({r.companyName})
-                      </option>
-                    ))}
-                  </select>
+                    {busy === "assign" ? "Assigning..." : "Assign Recruiter"}
+                  </Button>
                 </div>
-                <Button
-                  variant="secondary"
-                  disabled={busy !== null || !assignRecruiterId}
-                  onClick={handleAssignRecruiter}
-                >
-                  {busy === "assign" ? "Assigning..." : "Assign Recruiter"}
-                </Button>
+                <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+                  <label className="flex items-center gap-1.5">
+                    <input type="checkbox" checked={canUpdateStages} onChange={(e) => setCanUpdateStages(e.target.checked)} />
+                    Can update stages
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={canScheduleInterviews}
+                      onChange={(e) => setCanScheduleInterviews(e.target.checked)}
+                    />
+                    Can schedule interviews
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={canExportApplicants}
+                      onChange={(e) => setCanExportApplicants(e.target.checked)}
+                    />
+                    Can export applicants
+                  </label>
+                </div>
               </div>
 
               {preview && (
@@ -941,6 +980,19 @@ export function DrivesPage() {
                   </div>
                 )}
               </div>
+
+              <DriveSchedulePanel
+                driveId={selectedDrive.id}
+                canSchedule={true}
+                schedules={schedules}
+                applicants={applicants}
+                stages={selectedDrive.stages}
+                busy={busy}
+                setBusy={setBusy}
+                onSuccess={showNotice}
+                onError={showError}
+                onReload={() => openDrivePanel(selectedDrive)}
+              />
             </Card>
           )}
         </div>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useAuth } from "../../app/AuthContext.js";
 import {
   Badge,
   Button,
@@ -40,16 +41,30 @@ interface OrgOption {
   label?: string;
 }
 
+interface PendingTransfer {
+  id: string;
+  email: string;
+  metadata: { from_membership_id?: string; to_membership_id?: string; target_name?: string };
+  expiresAt: string;
+}
+
 export function StaffPage() {
+  const { session, setSession } = useAuth();
   const [members, setMembers] = useState<StaffMember[]>([]);
   const [pending, setPending] = useState<PendingInvite[]>([]);
+  const [pendingTransfer, setPendingTransfer] = useState<PendingTransfer | null>(null);
   const [departments, setDepartments] = useState<OrgOption[]>([]);
   const [batches, setBatches] = useState<OrgOption[]>([]);
 
-  const [tab, setTab] = useState<"members" | "invite" | "pending">("members");
+  const [tab, setTab] = useState<"members" | "invite" | "pending" | "ownership">("members");
   const [role, setRole] = useState<"tpo" | "coordinator">("coordinator");
   const [scopeType, setScopeType] = useState<"department" | "batch">("department");
   const [scopeTargetId, setScopeTargetId] = useState("");
+
+  const [transferTargetId, setTransferTargetId] = useState("");
+  const [transferPassword, setTransferPassword] = useState("");
+  const [acceptToken, setAcceptToken] = useState("");
+  const [acceptPassword, setAcceptPassword] = useState("");
 
   const [editingMember, setEditingMember] = useState<StaffMember | null>(null);
   const [editScopeType, setEditScopeType] = useState<"department" | "batch">("department");
@@ -59,13 +74,20 @@ export function StaffPage() {
 
   const load = useCallback(() => {
     Promise.all([
-      apiRequest<{ data: { members: StaffMember[]; pending_invitations: PendingInvite[] } }>("/api/v1/staff"),
+      apiRequest<{
+        data: {
+          members: StaffMember[];
+          pending_invitations: PendingInvite[];
+          pending_ownership_transfer?: PendingTransfer | null;
+        };
+      }>("/api/v1/staff"),
       apiRequest<{ data: OrgOption[] }>("/api/v1/org/departments"),
       apiRequest<{ data: OrgOption[] }>("/api/v1/org/batches"),
     ])
       .then(([s, d, ba]) => {
         setMembers(s.data.members);
         setPending(s.data.pending_invitations);
+        setPendingTransfer(s.data.pending_ownership_transfer ?? null);
         setDepartments(d.data);
         setBatches(ba.data);
       })
@@ -144,7 +166,7 @@ export function StaffPage() {
     if (busy || !editingMember || !editScopeTargetId) return;
     setBusy(`scope-${editingMember.membershipId}`);
     try {
-      await apiRequest(`/api/v1/staff/${editingMember.membershipId}/scopes`, {
+      await apiRequest(`/api/v1/staff/coordinators/${editingMember.membershipId}/scopes`, {
         method: "PUT",
         body: JSON.stringify({
           scopes: [
@@ -201,6 +223,61 @@ export function StaffPage() {
     }
   }
 
+  async function handleInitiateTransfer(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !transferTargetId || !transferPassword) return;
+    setBusy("transfer-init");
+    try {
+      const res = await apiRequest<{
+        data: { transfer_token: string; expires_at: string; email_delivery: { status: string } };
+      }>("/api/v1/staff/ownership-transfer/initiate", {
+        method: "POST",
+        body: JSON.stringify({
+          target_membership_id: transferTargetId,
+          current_password: transferPassword,
+        }),
+      });
+      setTransferPassword("");
+      showNotice(
+        `Ownership transfer initiated (email ${res.data.email_delivery.status}). Transfer Code: ${res.data.transfer_token}`
+      );
+      load();
+    } catch (err) {
+      showError(err, "Failed to initiate ownership transfer.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleAcceptTransfer(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !acceptToken || !acceptPassword) return;
+    setBusy("transfer-accept");
+    try {
+      await apiRequest("/api/v1/staff/ownership-transfer/accept", {
+        method: "POST",
+        body: JSON.stringify({
+          token: acceptToken.trim(),
+          password: acceptPassword,
+        }),
+      });
+      if (session?.membership) {
+        setSession({
+          ...session,
+          membership: { ...session.membership, is_primary_owner: true },
+        });
+      }
+      setAcceptToken("");
+      setAcceptPassword("");
+      showNotice("Primary TPO ownership transferred to your account.");
+      load();
+    } catch (err) {
+      showError(err, "Failed to accept ownership transfer.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const scopeChoices = scopeType === "department" ? departments : batches;
   const editChoices = editScopeType === "department" ? departments : batches;
 
@@ -220,6 +297,7 @@ export function StaffPage() {
           { id: "members", label: "Active Staff", count: members.length },
           { id: "invite", label: "Invite Staff Member" },
           { id: "pending", label: "Pending Invitations", count: pending.length },
+          { id: "ownership", label: "Primary Ownership" },
         ]}
       />
 
@@ -441,6 +519,104 @@ export function StaffPage() {
             </ul>
           )}
         </Card>
+      )}
+
+      {tab === "ownership" && (
+        <div className="space-y-6 max-w-xl">
+          {session?.membership?.is_primary_owner ? (
+            <Card className="p-6 space-y-4">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">Transfer Primary TPO Ownership</h2>
+                <p className="text-sm text-slate-600 mt-1">
+                  Primary ownership cannot be deleted or downgraded directly. Transferring requires your password
+                  re-authentication and confirmation from the receiving Additional TPO.
+                </p>
+              </div>
+              {pendingTransfer && (
+                <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  Pending transfer to {pendingTransfer.email} (expires {formatDate(pendingTransfer.expiresAt)}).
+                </div>
+              )}
+              {members.filter((m) => m.role === "tpo" && !m.isPrimaryOwner && m.status === "active").length === 0 ? (
+                <p className="text-sm text-slate-500">
+                  Invite and activate an Additional TPO first before transferring primary ownership.
+                </p>
+              ) : (
+                <form onSubmit={handleInitiateTransfer} className="space-y-3">
+                  <div>
+                    <FieldLabel>Target Additional TPO</FieldLabel>
+                    <select
+                      required
+                      value={transferTargetId}
+                      onChange={(e) => setTransferTargetId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                    >
+                      <option value="">Select Additional TPO...</option>
+                      {members
+                        .filter((m) => m.role === "tpo" && !m.isPrimaryOwner && m.status === "active")
+                        .map((m) => (
+                          <option key={m.membershipId} value={m.membershipId}>
+                            {m.fullName} ({m.email})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <FieldLabel>Verify Your Current Password</FieldLabel>
+                    <Input
+                      type="password"
+                      required
+                      value={transferPassword}
+                      onChange={(e) => setTransferPassword(e.target.value)}
+                      placeholder="Enter current Primary TPO password"
+                    />
+                  </div>
+                  <Button type="submit" disabled={busy !== null || !transferTargetId}>
+                    {busy === "transfer-init" ? "Initiating..." : "Initiate Ownership Transfer"}
+                  </Button>
+                </form>
+              )}
+            </Card>
+          ) : (
+            <Card className="p-6 space-y-4">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">Accept Primary TPO Ownership</h2>
+                <p className="text-sm text-slate-600 mt-1">
+                  If the current Primary TPO initiated a transfer to your account, enter the transfer code and your
+                  password to complete the atomic swap.
+                </p>
+              </div>
+              {pendingTransfer ? (
+                <form onSubmit={handleAcceptTransfer} className="space-y-3">
+                  <div>
+                    <FieldLabel>Transfer Code</FieldLabel>
+                    <Input
+                      required
+                      value={acceptToken}
+                      onChange={(e) => setAcceptToken(e.target.value)}
+                      placeholder="Paste single-use transfer code"
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel>Verify Your Account Password</FieldLabel>
+                    <Input
+                      type="password"
+                      required
+                      value={acceptPassword}
+                      onChange={(e) => setAcceptPassword(e.target.value)}
+                      placeholder="Enter your password"
+                    />
+                  </div>
+                  <Button type="submit" disabled={busy !== null}>
+                    {busy === "transfer-accept" ? "Accepting..." : "Accept Primary Ownership"}
+                  </Button>
+                </form>
+              ) : (
+                <p className="text-sm text-slate-500">No pending ownership transfer request for this college.</p>
+              )}
+            </Card>
+          )}
+        </div>
       )}
     </WorkspaceLayout>
   );

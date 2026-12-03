@@ -226,6 +226,42 @@ export const RespondOfferSchema = z.object({
   reason: z.string().trim().max(500).optional(),
 });
 
+export const DriveScheduleCreateSchema = z
+  .object({
+    application_id: z.string().uuid(),
+    drive_stage_id: z.string().uuid().optional(),
+    slot_type: z.enum(["assessment", "interview"]).default("interview"),
+    title: z.string().trim().min(2).max(160),
+    scheduled_start: z.string(),
+    scheduled_end: z.string(),
+    mode: z.enum(["in_person", "online"]).default("in_person"),
+    location_or_link: z.string().trim().max(500).optional(),
+    interviewer_name: z.string().trim().max(160).optional(),
+  })
+  .refine((v) => !Number.isNaN(Date.parse(v.scheduled_start)) && !Number.isNaN(Date.parse(v.scheduled_end)), {
+    message: "Invalid schedule timestamp.",
+  })
+  .refine((v) => Date.parse(v.scheduled_end) > Date.parse(v.scheduled_start), {
+    message: "End time must be after start time.",
+    path: ["scheduled_end"],
+  });
+
+export const DriveScheduleUpdateSchema = z.object({
+  status: z.enum(["scheduled", "completed", "cancelled", "no_show"]).optional(),
+  feedback: z.string().trim().max(2000).optional(),
+  rating: z.number().int().min(1).max(5).optional(),
+});
+
+export const OwnershipTransferInitiateSchema = z.object({
+  target_membership_id: z.string().uuid(),
+  current_password: z.string().min(8).max(128),
+});
+
+export const OwnershipTransferAcceptSchema = z.object({
+  token: z.string().trim().min(16).max(256),
+  password: z.string().min(8).max(128),
+});
+
 export const FileUploadIntentSchema = z.object({
   category: z.enum(["resume", "certificate", "offer_letter", "jd_pdf", "auth_doc", "report_export"]),
   filename: z.string().trim().min(1).max(180),

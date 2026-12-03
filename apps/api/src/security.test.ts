@@ -3,10 +3,14 @@ import {
   ConfirmOffersSchema,
   CsvStudentImportSchema,
   DriveCreateSchema,
+  DriveScheduleCreateSchema,
+  DriveScheduleUpdateSchema,
   EligibilityOverrideSchema,
   InviteRecruiterSchema,
   InviteStaffSchema,
   LoginSchema,
+  OwnershipTransferAcceptSchema,
+  OwnershipTransferInitiateSchema,
   StudentCreateSchema,
   UpdateStudentAcademicsSchema,
   hasPermission,
@@ -291,6 +295,39 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
             active_backlogs: "0",
           },
         ],
+      }).success
+    ).toBe(true);
+
+    expect(
+      DriveScheduleCreateSchema.safeParse({
+        application_id: "00000000-0000-4000-8000-000000000007",
+        slot_type: "interview",
+        title: "Technical Round 1",
+        scheduled_start: "2026-12-10T09:00:00Z",
+        scheduled_end: "2026-12-10T10:00:00Z",
+      }).success
+    ).toBe(true);
+    expect(
+      DriveScheduleCreateSchema.safeParse({
+        application_id: "00000000-0000-4000-8000-000000000007",
+        title: "Invalid Reverse Slot",
+        scheduled_start: "2026-12-10T10:00:00Z",
+        scheduled_end: "2026-12-10T09:00:00Z",
+      }).success
+    ).toBe(false);
+    expect(
+      DriveScheduleUpdateSchema.safeParse({ status: "completed", feedback: "Passed", rating: 5 }).success
+    ).toBe(true);
+    expect(
+      OwnershipTransferInitiateSchema.safeParse({
+        target_membership_id: "00000000-0000-4000-8000-000000000008",
+        current_password: "Password#123",
+      }).success
+    ).toBe(true);
+    expect(
+      OwnershipTransferAcceptSchema.safeParse({
+        token: "abcdefghijklmnopqr",
+        password: "Password#123",
       }).success
     ).toBe(true);
   });

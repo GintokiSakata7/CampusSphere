@@ -1,0 +1,935 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  academicYears,
+  applicationStageHistory,
+  applications,
+  batches,
+  branches,
+  collegeRegistrationRequests,
+  companies,
+  createDatabase,
+  departments,
+  driveEligibilityRules,
+  driveSchedules,
+  driveStages,
+  driveStudentEligibility,
+  drives,
+  eligibilityOverrides,
+  fileMetadata,
+  invitations,
+  offerStatusHistory,
+  offers,
+  platformAuditLogs,
+  platformUsers,
+  recruiterDriveAssignments,
+  recruiters,
+  studentAcademicRecords,
+  studentProfiles,
+  tenants,
+  users,
+  withTenantTx,
+} from "@campusbridge/db";
+import { eq, inArray, like, sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { app } from "./app.js";
+import type { Bindings } from "./env.js";
+import { hashPassword } from "./lib/crypto.js";
+
+function loadDatabaseUrl(): string | null {
+  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const devVarsPath = path.resolve(currentDir, "../.dev.vars");
+  if (!fs.existsSync(devVarsPath)) return null;
+  const line = fs
+    .readFileSync(devVarsPath, "utf8")
+    .split(/\r?\n/)
+    .find((l) => l.startsWith("DATABASE_URL="));
+  if (!line) return null;
+  return line.replace(/^DATABASE_URL=/, "").trim().replace(/^"|"$/g, "");
+}
+
+const dbUrl = loadDatabaseUrl();
+if (!dbUrl) {
+  throw new Error("DATABASE_URL is required in environment or apps/api/.dev.vars to run isolation.integration.test.ts");
+}
+
+const TEST_RUN_ID = `it-${Date.now()}`;
+const PASS = "IntegrationTest#2026";
+
+// Intentionally omit SMTP / Resend keys so external email delivery stays offline (tests TS-15 non-blocking behavior)
+const testEnv: Bindings = {
+  APP_ENV: "test",
+  WEB_ORIGIN: "http://localhost:5173",
+  DATABASE_URL: dbUrl,
+  AUTH_SECRET: "integration-test-auth-secret-32chars",
+};
+
+async function apiJson<T = unknown>(
+  urlPath: string,
+  init: RequestInit = {},
+  token?: string,
+  extraHeaders?: Record<string, string>
+): Promise<{ status: number; body: T }> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      headers.set(k, v);
+    }
+  }
+  const res = await app.request(urlPath, { ...init, headers }, testEnv);
+  const body = (await res.json()) as T;
+  return { status: res.status, body };
+}
+
+describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow Integration", () => {
+  const createdTenantIds: string[] = [];
+  const createdReqAisheCodes: string[] = [];
+
+  let superAdminUserId = "";
+  let superAdminToken = "";
+  let tpoAToken = "";
+  let tpoBToken = "";
+  let addlTpoAToken = "";
+  let addlTpoAMembershipId = "";
+  let coordAToken = "";
+  let studentA1Token = "";
+  let studentA2Token = "";
+  let studentB1Token = "";
+  let recruiterAToken = "";
+
+  let tenantAId = "";
+  let tenantBId = "";
+  let acadYearAId = "";
+  let deptCseId = "";
+  let deptEceId = "";
+  let batchAId = "";
+  let studentA1Id = "";
+  let studentA2Id = "";
+  let companyAId = "";
+  let recruiterAId = "";
+  let driveAId = "";
+  let draftDriveAId = "";
+  let driveAStages: Array<{ id: string; stageName: string }> = [];
+  let appA1Id = "";
+  let fileA1Id = "";
+  let scheduleA1Id = "";
+  let offerA1Id = "";
+
+  beforeAll(async () => {
+    const { client, db } = createDatabase(dbUrl);
+    try {
+      const adminEmail = `${TEST_RUN_ID}_admin@majinstudios.com`;
+      const hash = await hashPassword(PASS);
+      const [adminUser] = await db
+        .insert(users)
+        .values({ email: adminEmail, fullName: "IT Super Admin", passwordHash: hash })
+        .returning();
+      superAdminUserId = adminUser!.id;
+      await db.insert(platformUsers).values({ userId: adminUser!.id, platformRole: "super_admin", isActive: true });
+    } finally {
+      await client.end({ timeout: 2 });
+    }
+
+    const adminLogin = await apiJson<{ data: { token: string } }>("/api/v1/auth/platform/login", {
+      method: "POST",
+      body: JSON.stringify({ email: `${TEST_RUN_ID}_admin@majinstudios.com`, password: PASS }),
+    });
+    expect(adminLogin.status).toBe(200);
+    superAdminToken = adminLogin.body.data.token;
+  });
+
+  afterAll(async () => {
+    const { client, db } = createDatabase(dbUrl);
+    try {
+      for (const tid of createdTenantIds) {
+        await withTenantTx(db, tid, async (tx) => {
+          await tx.delete(offerStatusHistory).where(eq(offerStatusHistory.tenantId, tid));
+          await tx.delete(offers).where(eq(offers.tenantId, tid));
+          await tx.delete(driveSchedules).where(eq(driveSchedules.tenantId, tid));
+          await tx.delete(applicationStageHistory).where(eq(applicationStageHistory.tenantId, tid));
+          await tx.delete(applications).where(eq(applications.tenantId, tid));
+          await tx.delete(eligibilityOverrides).where(eq(eligibilityOverrides.tenantId, tid));
+          await tx.delete(driveStudentEligibility).where(eq(driveStudentEligibility.tenantId, tid));
+          await tx.delete(driveEligibilityRules).where(eq(driveEligibilityRules.tenantId, tid));
+          await tx.delete(driveStages).where(eq(driveStages.tenantId, tid));
+          await tx.delete(recruiterDriveAssignments).where(eq(recruiterDriveAssignments.tenantId, tid));
+          await tx.delete(drives).where(eq(drives.tenantId, tid));
+          await tx.delete(recruiters).where(eq(recruiters.tenantId, tid));
+          await tx.delete(companies).where(eq(companies.tenantId, tid));
+          await tx.delete(studentAcademicRecords).where(eq(studentAcademicRecords.tenantId, tid));
+          await tx.delete(studentProfiles).where(eq(studentProfiles.tenantId, tid));
+          await tx.delete(fileMetadata).where(eq(fileMetadata.tenantId, tid));
+          await tx.delete(batches).where(eq(batches.tenantId, tid));
+          await tx.delete(branches).where(eq(branches.tenantId, tid));
+          await tx.delete(departments).where(eq(departments.tenantId, tid));
+          await tx.delete(academicYears).where(eq(academicYears.tenantId, tid));
+          await tx.delete(invitations).where(eq(invitations.tenantId, tid));
+        });
+        await db.delete(tenants).where(eq(tenants.id, tid));
+      }
+      if (createdReqAisheCodes.length > 0) {
+        await db
+          .delete(collegeRegistrationRequests)
+          .where(inArray(collegeRegistrationRequests.aisheCode, createdReqAisheCodes));
+      }
+      if (superAdminUserId) {
+        await db.delete(platformAuditLogs).where(eq(platformAuditLogs.actorUserId, superAdminUserId));
+      }
+      await db.delete(users).where(like(users.email, `${TEST_RUN_ID}%`));
+    } finally {
+      await client.end({ timeout: 2 });
+    }
+  });
+
+  it("TS-01: onboard and atomically provision College A & College B, rejecting duplicate AISHE codes", async () => {
+    const aisheA = `AISHE-${TEST_RUN_ID}-A`;
+    const aisheB = `AISHE-${TEST_RUN_ID}-B`;
+    createdReqAisheCodes.push(aisheA, aisheB);
+
+    const reqA = await apiJson<{ data: { id: string } }>("/api/v1/platform/college-requests", {
+      method: "POST",
+      body: JSON.stringify({
+        college_name: `Alpha Engineering ${TEST_RUN_ID}`,
+        aishe_code: aisheA,
+        official_domain: `${TEST_RUN_ID}-alpha.edu.in`,
+        city: "Hyderabad",
+        state: "Telangana",
+        tpo_name: "Primary TPO Alpha",
+        tpo_email: `${TEST_RUN_ID}_tpo_a@alpha.edu.in`,
+        tpo_phone: "9876543210",
+      }),
+    });
+    expect(reqA.status).toBe(201);
+
+    const dupAishe = await apiJson("/api/v1/platform/college-requests", {
+      method: "POST",
+      body: JSON.stringify({
+        college_name: "Duplicate College",
+        aishe_code: aisheA,
+        official_domain: `${TEST_RUN_ID}-dup.edu.in`,
+        city: "Pune",
+        state: "Maharashtra",
+        tpo_name: "Dup TPO",
+        tpo_email: `${TEST_RUN_ID}_dup@dup.edu.in`,
+        tpo_phone: "9876543211",
+      }),
+    });
+    expect(dupAishe.status).toBe(409);
+
+    const reqB = await apiJson<{ data: { id: string } }>("/api/v1/platform/college-requests", {
+      method: "POST",
+      body: JSON.stringify({
+        college_name: `Beta Tech ${TEST_RUN_ID}`,
+        aishe_code: aisheB,
+        official_domain: `${TEST_RUN_ID}-beta.edu.in`,
+        city: "Bengaluru",
+        state: "Karnataka",
+        tpo_name: "Primary TPO Beta",
+        tpo_email: `${TEST_RUN_ID}_tpo_b@beta.edu.in`,
+        tpo_phone: "9876543212",
+      }),
+    });
+    expect(reqB.status).toBe(201);
+
+    const appA = await apiJson<{ data: { tenant: { id: string }; activation_path: string } }>(
+      `/api/v1/platform/college-requests/${reqA.body.data.id}/approve`,
+      { method: "POST" },
+      superAdminToken
+    );
+    expect(appA.status).toBe(200);
+    tenantAId = appA.body.data.tenant.id;
+    createdTenantIds.push(tenantAId);
+    const tokenA = new URL(`http://x${appA.body.data.activation_path}`).searchParams.get("token")!;
+
+    const appB = await apiJson<{ data: { tenant: { id: string }; activation_path: string } }>(
+      `/api/v1/platform/college-requests/${reqB.body.data.id}/approve`,
+      { method: "POST" },
+      superAdminToken
+    );
+    expect(appB.status).toBe(200);
+    tenantBId = appB.body.data.tenant.id;
+    createdTenantIds.push(tenantBId);
+    const tokenB = new URL(`http://x${appB.body.data.activation_path}`).searchParams.get("token")!;
+
+    const actA = await apiJson<{ data: { token: string } }>("/api/v1/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({ token: tokenA, password: PASS }),
+    });
+    expect(actA.status).toBe(200);
+    tpoAToken = actA.body.data.token;
+
+    const actB = await apiJson<{ data: { token: string } }>("/api/v1/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({ token: tokenB, password: PASS }),
+    });
+    expect(actB.status).toBe(200);
+    tpoBToken = actB.body.data.token;
+  });
+
+  it("provisions org hierarchy, scoped staff, students, companies, and recruiter in College A & B", async () => {
+    const yearA = await apiJson<{ data: { id: string } }>(
+      "/api/v1/org/academic-years",
+      { method: "POST", body: JSON.stringify({ label: "2026-27", starts_on: "2026-06-01", ends_on: "2027-05-31" }) },
+      tpoAToken
+    );
+    expect(yearA.status).toBe(201);
+    acadYearAId = yearA.body.data.id;
+
+    const cseA = await apiJson<{ data: { id: string } }>(
+      "/api/v1/org/departments",
+      { method: "POST", body: JSON.stringify({ code: "CSE", name: "Computer Science" }) },
+      tpoAToken
+    );
+    expect(cseA.status).toBe(201);
+    deptCseId = cseA.body.data.id;
+
+    const eceA = await apiJson<{ data: { id: string } }>(
+      "/api/v1/org/departments",
+      { method: "POST", body: JSON.stringify({ code: "ECE", name: "Electronics" }) },
+      tpoAToken
+    );
+    expect(eceA.status).toBe(201);
+    deptEceId = eceA.body.data.id;
+
+    const batchA = await apiJson<{ data: { id: string } }>(
+      "/api/v1/org/batches",
+      {
+        method: "POST",
+        body: JSON.stringify({ academic_year_id: acadYearAId, graduation_year: 2027, label: "Batch 2027" }),
+      },
+      tpoAToken
+    );
+    expect(batchA.status).toBe(201);
+    batchAId = batchA.body.data.id;
+
+    const invAddl = await apiJson<{ data: { activation_path: string } }>(
+      "/api/v1/staff/invite",
+      {
+        method: "POST",
+        body: JSON.stringify({ email: `${TEST_RUN_ID}_tpo2@alpha.edu.in`, full_name: "Addl TPO", role: "tpo" }),
+      },
+      tpoAToken
+    );
+    expect(invAddl.status).toBe(201);
+    const actAddl = await apiJson<{ data: { token: string; membership: { id: string } } }>("/api/v1/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({
+        token: new URL(`http://x${invAddl.body.data.activation_path}`).searchParams.get("token"),
+        password: PASS,
+      }),
+    });
+    expect(actAddl.status).toBe(200);
+    addlTpoAToken = actAddl.body.data.token;
+    addlTpoAMembershipId = actAddl.body.data.membership.id;
+
+    const invCoord = await apiJson<{ data: { activation_path: string } }>(
+      "/api/v1/staff/invite",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          email: `${TEST_RUN_ID}_coord_cse@alpha.edu.in`,
+          full_name: "CSE Coord",
+          role: "coordinator",
+          scopes: [{ scope_type: "department", department_id: deptCseId }],
+        }),
+      },
+      tpoAToken
+    );
+    expect(invCoord.status).toBe(201);
+    const actCoord = await apiJson<{ data: { token: string } }>("/api/v1/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({
+        token: new URL(`http://x${invCoord.body.data.activation_path}`).searchParams.get("token"),
+        password: PASS,
+      }),
+    });
+    expect(actCoord.status).toBe(200);
+    coordAToken = actCoord.body.data.token;
+
+    const s1 = await apiJson<{ data: { profile: { id: string }; activation_path: string } }>(
+      "/api/v1/students",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          roll_number: "23CS01",
+          full_name: "Eligible Alice",
+          email: `${TEST_RUN_ID}_s1@alpha.edu.in`,
+          department_id: deptCseId,
+          batch_id: batchAId,
+          current_cgpa: 8.75,
+          active_backlogs: 0,
+        }),
+      },
+      tpoAToken
+    );
+    expect(s1.status).toBe(201);
+    studentA1Id = s1.body.data.profile.id;
+    const actS1 = await apiJson<{ data: { token: string } }>("/api/v1/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({
+        token: new URL(`http://x${s1.body.data.activation_path}`).searchParams.get("token"),
+        password: PASS,
+      }),
+    });
+    studentA1Token = actS1.body.data.token;
+
+    const s2 = await apiJson<{ data: { profile: { id: string }; activation_path: string } }>(
+      "/api/v1/students",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          roll_number: "23EC01",
+          full_name: "Ineligible Bob",
+          email: `${TEST_RUN_ID}_s2@alpha.edu.in`,
+          department_id: deptEceId,
+          batch_id: batchAId,
+          current_cgpa: 6.1,
+          active_backlogs: 2,
+        }),
+      },
+      tpoAToken
+    );
+    expect(s2.status).toBe(201);
+    studentA2Id = s2.body.data.profile.id;
+    const actS2 = await apiJson<{ data: { token: string } }>("/api/v1/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({
+        token: new URL(`http://x${s2.body.data.activation_path}`).searchParams.get("token"),
+        password: PASS,
+      }),
+    });
+    studentA2Token = actS2.body.data.token;
+
+    // Seed an active resume metadata record directly for Student A1
+    const { client, db } = createDatabase(dbUrl);
+    try {
+      await withTenantTx(db, tenantAId, async (tx) => {
+        const [stuRow] = await tx
+          .select({ userId: studentProfiles.userId })
+          .from(studentProfiles)
+          .where(eq(studentProfiles.id, studentA1Id));
+        const [meta] = await tx
+          .insert(fileMetadata)
+          .values({
+            tenantId: tenantAId,
+            ownerUserId: stuRow!.userId,
+            category: "resume",
+            r2ObjectKey: `tenants/${tenantAId}/resumes/${TEST_RUN_ID}.pdf`,
+            originalFilename: "alice_resume.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 1024,
+            uploadStatus: "active",
+          })
+          .returning();
+        fileA1Id = meta!.id;
+        await tx
+          .update(studentProfiles)
+          .set({ primaryResumeFileId: fileA1Id })
+          .where(eq(studentProfiles.id, studentA1Id));
+      });
+    } finally {
+      await client.end({ timeout: 2 });
+    }
+
+    // College B student
+    const yB = await apiJson<{ data: { id: string } }>(
+      "/api/v1/org/academic-years",
+      { method: "POST", body: JSON.stringify({ label: "2026-27", starts_on: "2026-06-01", ends_on: "2027-05-31" }) },
+      tpoBToken
+    );
+    const dB = await apiJson<{ data: { id: string } }>(
+      "/api/v1/org/departments",
+      { method: "POST", body: JSON.stringify({ code: "CSE", name: "CSE Beta" }) },
+      tpoBToken
+    );
+    const bB = await apiJson<{ data: { id: string } }>(
+      "/api/v1/org/batches",
+      {
+        method: "POST",
+        body: JSON.stringify({ academic_year_id: yB.body.data.id, graduation_year: 2027, label: "Beta 2027" }),
+      },
+      tpoBToken
+    );
+    const sB = await apiJson<{ data: { activation_path: string } }>(
+      "/api/v1/students",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          roll_number: "23B01",
+          full_name: "Beta Student",
+          email: `${TEST_RUN_ID}_sb@beta.edu.in`,
+          department_id: dB.body.data.id,
+          batch_id: bB.body.data.id,
+          current_cgpa: 8.5,
+        }),
+      },
+      tpoBToken
+    );
+    const actSB = await apiJson<{ data: { token: string } }>("/api/v1/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({
+        token: new URL(`http://x${sB.body.data.activation_path}`).searchParams.get("token"),
+        password: PASS,
+      }),
+    });
+    studentB1Token = actSB.body.data.token;
+
+    // Company A & Recruiter A
+    const comp = await apiJson<{ data: { id: string } }>(
+      "/api/v1/companies",
+      { method: "POST", body: JSON.stringify({ name: `Acme ${TEST_RUN_ID}`, tier: "Product" }) },
+      tpoAToken
+    );
+    expect(comp.status).toBe(201);
+    companyAId = comp.body.data.id;
+
+    const rec = await apiJson<{ data: { invitation: { id: string }; activation_path: string } }>(
+      "/api/v1/companies/recruiters/invite",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          company_id: companyAId,
+          email: `${TEST_RUN_ID}_hr@acme.com`,
+          full_name: "HR Acme",
+          designation: "Lead",
+        }),
+      },
+      tpoAToken
+    );
+    expect(rec.status).toBe(201);
+    const actRec = await apiJson<{ data: { token: string } }>("/api/v1/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({
+        token: new URL(`http://x${rec.body.data.activation_path}`).searchParams.get("token"),
+        password: PASS,
+      }),
+    });
+    expect(actRec.status).toBe(200);
+    recruiterAToken = actRec.body.data.token;
+
+    const recList = await apiJson<{ data: Array<{ recruiterId: string; email: string }> }>(
+      "/api/v1/companies/recruiters",
+      {},
+      tpoAToken
+    );
+    expect(recList.status).toBe(200);
+    recruiterAId = recList.body.data.find((r) => r.email === `${TEST_RUN_ID}_hr@acme.com`)!.recruiterId;
+  });
+
+  it("TS-02 & TS-03: blocks cross-tenant lookups, spoofed X-Tenant-ID headers, and peer file access", async () => {
+    // Spoofed X-Tenant-ID pointing to College A using College B TPO session
+    const spoofed = await apiJson(
+      `/api/v1/students/${studentA1Id}`,
+      {},
+      tpoBToken,
+      { "X-Tenant-ID": tenantAId }
+    );
+    expect(spoofed.status).toBe(403);
+
+    // Direct lookup of College A student from College B TPO
+    const crossStudent = await apiJson(`/api/v1/students/${studentA1Id}`, {}, tpoBToken);
+    expect(crossStudent.status).toBe(404);
+
+    // Direct PostgreSQL FORCE RLS isolation check using a NOBYPASSRLS role inside a transaction
+    const { client, db } = createDatabase(dbUrl);
+    try {
+      await db.transaction(async (tx) => {
+        const rlsFlags = await tx.execute(
+          sql`SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname IN ('student_profiles', 'drives', 'applications', 'offers', 'drive_schedules')`
+        );
+        for (const r of rlsFlags) {
+          expect(r.relrowsecurity).toBe(true);
+          expect(r.relforcerowsecurity).toBe(true);
+        }
+
+        await tx.execute(sql`DO $$ BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cb_rls_probe') THEN
+            CREATE ROLE cb_rls_probe NOLOGIN NOBYPASSRLS;
+          END IF;
+          EXECUTE format('GRANT cb_rls_probe TO %I', current_user);
+        END $$`);
+        await tx.execute(sql`GRANT SELECT ON student_profiles TO cb_rls_probe`);
+        await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${tenantBId}, true)`);
+        await tx.execute(sql`SET LOCAL ROLE cb_rls_probe`);
+
+        // Unfiltered query without explicit tenant_id predicate must still return 0 rows due to FORCE RLS
+        const rows = await tx.select({ id: studentProfiles.id }).from(studentProfiles).where(eq(studentProfiles.id, studentA1Id));
+        expect(rows.length).toBe(0);
+
+        await tx.execute(sql`RESET ROLE`);
+        await tx.execute(sql`REVOKE ALL ON student_profiles FROM cb_rls_probe`);
+        await tx.execute(sql`DO $$ BEGIN
+          EXECUTE format('REVOKE cb_rls_probe FROM %I', current_user);
+        END $$`);
+        await tx.execute(sql`DROP ROLE IF EXISTS cb_rls_probe`);
+      });
+    } finally {
+      await client.end({ timeout: 2 });
+    }
+
+    // Cross-tenant & peer file download checks
+    const crossFile = await apiJson(`/api/v1/files/${fileA1Id}/download-url`, {}, tpoBToken);
+    expect(crossFile.status).toBe(404);
+
+    const peerFile = await apiJson(`/api/v1/files/${fileA1Id}/download-url`, {}, studentA2Token);
+    expect(peerFile.status).toBe(403);
+
+    const crossStudentFile = await apiJson(`/api/v1/files/${fileA1Id}/download-url`, {}, studentB1Token);
+    expect(crossStudentFile.status).toBe(404);
+  });
+
+  it("TS-04: protects Primary TPO ownership and executes atomic re-authenticated ownership transfer", async () => {
+    const tpoList = await apiJson<{ data: { members: Array<{ membershipId: string; isPrimaryOwner: boolean }> } }>(
+      "/api/v1/staff",
+      {},
+      tpoAToken
+    );
+    const primaryMember = tpoList.body.data.members.find((m) => m.isPrimaryOwner)!;
+
+    // Additional TPO cannot suspend Primary TPO
+    const suspendPrimary = await apiJson(
+      `/api/v1/staff/${primaryMember.membershipId}/status`,
+      { method: "PATCH", body: JSON.stringify({ status: "suspended" }) },
+      addlTpoAToken
+    );
+    expect(suspendPrimary.status).toBe(403);
+
+    // Additional TPO cannot initiate transfer
+    const unauthTransfer = await apiJson(
+      "/api/v1/staff/ownership-transfer/initiate",
+      {
+        method: "POST",
+        body: JSON.stringify({ target_membership_id: addlTpoAMembershipId, current_password: PASS }),
+      },
+      addlTpoAToken
+    );
+    expect(unauthTransfer.status).toBe(403);
+
+    // Wrong password rejected
+    const badPass = await apiJson(
+      "/api/v1/staff/ownership-transfer/initiate",
+      {
+        method: "POST",
+        body: JSON.stringify({ target_membership_id: addlTpoAMembershipId, current_password: "WrongPassword#1" }),
+      },
+      tpoAToken
+    );
+    expect(badPass.status).toBe(401);
+
+    // Valid transfer initiated + accepted atomically
+    const initTransfer = await apiJson<{ data: { transfer_token: string } }>(
+      "/api/v1/staff/ownership-transfer/initiate",
+      {
+        method: "POST",
+        body: JSON.stringify({ target_membership_id: addlTpoAMembershipId, current_password: PASS }),
+      },
+      tpoAToken
+    );
+    expect(initTransfer.status).toBe(201);
+
+    const acceptTransfer = await apiJson<{ data: { transferred: boolean; is_primary_owner: boolean } }>(
+      "/api/v1/staff/ownership-transfer/accept",
+      {
+        method: "POST",
+        body: JSON.stringify({ token: initTransfer.body.data.transfer_token, password: PASS }),
+      },
+      addlTpoAToken
+    );
+    expect(acceptTransfer.status).toBe(200);
+    expect(acceptTransfer.body.data.is_primary_owner).toBe(true);
+
+    // Transfer back to original TPO A so subsequent tests treat tpoAToken as Primary TPO
+    const revertInit = await apiJson<{ data: { transfer_token: string } }>(
+      "/api/v1/staff/ownership-transfer/initiate",
+      {
+        method: "POST",
+        body: JSON.stringify({ target_membership_id: primaryMember.membershipId, current_password: PASS }),
+      },
+      addlTpoAToken
+    );
+    expect(revertInit.status).toBe(201);
+    const revertAccept = await apiJson(
+      "/api/v1/staff/ownership-transfer/accept",
+      {
+        method: "POST",
+        body: JSON.stringify({ token: revertInit.body.data.transfer_token, password: PASS }),
+      },
+      tpoAToken
+    );
+    expect(revertAccept.status).toBe(200);
+  });
+
+  it("TS-05 & TS-06: enforces Coordinator scope isolation and Student private isolation", async () => {
+    const coordStudents = await apiJson<{ data: Array<{ id: string }> }>("/api/v1/students", {}, coordAToken);
+    expect(coordStudents.status).toBe(200);
+    expect(coordStudents.body.data.some((s) => s.id === studentA1Id)).toBe(true);
+    expect(coordStudents.body.data.some((s) => s.id === studentA2Id)).toBe(false);
+
+    // Coordinator A (CSE) cannot inspect ECE Student A2 or add ECE student
+    const outOfScopeRead = await apiJson(`/api/v1/students/${studentA2Id}`, {}, coordAToken);
+    expect(outOfScopeRead.status).toBe(403);
+
+    const outOfScopeCreate = await apiJson(
+      "/api/v1/students",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          roll_number: "23EC99",
+          full_name: "Out Of Scope",
+          email: `${TEST_RUN_ID}_oos@alpha.edu.in`,
+          department_id: deptEceId,
+          batch_id: batchAId,
+          current_cgpa: 8.0,
+        }),
+      },
+      coordAToken
+    );
+    expect(outOfScopeCreate.status).toBe(403);
+
+    // Student A2 cannot inspect Student A1 profile
+    const peerProfile = await apiJson(`/api/v1/students/${studentA1Id}`, {}, studentA2Token);
+    expect(peerProfile.status).toBe(403);
+  });
+
+  it("TS-07..TS-11 & TS-15: drive lifecycle, eligibility override, apply/duplicate/stage/schedule/offer boundaries", async () => {
+    const driveRes = await apiJson<{ data: { drive: { id: string }; stages: Array<{ id: string; stageName: string }> } }>(
+      "/api/v1/drives",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          company_id: companyAId,
+          academic_year_id: acadYearAId,
+          title: "SDE 2027",
+          min_cgpa: 7.5,
+          max_active_backlogs: 0,
+          require_resume: true,
+        }),
+      },
+      tpoAToken
+    );
+    expect(driveRes.status).toBe(201);
+    driveAId = driveRes.body.data.drive.id;
+    driveAStages = driveRes.body.data.stages;
+
+    const draftRes = await apiJson<{ data: { drive: { id: string } } }>(
+      "/api/v1/drives",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          company_id: companyAId,
+          academic_year_id: acadYearAId,
+          title: "Unpublished Draft Drive",
+          min_cgpa: 0,
+          require_resume: false,
+        }),
+      },
+      tpoAToken
+    );
+    draftDriveAId = draftRes.body.data.drive.id;
+
+    // TS-08: Applying to draft drive rejected with 409
+    const applyDraft = await apiJson(`/api/v1/applications/drives/${draftDriveAId}/apply`, { method: "POST" }, studentA1Token);
+    expect(applyDraft.status).toBe(409);
+
+    // TS-15: Publish commits cleanly even with offline SMTP (emails skipped)
+    const pub = await apiJson<{ data: { drive: { status: string }; eligible_count: number; emails_sent: number } }>(
+      `/api/v1/drives/${driveAId}/publish`,
+      { method: "POST" },
+      tpoAToken
+    );
+    expect(pub.status).toBe(200);
+    expect(pub.body.data.drive.status).toBe("registration_open");
+    expect(pub.body.data.eligible_count).toBe(1);
+    expect(pub.body.data.emails_sent).toBe(0);
+
+    // TS-09: Ineligible student A2 gets 422 ELIGIBILITY_FAILED with exact unmet reasons
+    const ineligApply = await apiJson<{ error: { code: string; details: { unmet_reasons: string[] } } }>(
+      `/api/v1/applications/drives/${driveAId}/apply`,
+      { method: "POST" },
+      studentA2Token
+    );
+    expect(ineligApply.status).toBe(422);
+    expect(ineligApply.body.error.details.unmet_reasons.some((r) => r.includes("CGPA"))).toBe(true);
+
+    // Blank override reason rejected (422)
+    const blankOverride = await apiJson(
+      `/api/v1/drives/${driveAId}/eligibility/overrides`,
+      { method: "POST", body: JSON.stringify({ student_id: studentA2Id, override_type: "force_eligible", reason: "ok" }) },
+      tpoAToken
+    );
+    expect(blankOverride.status).toBe(422);
+
+    // TPO force_eligible override allows Student A2
+    const validOverride = await apiJson(
+      `/api/v1/drives/${driveAId}/eligibility/overrides`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          student_id: studentA2Id,
+          override_type: "force_eligible",
+          reason: "Dean approved backlog revaluation",
+        }),
+      },
+      tpoAToken
+    );
+    expect(validOverride.status).toBe(201);
+
+    // TS-10: Eligible Student A1 applies once (201); duplicate rejected (409)
+    const apply1 = await apiJson<{ data: { id: string } }>(
+      `/api/v1/applications/drives/${driveAId}/apply`,
+      { method: "POST" },
+      studentA1Token
+    );
+    expect(apply1.status).toBe(201);
+    appA1Id = apply1.body.data.id;
+
+    const dupApply = await apiJson(`/api/v1/applications/drives/${driveAId}/apply`, { method: "POST" }, studentA1Token);
+    expect(dupApply.status).toBe(409);
+
+    // TS-07 & interview scheduling permission enforcement
+    // Unassigned recruiter cannot inspect drive
+    const unassignGet = await apiJson(`/api/v1/applications/drives/${driveAId}`, {}, recruiterAToken);
+    expect(unassignGet.status).toBe(403);
+
+    // Assign recruiter WITHOUT can_schedule_interviews
+    const assign1 = await apiJson(
+      `/api/v1/drives/${driveAId}/recruiters`,
+      {
+        method: "POST",
+        body: JSON.stringify({ recruiter_id: recruiterAId, can_update_stages: true, can_schedule_interviews: false }),
+      },
+      tpoAToken
+    );
+    expect(assign1.status).toBe(201);
+
+    const forbiddenSched = await apiJson(
+      `/api/v1/schedules/drives/${driveAId}`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          application_id: appA1Id,
+          slot_type: "interview",
+          title: "Unauthorized Round",
+          scheduled_start: "2026-12-10T09:00:00Z",
+          scheduled_end: "2026-12-10T10:00:00Z",
+        }),
+      },
+      recruiterAToken
+    );
+    expect(forbiddenSched.status).toBe(403);
+
+    // Grant can_schedule_interviews -> Recruiter schedules Technical Interview
+    await apiJson(
+      `/api/v1/drives/${driveAId}/recruiters`,
+      {
+        method: "POST",
+        body: JSON.stringify({ recruiter_id: recruiterAId, can_update_stages: true, can_schedule_interviews: true }),
+      },
+      tpoAToken
+    );
+    const createdSched = await apiJson<{ data: { id: string } }>(
+      `/api/v1/schedules/drives/${driveAId}`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          application_id: appA1Id,
+          drive_stage_id: driveAStages[2]?.id,
+          slot_type: "interview",
+          title: "Technical Round 1",
+          scheduled_start: "2026-12-10T09:00:00Z",
+          scheduled_end: "2026-12-10T10:00:00Z",
+          mode: "online",
+          location_or_link: "https://meet.example.com/r1",
+        }),
+      },
+      recruiterAToken
+    );
+    expect(createdSched.status).toBe(201);
+    scheduleA1Id = createdSched.body.data.id;
+
+    // Student A1 sees scheduled slot; Student A2 sees none
+    const mySched1 = await apiJson<{ data: Array<{ schedule: { id: string } }> }>("/api/v1/schedules/me", {}, studentA1Token);
+    expect(mySched1.status).toBe(200);
+    expect(mySched1.body.data.some((s) => s.schedule.id === scheduleA1Id)).toBe(true);
+
+    const mySched2 = await apiJson<{ data: unknown[] }>("/api/v1/schedules/me", {}, studentA2Token);
+    expect(mySched2.body.data.length).toBe(0);
+
+    // TS-11: Stage progression preserves append-only stage history
+    const stageAdv = await apiJson(
+      `/api/v1/applications/drives/${driveAId}/stages/advance`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          application_ids: [appA1Id],
+          target_stage_id: driveAStages[2]!.id,
+          outcome: "passed",
+          remarks: "Strong algorithms",
+        }),
+      },
+      recruiterAToken
+    );
+    expect(stageAdv.status).toBe(200);
+
+    // Recruiter submits provisional shortlist, CANNOT confirm official offers
+    const provSubmit = await apiJson(
+      `/api/v1/offers/drives/${driveAId}/submit-results`,
+      { method: "POST", body: JSON.stringify({ selected_application_ids: [appA1Id], notes: "Selected" }) },
+      recruiterAToken
+    );
+    expect(provSubmit.status).toBe(200);
+
+    const recConfirmDenied = await apiJson(
+      `/api/v1/offers/drives/${driveAId}/confirm`,
+      { method: "POST", body: JSON.stringify({ application_ids: [appA1Id], offer_type: "fte" }) },
+      recruiterAToken
+    );
+    expect(recConfirmDenied.status).toBe(403);
+
+    // TPO confirms official offer -> Student A1 sees & accepts offer -> placementStatus & offer_status_history updated
+    const tpoConfirm = await apiJson<{ data: { confirmed_count: number } }>(
+      `/api/v1/offers/drives/${driveAId}/confirm`,
+      {
+        method: "POST",
+        body: JSON.stringify({ application_ids: [appA1Id], offer_type: "fte", ctc_amount: 1400000 }),
+      },
+      tpoAToken
+    );
+    expect(tpoConfirm.status).toBe(201);
+    expect(tpoConfirm.body.data.confirmed_count).toBe(1);
+
+    const studentOffers = await apiJson<{ data: Array<{ offer: { id: string; status: string } }> }>(
+      "/api/v1/offers/me",
+      {},
+      studentA1Token
+    );
+    expect(studentOffers.status).toBe(200);
+    offerA1Id = studentOffers.body.data[0]!.offer.id;
+
+    const acceptOffer = await apiJson<{ data: { status: string } }>(
+      `/api/v1/offers/${offerA1Id}/respond`,
+      { method: "POST", body: JSON.stringify({ decision: "accepted" }) },
+      studentA1Token
+    );
+    expect(acceptOffer.status).toBe(200);
+    expect(acceptOffer.body.data.status).toBe("accepted");
+
+    const studentDash = await apiJson<{
+      data: {
+        profile: { placement_status: string };
+        stage_history: Array<{ stageName: string; outcome: string }>;
+      };
+    }>("/api/v1/dashboards/student", {}, studentA1Token);
+    expect(studentDash.status).toBe(200);
+    expect(studentDash.body.data.profile.placement_status).toBe("placed_fte");
+    expect(studentDash.body.data.stage_history.length).toBeGreaterThanOrEqual(2);
+  });
+});

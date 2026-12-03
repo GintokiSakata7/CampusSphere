@@ -8,6 +8,7 @@ import {
   companies,
   departments,
   driveEligibilityRules,
+  driveSchedules,
   driveStages,
   drives,
   eligibilityOverrides,
@@ -290,6 +291,29 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
             .orderBy(desc(applicationStageHistory.createdAt))
         : [];
 
+    const mySchedules =
+      myApps.length > 0
+        ? await tx
+            .select({
+              schedule: driveSchedules,
+              driveTitle: drives.title,
+              companyName: companies.name,
+            })
+            .from(driveSchedules)
+            .innerJoin(drives, eq(driveSchedules.driveId, drives.id))
+            .innerJoin(companies, eq(drives.companyId, companies.id))
+            .where(
+              and(
+                eq(driveSchedules.tenantId, actor.tenantId!),
+                inArray(
+                  driveSchedules.applicationId,
+                  myApps.map((a) => a.id)
+                )
+              )
+            )
+            .orderBy(asc(driveSchedules.scheduledStart))
+        : [];
+
     const stages = await tx
       .select()
       .from(driveStages)
@@ -382,6 +406,7 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       radar,
       applications: myApps,
       stage_history: stageHistoryRows,
+      schedules: mySchedules,
       offers: myOffers,
     };
   });

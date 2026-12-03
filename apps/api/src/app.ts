@@ -14,6 +14,7 @@ import { filesRouter } from "./modules/files/routes.js";
 import { offersRouter } from "./modules/offers/routes.js";
 import { orgRouter } from "./modules/org/routes.js";
 import { platformRouter } from "./modules/platform/routes.js";
+import { schedulesRouter } from "./modules/schedules/routes.js";
 import { staffRouter } from "./modules/staff/routes.js";
 import { studentsRouter } from "./modules/students/routes.js";
 import type { AppEnv } from "./types.js";
@@ -82,6 +83,7 @@ v1.route("/companies", companiesRouter);
 v1.route("/drives", drivesRouter);
 v1.route("/applications", applicationsRouter);
 v1.route("/offers", offersRouter);
+v1.route("/schedules", schedulesRouter);
 v1.route("/files", filesRouter);
 v1.route("/dashboards", dashboardsRouter);
 

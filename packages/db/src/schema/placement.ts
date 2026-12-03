@@ -386,3 +386,50 @@ export const offerStatusHistory = pgTable(
     index("idx_osh_tenant_offer_created").on(t.tenantId, t.offerId, t.createdAt),
   ]
 );
+
+export const driveSchedules = pgTable(
+  "drive_schedules",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    driveId: uuid("drive_id").notNull(),
+    driveStageId: uuid("drive_stage_id"),
+    applicationId: uuid("application_id").notNull(),
+    slotType: varchar("slot_type", { length: 30 }).notNull().default("interview"),
+    title: text("title").notNull(),
+    scheduledStart: timestamp("scheduled_start", { withTimezone: true }).notNull(),
+    scheduledEnd: timestamp("scheduled_end", { withTimezone: true }).notNull(),
+    mode: varchar("mode", { length: 20 }).notNull().default("in_person"),
+    locationOrLink: text("location_or_link"),
+    interviewerName: text("interviewer_name"),
+    status: varchar("status", { length: 20 }).notNull().default("scheduled"),
+    feedback: text("feedback"),
+    rating: smallint("rating"),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.tenantId, t.driveId],
+      foreignColumns: [drives.tenantId, drives.id],
+      name: "fk_ds_tenant_drive",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.driveStageId],
+      foreignColumns: [driveStages.tenantId, driveStages.id],
+      name: "fk_ds_tenant_stage",
+    }).onDelete("set null"),
+    foreignKey({
+      columns: [t.tenantId, t.applicationId],
+      foreignColumns: [applications.tenantId, applications.id],
+      name: "fk_ds_tenant_app",
+    }).onDelete("cascade"),
+    unique("uq_ds_tenant_id").on(t.tenantId, t.id),
+    index("idx_ds_tenant_drive_start").on(t.tenantId, t.driveId, t.scheduledStart),
+    index("idx_ds_tenant_app").on(t.tenantId, t.applicationId),
+  ]
+);

@@ -28,11 +28,15 @@ app.use(
   "/api/*",
   cors({
     origin: (origin, context) => {
-      const allowedOrigin = context.env.WEB_ORIGIN ?? "http://localhost:5173";
-      return origin === allowedOrigin ? origin : "";
+      const rawOrigin: string = context.env.WEB_ORIGIN ?? "http://localhost:5173";
+      const allowed = rawOrigin
+        .split(",")
+        .map((s: string) => s.trim())
+        .filter(Boolean);
+      return origin && allowed.includes(origin) ? origin : "";
     },
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization", "Idempotency-Key", "X-CSRF-Token", "X-Tenant-ID"],
+    allowHeaders: ["Content-Type", "Authorization", "Idempotency-Key", "X-CSRF-Token", "X-Tenant-ID", "X-Portal"],
     credentials: true,
     maxAge: 600,
   })

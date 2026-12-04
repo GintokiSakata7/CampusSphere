@@ -2,6 +2,7 @@ import {
   coordinatorScopes,
   invitations,
   platformUsers,
+  recruiterDriveAssignments,
   recruiters,
   sessions,
   tenantMemberships,
@@ -32,6 +33,8 @@ interface InvitationMetadata {
   full_name?: string;
   company_id?: string;
   designation?: string;
+  invite_date?: string | null;
+  auto_assign_drive_ids?: string[];
   scopes?: Array<{
     scope_type: string;
     department_id?: string | null;
@@ -454,6 +457,7 @@ authRouter.post("/invitations/accept", async (c) => {
         )
         .limit(1);
 
+      let recruiterId = existingRecruiter?.id;
       if (existingRecruiter) {
         await tx
           .update(recruiters)
@@ -463,12 +467,32 @@ authRouter.post("/invitations/accept", async (c) => {
           })
           .where(and(eq(recruiters.tenantId, inv.invitation.tenantId), eq(recruiters.id, existingRecruiter.id)));
       } else {
-        await tx.insert(recruiters).values({
-          tenantId: inv.invitation.tenantId,
-          membershipId: membership!.id,
-          companyId: meta.company_id,
-          designation: meta.designation ?? null,
-        });
+        const [insertedRec] = await tx
+          .insert(recruiters)
+          .values({
+            tenantId: inv.invitation.tenantId,
+            membershipId: membership!.id,
+            companyId: meta.company_id,
+            designation: meta.designation ?? null,
+          })
+          .returning({ id: recruiters.id });
+        recruiterId = insertedRec?.id;
+      }
+
+      if (recruiterId && Array.isArray(meta.auto_assign_drive_ids) && meta.auto_assign_drive_ids.length > 0) {
+        for (const autoDriveId of meta.auto_assign_drive_ids) {
+          await tx
+            .insert(recruiterDriveAssignments)
+            .values({
+              tenantId: inv.invitation.tenantId,
+              recruiterId,
+              driveId: autoDriveId,
+              canUpdateStages: true,
+              canScheduleInterviews: true,
+              canExportApplicants: false,
+            })
+            .onConflictDoNothing();
+        }
       }
     }
 

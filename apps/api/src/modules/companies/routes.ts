@@ -16,7 +16,7 @@ import {
   InviteRecruiterSchema,
   hasPermission,
 } from "@campusbridge/shared";
-import { and, count, desc, eq, isNull } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { generateOpaqueToken, sha256Hex } from "../../lib/crypto.js";
 import { jsonError } from "../../lib/http.js";
@@ -182,6 +182,19 @@ companiesRouter.post("/recruiters/invite", requirePermission("recruiters:authori
       }
     }
 
+    let validAutoDriveIds: string[] = [];
+    if (input.auto_assign_drive_ids.length > 0) {
+      const uniqueIds = [...new Set(input.auto_assign_drive_ids)];
+      const matchedDrives = await tx
+        .select({ id: drives.id })
+        .from(drives)
+        .where(and(eq(drives.tenantId, actor.tenantId!), inArray(drives.id, uniqueIds)));
+      if (matchedDrives.length !== uniqueIds.length) {
+        return { error: "invalid_drives" as const };
+      }
+      validAutoDriveIds = uniqueIds;
+    }
+
     await tx
       .delete(invitations)
       .where(
@@ -207,6 +220,8 @@ companiesRouter.post("/recruiters/invite", requirePermission("recruiters:authori
           full_name: input.full_name,
           company_id: company.id,
           designation: input.designation ?? null,
+          invite_date: input.invite_date ?? null,
+          auto_assign_drive_ids: validAutoDriveIds,
         },
         expiresAt,
         invitedBy: actor.userId,
@@ -219,7 +234,12 @@ companiesRouter.post("/recruiters/invite", requirePermission("recruiters:authori
       action: "recruiter.authorized",
       resourceType: "invitation",
       resourceId: inv!.id,
-      newState: { email: input.email, companyId: company.id },
+      newState: {
+        email: input.email,
+        companyId: company.id,
+        inviteDate: input.invite_date ?? null,
+        autoAssignCount: validAutoDriveIds.length,
+      },
       requestId: c.get("requestId"),
     });
 
@@ -234,6 +254,9 @@ companiesRouter.post("/recruiters/invite", requirePermission("recruiters:authori
 
   if (created.error === "company_not_found") {
     return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Company not found in this institution.");
+  }
+  if (created.error === "invalid_drives") {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "One or more selected drives do not belong to this institution.");
   }
   if (created.error === "role_conflict") {
     return jsonError(

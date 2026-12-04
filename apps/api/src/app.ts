@@ -10,6 +10,7 @@ import { authRouter } from "./modules/auth/routes.js";
 import { companiesRouter } from "./modules/companies/routes.js";
 import { dashboardsRouter } from "./modules/dashboards/routes.js";
 import { drivesRouter } from "./modules/drives/routes.js";
+import { announcementsRouter, mockTestsRouter } from "./modules/engagement/routes.js";
 import { filesRouter } from "./modules/files/routes.js";
 import { offersRouter } from "./modules/offers/routes.js";
 import { orgRouter } from "./modules/org/routes.js";
@@ -84,6 +85,8 @@ v1.route("/drives", drivesRouter);
 v1.route("/applications", applicationsRouter);
 v1.route("/offers", offersRouter);
 v1.route("/schedules", schedulesRouter);
+v1.route("/announcements", announcementsRouter);
+v1.route("/mock-tests", mockTestsRouter);
 v1.route("/files", filesRouter);
 v1.route("/dashboards", dashboardsRouter);
 

@@ -25,6 +25,7 @@ import { requireAuth } from "../../middleware/auth.js";
 import { isStudentInCoordinatorScopes, requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
+import { evaluateDriveCohort } from "../drives/service.js";
 
 export const applicationsRouter = new Hono<AppEnv>();
 
@@ -322,13 +323,81 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
     const scoped =
       actor.role === "coordinator" ? rows.filter((r) => isStudentInCoordinatorScopes(r, scopes)) : rows;
 
+    const applicants = scoped.map((r) => ({
+      ...r,
+      current_stage_name: r.currentStageId ? stageMap.get(r.currentStageId)?.stageName ?? null : null,
+    }));
+
+    // Staff (TPO & scoped Coordinators) can also see eligible-but-not-registered and ineligible cohort breakdowns.
+    // External recruiters MUST NEVER see unapplied students.
+    let notRegistered: Array<{
+      studentId: string;
+      rollNumber: string;
+      fullName: string;
+      email: string;
+      branchCode: string;
+      batchLabel: string;
+      currentCgpa: number;
+      activeBacklogs: number;
+      placementStatus: string;
+      hasPrimaryResume: boolean;
+    }> = [];
+    let ineligibleStudents: Array<{
+      studentId: string;
+      rollNumber: string;
+      fullName: string;
+      email: string;
+      branchCode: string;
+      batchLabel: string;
+      currentCgpa: number;
+      activeBacklogs: number;
+      placementStatus: string;
+      unmetReasons: string[];
+    }> = [];
+
+    if (actor.role === "tpo" || actor.role === "coordinator") {
+      const evaluated = await evaluateDriveCohort(tx, actor.tenantId!, driveId);
+      const cohort =
+        actor.role === "coordinator" ? evaluated.filter((s) => isStudentInCoordinatorScopes(s, scopes)) : evaluated;
+      const appliedIds = new Set(rows.filter((a) => a.status !== "withdrawn").map((a) => a.studentId));
+
+      notRegistered = cohort
+        .filter((s) => s.evaluation.isEligible && !appliedIds.has(s.studentId))
+        .map((s) => ({
+          studentId: s.studentId,
+          rollNumber: s.rollNumber,
+          fullName: s.fullName,
+          email: s.email,
+          branchCode: s.branchCode,
+          batchLabel: s.batchLabel,
+          currentCgpa: s.currentCgpa,
+          activeBacklogs: s.activeBacklogs,
+          placementStatus: s.placementStatus,
+          hasPrimaryResume: s.hasPrimaryResume,
+        }));
+
+      ineligibleStudents = cohort
+        .filter((s) => !s.evaluation.isEligible && !appliedIds.has(s.studentId))
+        .map((s) => ({
+          studentId: s.studentId,
+          rollNumber: s.rollNumber,
+          fullName: s.fullName,
+          email: s.email,
+          branchCode: s.branchCode,
+          batchLabel: s.batchLabel,
+          currentCgpa: s.currentCgpa,
+          activeBacklogs: s.activeBacklogs,
+          placementStatus: s.placementStatus,
+          unmetReasons: s.evaluation.unmetReasons,
+        }));
+    }
+
     return {
       error: null,
       stages,
-      applicants: scoped.map((r) => ({
-        ...r,
-        current_stage_name: r.currentStageId ? stageMap.get(r.currentStageId)?.stageName ?? null : null,
-      })),
+      applicants,
+      not_registered: notRegistered,
+      ineligible_students: ineligibleStudents,
     };
   });
 
@@ -336,7 +405,18 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
     return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "You are not assigned to this drive.");
   }
 
-  return c.json({ data: { stages: result.stages, applicants: result.applicants } });
+  return c.json({
+    data: {
+      stages: result.stages,
+      applicants: result.applicants,
+      ...(actor.role === "recruiter"
+        ? {}
+        : {
+            not_registered: result.not_registered,
+            ineligible_students: result.ineligible_students,
+          }),
+    },
+  });
 });
 
 applicationsRouter.post("/drives/:driveId/stages/advance", async (c) => {

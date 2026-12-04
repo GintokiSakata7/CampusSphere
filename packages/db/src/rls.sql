@@ -30,6 +30,9 @@ DECLARE
     'offers',
     'offer_status_history',
     'drive_schedules',
+    'announcements',
+    'mock_tests',
+    'mock_test_attempts',
     'file_metadata',
     'file_access_logs',
     'audit_logs'

@@ -21,8 +21,14 @@ export interface EvaluatedStudentRow {
   rollNumber: string;
   fullName: string;
   email: string;
+  departmentId: string;
+  branchId: string;
+  batchId: string;
+  classSection: string | null;
   branchCode: string;
   batchLabel: string;
+  placementStatus: string;
+  hasPrimaryResume: boolean;
   currentCgpa: number;
   activeBacklogs: number;
   evaluation: EligibilityEvaluation;
@@ -62,8 +68,10 @@ export async function evaluateDriveCohort(
     .select({
       studentId: studentProfiles.id,
       rollNumber: studentProfiles.rollNumber,
+      departmentId: studentProfiles.departmentId,
       branchId: studentProfiles.branchId,
       batchId: studentProfiles.batchId,
+      classSection: studentProfiles.classSection,
       academicStatus: studentProfiles.academicStatus,
       participationStatus: studentProfiles.participationStatus,
       placementStatus: studentProfiles.placementStatus,
@@ -112,8 +120,14 @@ export async function evaluateDriveCohort(
       rollNumber: s.rollNumber,
       fullName: s.fullName,
       email: s.email,
+      departmentId: s.departmentId,
+      branchId: s.branchId,
+      batchId: s.batchId,
+      classSection: s.classSection,
       branchCode: s.branchCode,
       batchLabel: s.batchLabel,
+      placementStatus: s.placementStatus,
+      hasPrimaryResume: Boolean(s.primaryResumeFileId),
       currentCgpa: cgpa,
       activeBacklogs: backlogs,
       evaluation,

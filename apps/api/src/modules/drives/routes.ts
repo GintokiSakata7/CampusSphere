@@ -1,6 +1,7 @@
 import {
   academicYears,
   applications,
+  applicationStageHistory,
   batches,
   branches,
   companies,
@@ -20,10 +21,12 @@ import {
   API_ERROR_CODES,
   AssignRecruiterDriveSchema,
   DriveCreateSchema,
+  DriveStageInputSchema,
+  DriveStageReorderSchema,
   EligibilityOverrideSchema,
   hasPermission,
 } from "@campusbridge/shared";
-import { and, count, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { jsonError } from "../../lib/http.js";
@@ -201,6 +204,7 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
     }
 
     const regEnd = input.registration_end_at ? new Date(input.registration_end_at) : null;
+    const parsedDriveDate = input.drive_date ? new Date(input.drive_date) : null;
 
     const [drive] = await tx
       .insert(drives)
@@ -217,8 +221,11 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
         location: input.location ?? null,
         vacancyCount: input.vacancy_count ?? null,
         jdMarkdown: input.jd_markdown ?? null,
+        requiredSkills: input.required_skills,
+        compensationDetails: input.compensation_details ?? null,
+        driveDate: parsedDriveDate && !Number.isNaN(parsedDriveDate.getTime()) ? parsedDriveDate : null,
         status: "draft",
-        registrationEndAt: regEnd,
+        registrationEndAt: regEnd && !Number.isNaN(regEnd.getTime()) ? regEnd : null,
         allowWithdrawal: input.allow_withdrawal,
         createdBy: actor.userId,
       })
@@ -635,4 +642,222 @@ drivesRouter.post("/:id/cancel", requirePermission("drives:manage"), async (c) =
   }
 
   return c.json({ data: updated });
+});
+
+async function assertCanManageDriveStages(
+  tx: Parameters<Parameters<typeof withTenantTx>[2]>[0],
+  actor: NonNullable<AppEnv["Variables"]["actor"]>,
+  driveId: string
+): Promise<"ok" | "not_found" | "forbidden"> {
+  const [drive] = await tx
+    .select({ id: drives.id })
+    .from(drives)
+    .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+    .limit(1);
+  if (!drive) return "not_found";
+
+  if (hasPermission(actor, "drives:manage")) return "ok";
+
+  if (actor.role === "recruiter" && actor.membershipId) {
+    const [rec] = await tx
+      .select({ id: recruiters.id })
+      .from(recruiters)
+      .where(and(eq(recruiters.tenantId, actor.tenantId!), eq(recruiters.membershipId, actor.membershipId)))
+      .limit(1);
+    if (!rec) return "forbidden";
+
+    const [assign] = await tx
+      .select({ canUpdateStages: recruiterDriveAssignments.canUpdateStages })
+      .from(recruiterDriveAssignments)
+      .where(
+        and(
+          eq(recruiterDriveAssignments.tenantId, actor.tenantId!),
+          eq(recruiterDriveAssignments.recruiterId, rec.id),
+          eq(recruiterDriveAssignments.driveId, driveId)
+        )
+      )
+      .limit(1);
+    return assign?.canUpdateStages ? "ok" : "forbidden";
+  }
+
+  return "forbidden";
+}
+
+drivesRouter.post("/:id/stages", async (c) => {
+  const driveId = c.req.param("id");
+  const actor = c.get("actor")!;
+  if (!hasPermission(actor, "drives:manage") && actor.role !== "recruiter") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not authorized to create drive rounds.");
+  }
+
+  const raw = await c.req.json().catch(() => null);
+  const parsed = DriveStageInputSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid round payload.", parsed.error.flatten());
+  }
+
+  const db = c.get("db");
+  const input = parsed.data;
+
+  const result = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const access = await assertCanManageDriveStages(tx, actor, driveId);
+    if (access !== "ok") return { error: access };
+
+    const existing = await tx
+      .select({ sequenceOrder: driveStages.sequenceOrder })
+      .from(driveStages)
+      .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId)))
+      .orderBy(asc(driveStages.sequenceOrder));
+
+    const maxOrder = existing.reduce((max, s) => Math.max(max, s.sequenceOrder), 0);
+
+    const [stage] = await tx
+      .insert(driveStages)
+      .values({
+        tenantId: actor.tenantId!,
+        driveId,
+        sequenceOrder: maxOrder + 1,
+        stageName: input.stage_name,
+        stageCategory: input.stage_category,
+        isMandatory: input.is_mandatory,
+      })
+      .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "drive.stage_created",
+      resourceType: "drive_stage",
+      resourceId: stage!.id,
+      newState: { driveId, stageName: stage!.stageName, sequenceOrder: stage!.sequenceOrder },
+      requestId: c.get("requestId"),
+    });
+
+    return { error: null, stage: stage! };
+  });
+
+  if (result.error === "not_found") {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive not found.");
+  }
+  if (result.error === "forbidden") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not authorized to customize rounds for this drive.");
+  }
+
+  return c.json({ data: result.stage }, 201);
+});
+
+drivesRouter.patch("/:id/stages/reorder", async (c) => {
+  const driveId = c.req.param("id");
+  const actor = c.get("actor")!;
+  if (!hasPermission(actor, "drives:manage") && actor.role !== "recruiter") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not authorized to reorder drive rounds.");
+  }
+
+  const raw = await c.req.json().catch(() => null);
+  const parsed = DriveStageReorderSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid stage order payload.", parsed.error.flatten());
+  }
+
+  const uniqueStageIds = [...new Set(parsed.data.stage_ids)];
+  const db = c.get("db");
+
+  const outcome = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const access = await assertCanManageDriveStages(tx, actor, driveId);
+    if (access !== "ok") return { error: access };
+
+    const existing = await tx
+      .select()
+      .from(driveStages)
+      .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId)))
+      .orderBy(asc(driveStages.sequenceOrder));
+
+    if (
+      existing.length !== uniqueStageIds.length ||
+      existing.some((s) => !uniqueStageIds.includes(s.id))
+    ) {
+      return { error: "invalid_stages" as const };
+    }
+
+    for (let i = 0; i < uniqueStageIds.length; i++) {
+      await tx
+        .update(driveStages)
+        .set({ sequenceOrder: -(i + 1) })
+        .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.id, uniqueStageIds[i]!)));
+    }
+    for (let i = 0; i < uniqueStageIds.length; i++) {
+      await tx
+        .update(driveStages)
+        .set({ sequenceOrder: i + 1 })
+        .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.id, uniqueStageIds[i]!)));
+    }
+
+    const updated = await tx
+      .select()
+      .from(driveStages)
+      .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId)))
+      .orderBy(asc(driveStages.sequenceOrder));
+
+    return { error: null, stages: updated };
+  });
+
+  if (outcome.error === "not_found") return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive not found.");
+  if (outcome.error === "forbidden") return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not permitted for this drive.");
+  if (outcome.error === "invalid_stages") {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "stage_ids must match all rounds of this drive.");
+  }
+
+  return c.json({ data: outcome.stages });
+});
+
+drivesRouter.delete("/:id/stages/:stageId", async (c) => {
+  const driveId = c.req.param("id");
+  const stageId = c.req.param("stageId");
+  const actor = c.get("actor")!;
+  if (!hasPermission(actor, "drives:manage") && actor.role !== "recruiter") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not authorized to delete drive rounds.");
+  }
+
+  const db = c.get("db");
+  const outcome = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const access = await assertCanManageDriveStages(tx, actor, driveId);
+    if (access !== "ok") return { error: access };
+
+    const [stage] = await tx
+      .select()
+      .from(driveStages)
+      .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId), eq(driveStages.id, stageId)))
+      .limit(1);
+    if (!stage) return { error: "not_found" as const };
+
+    const [inUseApp] = await tx
+      .select({ id: applications.id })
+      .from(applications)
+      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.currentStageId, stageId)))
+      .limit(1);
+
+    const [inUseHist] = await tx
+      .select({ id: applicationStageHistory.id })
+      .from(applicationStageHistory)
+      .where(and(eq(applicationStageHistory.tenantId, actor.tenantId!), eq(applicationStageHistory.driveStageId, stageId)))
+      .limit(1);
+
+    if (inUseApp || inUseHist) {
+      return { error: "in_use" as const };
+    }
+
+    await tx
+      .delete(driveStages)
+      .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.id, stageId)));
+
+    return { error: null };
+  });
+
+  if (outcome.error === "not_found") return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive stage not found.");
+  if (outcome.error === "forbidden") return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not permitted for this drive.");
+  if (outcome.error === "in_use") {
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, "Cannot remove a round that already has candidate stage history.");
+  }
+
+  return c.json({ data: { deleted: true } });
 });

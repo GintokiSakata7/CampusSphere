@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { DriveSchedulePanel, type ScheduleItem } from "../../components/DriveSchedulePanel.js";
+import { RecruitmentKanbanBoard } from "../../components/RecruitmentKanbanBoard.js";
 import {
   Badge,
   Button,
@@ -30,8 +31,16 @@ interface DriveRow {
   company_name: string;
   jobType: string;
   workMode: string;
+  location: string | null;
   status: string;
+  ctcMin: string | null;
   ctcMax: string | null;
+  stipendMonthly: string | null;
+  compensationDetails: string | null;
+  requiredSkills?: string[];
+  jdMarkdown: string | null;
+  driveDate: string | null;
+  registrationEndAt: string | null;
   applicants_count: number;
   eligible_count: number;
   resultsSubmittedAt: string | null;
@@ -62,9 +71,37 @@ interface ApplicantRow {
   fullName: string;
   email: string;
   status: string;
+  currentStageId: string | null;
   resumeFileId: string | null;
   current_stage_name: string | null;
   currentCgpa: string | null;
+  activeBacklogs: number | null;
+}
+
+interface NotRegisteredStudent {
+  studentId: string;
+  rollNumber: string;
+  fullName: string;
+  email: string;
+  branchCode: string;
+  batchLabel: string;
+  currentCgpa: number;
+  activeBacklogs: number;
+  placementStatus: string;
+  hasPrimaryResume: boolean;
+}
+
+interface IneligibleStudentRow {
+  studentId: string;
+  rollNumber: string;
+  fullName: string;
+  email: string;
+  branchCode: string;
+  batchLabel: string;
+  currentCgpa: number;
+  activeBacklogs: number;
+  placementStatus: string;
+  unmetReasons: string[];
 }
 
 interface SimpleOpt {
@@ -87,7 +124,11 @@ export function DrivesPage() {
   const [selectedDrive, setSelectedDrive] = useState<DriveRow | null>(null);
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [applicants, setApplicants] = useState<ApplicantRow[]>([]);
+  const [notRegistered, setNotRegistered] = useState<NotRegisteredStudent[]>([]);
+  const [ineligibleStudents, setIneligibleStudents] = useState<IneligibleStudentRow[]>([]);
+  const [applicantView, setApplicantView] = useState<"kanban" | "table" | "not_registered" | "ineligible">("kanban");
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
+  const [skillsInput, setSkillsInput] = useState("Data Structures, TypeScript, SQL");
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
   const [targetStageId, setTargetStageId] = useState("");
   const [stageOutcome, setStageOutcome] = useState<"passed" | "failed" | "on_hold">("passed");
@@ -147,6 +188,12 @@ export function DrivesPage() {
     setBusy("create");
     const fd = new FormData(form);
     const deadlineRaw = String(fd.get("registration_end_at") || "");
+    const driveDateRaw = String(fd.get("drive_date") || "");
+    const skills = skillsInput
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 30);
     try {
       await apiRequest("/api/v1/drives", {
         method: "POST",
@@ -155,12 +202,19 @@ export function DrivesPage() {
           academic_year_id: acadYearId,
           title: String(fd.get("title")),
           job_type: String(fd.get("job_type")),
+          work_mode: String(fd.get("work_mode") || "onsite"),
+          ctc_min: fd.get("ctc_min") ? Number(fd.get("ctc_min")) : undefined,
           ctc_max: fd.get("ctc_max") ? Number(fd.get("ctc_max")) : undefined,
+          stipend_monthly: fd.get("stipend_monthly") ? Number(fd.get("stipend_monthly")) : undefined,
+          compensation_details: String(fd.get("compensation_details") || "") || undefined,
           location: String(fd.get("location") || ""),
+          required_skills: skills,
+          jd_markdown: String(fd.get("jd_markdown") || "") || undefined,
           min_cgpa: Number(fd.get("min_cgpa") || 0),
           max_active_backlogs: Number(fd.get("max_active_backlogs") || 0),
           placed_student_policy: String(fd.get("placed_student_policy") || "allow_all"),
           require_resume: fd.get("require_resume") === "on",
+          drive_date: driveDateRaw ? new Date(driveDateRaw).toISOString() : undefined,
           registration_end_at: deadlineRaw ? new Date(deadlineRaw).toISOString() : undefined,
         }),
       });
@@ -181,15 +235,27 @@ export function DrivesPage() {
     setShowCancelForm(false);
     setShowOfferConfirm(false);
     setApplicants([]);
+    setNotRegistered([]);
+    setIneligibleStudents([]);
     setSchedules([]);
     setSelectedAppIds([]);
     setTargetStageId(d.stages[0]?.id ?? "");
     try {
       const [appRes, schedRes] = await Promise.all([
-        apiRequest<{ data: { applicants: ApplicantRow[] } }>(`/api/v1/applications/drives/${d.id}`),
+        apiRequest<{
+          data: {
+            stages: DriveStageRow[];
+            applicants: ApplicantRow[];
+            not_registered?: NotRegisteredStudent[];
+            ineligible_students?: IneligibleStudentRow[];
+          };
+        }>(`/api/v1/applications/drives/${d.id}`),
         apiRequest<{ data: ScheduleItem[] }>(`/api/v1/schedules/drives/${d.id}`),
       ]);
+      setSelectedDrive((cur) => (cur && cur.id === d.id ? { ...cur, stages: appRes.data.stages } : cur));
       setApplicants(appRes.data.applicants);
+      setNotRegistered(appRes.data.not_registered ?? []);
+      setIneligibleStudents(appRes.data.ineligible_students ?? []);
       setSchedules(schedRes.data);
     } catch {
       // ignore if none
@@ -439,21 +505,64 @@ export function DrivesPage() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <FieldLabel>Job Type</FieldLabel>
+                <FieldLabel>Job Variation</FieldLabel>
                 <select name="job_type" className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white">
-                  <option value="full_time">Full Time</option>
+                  <option value="full_time">Full Time (FTE)</option>
                   <option value="internship">Internship</option>
                   <option value="internship_plus_ppo">Intern + PPO</option>
+                  <option value="ppo">Direct PPO</option>
+                  <option value="trainee">Trainee</option>
+                  <option value="contract_to_hire">Contract to Hire</option>
+                  <option value="part_time">Part Time</option>
                 </select>
               </div>
               <div>
-                <FieldLabel>Max CTC (INR)</FieldLabel>
-                <Input name="ctc_max" type="number" placeholder="800000" />
+                <FieldLabel>Work Mode</FieldLabel>
+                <select name="work_mode" className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white">
+                  <option value="onsite">Onsite</option>
+                  <option value="hybrid">Hybrid</option>
+                  <option value="remote">Remote</option>
+                </select>
               </div>
               <div>
                 <FieldLabel>Location</FieldLabel>
                 <Input name="location" placeholder="Bengaluru / Hybrid" />
               </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <FieldLabel>Min CTC (INR)</FieldLabel>
+                <Input name="ctc_min" type="number" min="0" placeholder="600000" />
+              </div>
+              <div>
+                <FieldLabel>Max CTC (INR)</FieldLabel>
+                <Input name="ctc_max" type="number" min="0" placeholder="1200000" />
+              </div>
+              <div>
+                <FieldLabel>Monthly Stipend (INR)</FieldLabel>
+                <Input name="stipend_monthly" type="number" min="0" placeholder="40000" />
+              </div>
+            </div>
+            <div>
+              <FieldLabel>Compensation &amp; Variation Details</FieldLabel>
+              <Input name="compensation_details" placeholder="Stipend + PPO conversion, retention bonus, bond info..." />
+            </div>
+            <div>
+              <FieldLabel>Required Skills (comma-separated)</FieldLabel>
+              <Input
+                value={skillsInput}
+                onChange={(e) => setSkillsInput(e.target.value)}
+                placeholder="React, TypeScript, Node.js, PostgreSQL"
+              />
+            </div>
+            <div>
+              <FieldLabel>Job Description (JD)</FieldLabel>
+              <textarea
+                name="jd_markdown"
+                rows={3}
+                placeholder="Role responsibilities, selection rounds, and expectations..."
+                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
@@ -475,9 +584,15 @@ export function DrivesPage() {
                 </select>
               </div>
             </div>
-            <div>
-              <FieldLabel>Registration Deadline (optional)</FieldLabel>
-              <Input name="registration_end_at" type="datetime-local" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Registration Deadline (optional)</FieldLabel>
+                <Input name="registration_end_at" type="datetime-local" />
+              </div>
+              <div>
+                <FieldLabel>Target Drive Date (optional)</FieldLabel>
+                <Input name="drive_date" type="datetime-local" />
+              </div>
             </div>
             <label className="flex items-center gap-2 text-sm text-slate-700">
               <input type="checkbox" name="require_resume" defaultChecked />
@@ -797,8 +912,60 @@ export function DrivesPage() {
               )}
 
               <div>
+                <div className="mb-4 p-3.5 rounded-md bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="info">{formatLabel(selectedDrive.jobType)}</Badge>
+                    <Badge tone="neutral">{formatLabel(selectedDrive.workMode)}</Badge>
+                    {selectedDrive.ctcMax && <Badge tone="neutral">CTC {formatInr(selectedDrive.ctcMax)}</Badge>}
+                    {selectedDrive.stipendMonthly && (
+                      <Badge tone="neutral">Stipend {formatInr(selectedDrive.stipendMonthly)}/mo</Badge>
+                    )}
+                    {selectedDrive.location && <span className="text-slate-600">{selectedDrive.location}</span>}
+                  </div>
+                  {selectedDrive.compensationDetails && (
+                    <div className="text-slate-700">{selectedDrive.compensationDetails}</div>
+                  )}
+                  {selectedDrive.requiredSkills && selectedDrive.requiredSkills.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-slate-500 font-medium">Skills:</span>
+                      {selectedDrive.requiredSkills.map((sk) => (
+                        <Badge key={sk} tone="info">
+                          {sk}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                  {selectedDrive.jdMarkdown && (
+                    <div className="text-slate-600 whitespace-pre-wrap border-t border-slate-200 pt-2">
+                      {selectedDrive.jdMarkdown}
+                    </div>
+                  )}
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <h3 className="text-sm font-semibold text-slate-900">Applicants ({applicants.length})</h3>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: "kanban", label: `Kanban Rounds (${applicants.length})` },
+                        { id: "table", label: `Registered (${applicants.length})` },
+                        { id: "not_registered", label: `Eligible — Not Registered (${notRegistered.length})` },
+                        { id: "ineligible", label: `Ineligible (${ineligibleStudents.length})` },
+                      ] as const
+                    ).map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setApplicantView(v.id)}
+                        className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition ${
+                          applicantView === v.id
+                            ? "bg-slate-900 text-white"
+                            : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        }`}
+                      >
+                        {v.label}
+                      </button>
+                    ))}
+                  </div>
                   {applicants.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
@@ -914,71 +1081,177 @@ export function DrivesPage() {
                   </form>
                 )}
 
-                {applicants.length === 0 ? (
-                  <EmptyState title="No student applications submitted yet" />
-                ) : (
-                  <div className="overflow-x-auto border border-slate-200 rounded-md">
-                    <table className="w-full text-left text-sm">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-                        <tr>
-                          <th className="px-3 py-2.5 w-8">Sel</th>
-                          <th className="px-3 py-2.5">Roll No</th>
-                          <th className="px-3 py-2.5">Candidate</th>
-                          <th className="px-3 py-2.5">Current Stage</th>
-                          <th className="px-3 py-2.5">Status</th>
-                          <th className="px-3 py-2.5">Resume</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {applicants.map((a) => {
-                          const checked = selectedAppIds.includes(a.applicationId);
-                          return (
-                            <tr key={a.applicationId}>
+                {applicantView === "kanban" && (
+                  <RecruitmentKanbanBoard
+                    driveId={selectedDrive.id}
+                    stages={selectedDrive.stages}
+                    applicants={applicants}
+                    canEditStages={true}
+                    selectedAppIds={selectedAppIds}
+                    onToggleSelect={(appId) =>
+                      setSelectedAppIds((prev) =>
+                        prev.includes(appId) ? prev.filter((id) => id !== appId) : [...prev, appId]
+                      )
+                    }
+                    onOpenResume={handleViewResume}
+                    onRefresh={() => openDrivePanel(selectedDrive)}
+                    onNotice={showNotice}
+                    onError={showError}
+                  />
+                )}
+
+                {applicantView === "table" &&
+                  (applicants.length === 0 ? (
+                    <EmptyState title="No student applications submitted yet" />
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200 rounded-md">
+                      <table className="w-full text-left text-sm">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                          <tr>
+                            <th className="px-3 py-2.5 w-8">Sel</th>
+                            <th className="px-3 py-2.5">Roll No</th>
+                            <th className="px-3 py-2.5">Candidate</th>
+                            <th className="px-3 py-2.5">Current Stage</th>
+                            <th className="px-3 py-2.5">Status</th>
+                            <th className="px-3 py-2.5">Resume</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {applicants.map((a) => {
+                            const checked = selectedAppIds.includes(a.applicationId);
+                            return (
+                              <tr key={a.applicationId}>
+                                <td className="px-3 py-2.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) =>
+                                      setSelectedAppIds((prev) =>
+                                        e.target.checked
+                                          ? [...prev, a.applicationId]
+                                          : prev.filter((id) => id !== a.applicationId)
+                                      )
+                                    }
+                                  />
+                                </td>
+                                <td className="px-3 py-2.5 font-mono text-xs">{a.rollNumber}</td>
+                                <td className="px-3 py-2.5">
+                                  {a.fullName} ({a.currentCgpa ?? "0.00"} CGPA)
+                                </td>
+                                <td className="px-3 py-2.5 text-slate-700">{a.current_stage_name ?? "Registered"}</td>
+                                <td className="px-3 py-2.5">
+                                  <Badge
+                                    tone={a.status === "selected" ? "success" : a.status === "rejected" ? "danger" : "info"}
+                                  >
+                                    {formatLabel(a.status)}
+                                  </Badge>
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  {a.resumeFileId ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleViewResume(a.resumeFileId!)}
+                                      className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                                    >
+                                      View PDF
+                                    </button>
+                                  ) : (
+                                    <span className="text-xs text-slate-400">None</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+
+                {applicantView === "not_registered" &&
+                  (notRegistered.length === 0 ? (
+                    <EmptyState
+                      title="No pending eligible registrations"
+                      description="All currently eligible students have already applied to this drive."
+                    />
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200 rounded-md">
+                      <table className="w-full text-left text-sm">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                          <tr>
+                            <th className="px-3 py-2.5">Roll No</th>
+                            <th className="px-3 py-2.5">Student</th>
+                            <th className="px-3 py-2.5">Cohort</th>
+                            <th className="px-3 py-2.5">CGPA / Backlogs</th>
+                            <th className="px-3 py-2.5">Placement</th>
+                            <th className="px-3 py-2.5">Resume</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {notRegistered.map((s) => (
+                            <tr key={s.studentId}>
+                              <td className="px-3 py-2.5 font-mono text-xs">{s.rollNumber}</td>
                               <td className="px-3 py-2.5">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={(e) =>
-                                    setSelectedAppIds((prev) =>
-                                      e.target.checked
-                                        ? [...prev, a.applicationId]
-                                        : prev.filter((id) => id !== a.applicationId)
-                                    )
-                                  }
-                                />
+                                <div className="font-medium text-slate-900">{s.fullName}</div>
+                                <div className="text-xs text-slate-500">{s.email}</div>
                               </td>
-                              <td className="px-3 py-2.5 font-mono text-xs">{a.rollNumber}</td>
-                              <td className="px-3 py-2.5">
-                                {a.fullName} ({a.currentCgpa ?? "0.00"} CGPA)
+                              <td className="px-3 py-2.5 text-xs text-slate-700">
+                                {s.branchCode} &bull; {s.batchLabel}
                               </td>
-                              <td className="px-3 py-2.5 text-slate-700">{a.current_stage_name ?? "Registered"}</td>
+                              <td className="px-3 py-2.5 tabular-nums text-xs">
+                                {s.currentCgpa.toFixed(2)} &bull; {s.activeBacklogs} backlogs
+                              </td>
                               <td className="px-3 py-2.5">
-                                <Badge
-                                  tone={a.status === "selected" ? "success" : a.status === "rejected" ? "danger" : "info"}
-                                >
-                                  {formatLabel(a.status)}
+                                <Badge tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
+                                  {formatLabel(s.placementStatus)}
                                 </Badge>
                               </td>
                               <td className="px-3 py-2.5">
-                                {a.resumeFileId ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleViewResume(a.resumeFileId!)}
-                                    className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
-                                  >
-                                    View PDF
-                                  </button>
-                                ) : (
-                                  <span className="text-xs text-slate-400">None</span>
-                                )}
+                                <Badge tone={s.hasPrimaryResume ? "success" : "warn"}>
+                                  {s.hasPrimaryResume ? "Uploaded" : "Missing"}
+                                </Badge>
                               </td>
                             </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+
+                {applicantView === "ineligible" &&
+                  (ineligibleStudents.length === 0 ? (
+                    <EmptyState title="No ineligible students for this drive" />
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200 rounded-md">
+                      <table className="w-full text-left text-sm">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                          <tr>
+                            <th className="px-3 py-2.5">Roll No</th>
+                            <th className="px-3 py-2.5">Student</th>
+                            <th className="px-3 py-2.5">CGPA</th>
+                            <th className="px-3 py-2.5">Placement</th>
+                            <th className="px-3 py-2.5">Unmet Criteria</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {ineligibleStudents.map((s) => (
+                            <tr key={s.studentId}>
+                              <td className="px-3 py-2.5 font-mono text-xs">{s.rollNumber}</td>
+                              <td className="px-3 py-2.5">
+                                {s.fullName} ({s.branchCode})
+                              </td>
+                              <td className="px-3 py-2.5 tabular-nums text-xs">{s.currentCgpa.toFixed(2)}</td>
+                              <td className="px-3 py-2.5">
+                                <Badge tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
+                                  {formatLabel(s.placementStatus)}
+                                </Badge>
+                              </td>
+                              <td className="px-3 py-2.5 text-xs text-rose-700">{s.unmetReasons.join("; ")}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
               </div>
 
               <DriveSchedulePanel

@@ -17,6 +17,7 @@ import { OrgSetupPage } from "../features/tpo/OrgSetupPage.js";
 import { StaffPage } from "../features/tpo/StaffPage.js";
 import { StudentsPage } from "../features/tpo/StudentsPage.js";
 import { TpoDashboard } from "../features/tpo/TpoDashboard.js";
+import { TpoEngagementPage } from "../features/tpo/TpoEngagementPage.js";
 
 const queryClient = new QueryClient();
 
@@ -96,6 +97,14 @@ export function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={["tpo"]}>
             <DrivesPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/tpo/engagement"
+        element={
+          <ProtectedRoute allowedRoles={["tpo"]}>
+            <TpoEngagementPage />
           </ProtectedRoute>
         }
       />

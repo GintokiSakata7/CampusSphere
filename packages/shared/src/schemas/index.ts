@@ -144,6 +144,8 @@ export const InviteRecruiterSchema = z.object({
   email: z.string().trim().email().toLowerCase(),
   full_name: z.string().trim().min(2).max(120),
   designation: z.string().trim().max(120).optional(),
+  invite_date: z.string().optional(),
+  auto_assign_drive_ids: z.array(z.string().uuid()).default([]),
 });
 
 export const AssignRecruiterDriveSchema = z.object({
@@ -172,11 +174,21 @@ export const DriveStageInputSchema = z.object({
   is_mandatory: z.boolean().default(true),
 });
 
+export const JOB_TYPES = [
+  "full_time",
+  "internship",
+  "internship_plus_ppo",
+  "ppo",
+  "trainee",
+  "contract_to_hire",
+  "part_time",
+] as const;
+
 export const DriveCreateSchema = z.object({
   company_id: z.string().uuid(),
   academic_year_id: z.string().uuid(),
   title: z.string().trim().min(2).max(180),
-  job_type: z.enum(["full_time", "internship", "internship_plus_ppo"]).default("full_time"),
+  job_type: z.enum(JOB_TYPES).default("full_time"),
   ctc_min: z.number().min(0).optional(),
   ctc_max: z.number().min(0).optional(),
   stipend_monthly: z.number().min(0).optional(),
@@ -184,6 +196,9 @@ export const DriveCreateSchema = z.object({
   location: z.string().trim().max(120).optional(),
   vacancy_count: z.number().int().min(1).max(10000).optional(),
   jd_markdown: z.string().trim().max(10000).optional(),
+  required_skills: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
+  compensation_details: z.string().trim().max(2000).optional(),
+  drive_date: z.string().optional(),
   registration_end_at: z.string().optional(),
   allow_withdrawal: z.boolean().default(true),
   allowed_branch_ids: z.array(z.string().uuid()).default([]),
@@ -193,6 +208,10 @@ export const DriveCreateSchema = z.object({
   placed_student_policy: z.enum(["allow_all", "unplaced_only"]).default("allow_all"),
   require_resume: z.boolean().default(true),
   stages: z.array(DriveStageInputSchema).optional(),
+});
+
+export const DriveStageReorderSchema = z.object({
+  stage_ids: z.array(z.string().uuid()).min(1).max(30),
 });
 
 export const EligibilityOverrideSchema = z.object({
@@ -267,4 +286,45 @@ export const FileUploadIntentSchema = z.object({
   filename: z.string().trim().min(1).max(180),
   mime_type: z.enum(["application/pdf", "image/png", "image/jpeg", "text/csv"]),
   size_bytes: z.number().int().min(1).max(10 * 1024 * 1024),
+});
+
+export const ANNOUNCEMENT_CATEGORIES = ["general", "drive", "mock_test", "deadline", "result"] as const;
+export const ANNOUNCEMENT_AUDIENCES = ["all_students", "department", "batch", "drive_applicants", "staff"] as const;
+
+export const AnnouncementCreateSchema = z.object({
+  title: z.string().trim().min(3).max(200),
+  body: z.string().trim().min(5).max(5000),
+  category: z.enum(ANNOUNCEMENT_CATEGORIES).default("general"),
+  audience: z.enum(ANNOUNCEMENT_AUDIENCES).default("all_students"),
+  target_department_id: z.string().uuid().optional(),
+  target_batch_id: z.string().uuid().optional(),
+  target_drive_id: z.string().uuid().optional(),
+  is_pinned: z.boolean().default(false),
+});
+
+export const MOCK_TEST_TOPICS = ["aptitude", "coding", "technical", "verbal", "company_specific"] as const;
+
+export const MockQuestionSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  prompt: z.string().trim().min(3).max(1500),
+  options: z.array(z.string().trim().min(1).max(500)).min(2).max(6),
+  correct_index: z.number().int().min(0).max(5),
+  explanation: z.string().trim().max(1000).optional(),
+});
+
+export const MockTestCreateSchema = z.object({
+  title: z.string().trim().min(3).max(200),
+  description: z.string().trim().max(2000).optional(),
+  topic: z.enum(MOCK_TEST_TOPICS).default("aptitude"),
+  duration_minutes: z.number().int().min(5).max(180).default(30),
+  passing_score_pct: z.number().int().min(1).max(100).default(60),
+  target_department_id: z.string().uuid().optional(),
+  target_batch_id: z.string().uuid().optional(),
+  scheduled_for: z.string().optional(),
+  status: z.enum(["draft", "published"]).default("published"),
+  questions: z.array(MockQuestionSchema).min(1).max(100),
+});
+
+export const MockTestAttemptSubmitSchema = z.object({
+  answers: z.array(z.number().int().min(-1).max(5)).min(1).max(100),
 });

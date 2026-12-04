@@ -54,6 +54,56 @@ interface ScopedApplicant {
   currentCgpa: string | null;
 }
 
+interface ScopedNotRegistered {
+  studentId: string;
+  rollNumber: string;
+  fullName: string;
+  email: string;
+  branchCode: string;
+  batchLabel: string;
+  currentCgpa: number;
+  activeBacklogs: number;
+  placementStatus: string;
+  hasPrimaryResume: boolean;
+}
+
+interface ScopedIneligible {
+  studentId: string;
+  rollNumber: string;
+  fullName: string;
+  email: string;
+  branchCode: string;
+  currentCgpa: number;
+  placementStatus: string;
+  unmetReasons: string[];
+}
+
+interface AnnouncementItem {
+  id: string;
+  title: string;
+  body: string;
+  category: string;
+  audience: string;
+  isPinned: boolean;
+  authorName: string;
+  departmentName: string | null;
+  batchLabel: string | null;
+  createdAt: string;
+}
+
+interface CoordinatorMockTestItem {
+  id: string;
+  title: string;
+  topic: string;
+  durationMinutes: number;
+  passingScorePct: number;
+  status: string;
+  questionCount: number;
+  attempt_count: number;
+  pass_count: number;
+  avg_percentage: number;
+}
+
 interface OrgOpt {
   id: string;
   code?: string;
@@ -65,7 +115,7 @@ export function CoordinatorDashboard() {
   const [data, setData] = useState<CoordinatorData | null>(null);
   const [departments, setDepartments] = useState<OrgOpt[]>([]);
   const [batches, setBatches] = useState<OrgOpt[]>([]);
-  const [tab, setTab] = useState<"students" | "add" | "drives">("students");
+  const [tab, setTab] = useState<"students" | "add" | "drives" | "engagement">("students");
   const [search, setSearch] = useState("");
   const [deptId, setDeptId] = useState("");
   const [batchId, setBatchId] = useState("");
@@ -73,6 +123,15 @@ export function CoordinatorDashboard() {
   const [editStudent, setEditStudent] = useState<{ id: string; name: string; cgpa: string; backlogs: string } | null>(null);
   const [inspectDriveId, setInspectDriveId] = useState<string | null>(null);
   const [driveApplicants, setDriveApplicants] = useState<ScopedApplicant[]>([]);
+  const [driveNotRegistered, setDriveNotRegistered] = useState<ScopedNotRegistered[]>([]);
+  const [driveIneligible, setDriveIneligible] = useState<ScopedIneligible[]>([]);
+  const [driveCohortTab, setDriveCohortTab] = useState<"registered" | "not_registered" | "ineligible">("registered");
+
+  const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
+  const [mockTests, setMockTests] = useState<CoordinatorMockTestItem[]>([]);
+  const [annTitle, setAnnTitle] = useState("");
+  const [annBody, setAnnBody] = useState("");
+  const [annScopeTargetId, setAnnScopeTargetId] = useState("");
 
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
@@ -81,11 +140,15 @@ export function CoordinatorDashboard() {
       apiRequest<{ data: CoordinatorData }>("/api/v1/dashboards/coordinator"),
       apiRequest<{ data: OrgOpt[] }>("/api/v1/org/departments"),
       apiRequest<{ data: OrgOpt[] }>("/api/v1/org/batches"),
+      apiRequest<{ data: AnnouncementItem[] }>("/api/v1/announcements"),
+      apiRequest<{ data: CoordinatorMockTestItem[] }>("/api/v1/mock-tests"),
     ])
-      .then(([dash, d, ba]) => {
+      .then(([dash, d, ba, ann, mt]) => {
         setData(dash.data);
         setDepartments(d.data);
         setBatches(ba.data);
+        setAnnouncements(ann.data);
+        setMockTests(mt.data);
         setDeptId((prev) => prev || (d.data.length === 1 ? d.data[0]!.id : ""));
         setBatchId((prev) => prev || (ba.data.length === 1 ? ba.data[0]!.id : ""));
       })
@@ -181,11 +244,55 @@ export function CoordinatorDashboard() {
 
   async function handleInspectDrive(driveId: string) {
     setInspectDriveId(driveId);
+    setDriveCohortTab("registered");
     try {
-      const res = await apiRequest<{ data: { applicants: ScopedApplicant[] } }>(`/api/v1/applications/drives/${driveId}`);
+      const res = await apiRequest<{
+        data: {
+          applicants: ScopedApplicant[];
+          not_registered?: ScopedNotRegistered[];
+          ineligible_students?: ScopedIneligible[];
+        };
+      }>(`/api/v1/applications/drives/${driveId}`);
       setDriveApplicants(res.data.applicants);
+      setDriveNotRegistered(res.data.not_registered ?? []);
+      setDriveIneligible(res.data.ineligible_students ?? []);
     } catch (err) {
       showError(err, "Unable to load scoped applicants.");
+    }
+  }
+
+  async function handleSendScopedAnnouncement(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !annTitle.trim() || !annBody.trim()) return;
+    const deptScope = data?.scopes.find((s) => s.departmentId === annScopeTargetId);
+    const batchScope = data?.scopes.find((s) => s.batchId === annScopeTargetId);
+    const fallbackDept = data?.scopes.find((s) => s.departmentId)?.departmentId ?? null;
+    const fallbackBatch = data?.scopes.find((s) => s.batchId)?.batchId ?? null;
+
+    const targetDeptId = deptScope?.departmentId ?? (!batchScope ? fallbackDept : null);
+    const targetBatchId = batchScope?.batchId ?? (!targetDeptId ? fallbackBatch : null);
+
+    setBusy("send-ann");
+    try {
+      await apiRequest("/api/v1/announcements", {
+        method: "POST",
+        body: JSON.stringify({
+          title: annTitle.trim(),
+          body: annBody.trim(),
+          category: "general",
+          audience: targetDeptId ? "department" : "batch",
+          target_department_id: targetDeptId ?? undefined,
+          target_batch_id: !targetDeptId && targetBatchId ? targetBatchId : undefined,
+        }),
+      });
+      setAnnTitle("");
+      setAnnBody("");
+      showNotice("Scoped announcement sent to your cohort.");
+      load();
+    } catch (err) {
+      showError(err, "Failed to send scoped announcement.");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -232,7 +339,8 @@ export function CoordinatorDashboard() {
         items={[
           { id: "students", label: "Assigned Cohort", count: allStudents.length },
           { id: "add", label: "Add Student (In Scope)" },
-          { id: "drives", label: "Open Drives", count: openDrives.length },
+          { id: "drives", label: "Open Drives & Participation", count: openDrives.length },
+          { id: "engagement", label: "Notices & Mock Tests", count: announcements.length + mockTests.length },
         ]}
       />
 
@@ -462,42 +570,226 @@ export function CoordinatorDashboard() {
 
           {inspectDriveId && (
             <Card className="overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200">
-                <h3 className="text-sm font-semibold text-slate-900">Scoped Drive Applicants ({driveApplicants.length})</h3>
-              </div>
-              {driveApplicants.length === 0 ? (
-                <EmptyState title="No applications from your assigned cohort yet" />
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-                      <tr>
-                        <th className="px-4 py-2.5 font-medium">Roll No</th>
-                        <th className="px-4 py-2.5 font-medium">Candidate</th>
-                        <th className="px-4 py-2.5 font-medium">Stage</th>
-                        <th className="px-4 py-2.5 font-medium">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {driveApplicants.map((a) => (
-                        <tr key={a.applicationId}>
-                          <td className="px-4 py-2.5 font-mono text-xs">{a.rollNumber}</td>
-                          <td className="px-4 py-2.5">
-                            <div className="font-medium text-slate-900">{a.fullName}</div>
-                            <div className="text-xs text-slate-500">CGPA {a.currentCgpa ?? "—"}</div>
-                          </td>
-                          <td className="px-4 py-2.5 text-slate-700">{a.current_stage_name ?? "Registered"}</td>
-                          <td className="px-4 py-2.5">
-                            <Badge tone={a.status === "selected" ? "success" : "info"}>{formatLabel(a.status)}</Badge>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+              <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-slate-900">Scoped Drive Participation Funnel</h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: "registered", label: `Registered (${driveApplicants.length})` },
+                      { id: "not_registered", label: `Eligible — Not Registered (${driveNotRegistered.length})` },
+                      { id: "ineligible", label: `Ineligible (${driveIneligible.length})` },
+                    ] as const
+                  ).map((ct) => (
+                    <button
+                      key={ct.id}
+                      type="button"
+                      onClick={() => setDriveCohortTab(ct.id)}
+                      className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                        driveCohortTab === ct.id ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {ct.label}
+                    </button>
+                  ))}
                 </div>
-              )}
+              </div>
+
+              {driveCohortTab === "registered" &&
+                (driveApplicants.length === 0 ? (
+                  <EmptyState title="No applications from your assigned cohort yet" />
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                        <tr>
+                          <th className="px-4 py-2.5 font-medium">Roll No</th>
+                          <th className="px-4 py-2.5 font-medium">Candidate</th>
+                          <th className="px-4 py-2.5 font-medium">Stage</th>
+                          <th className="px-4 py-2.5 font-medium">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {driveApplicants.map((a) => (
+                          <tr key={a.applicationId}>
+                            <td className="px-4 py-2.5 font-mono text-xs">{a.rollNumber}</td>
+                            <td className="px-4 py-2.5">
+                              <div className="font-medium text-slate-900">{a.fullName}</div>
+                              <div className="text-xs text-slate-500">CGPA {a.currentCgpa ?? "—"}</div>
+                            </td>
+                            <td className="px-4 py-2.5 text-slate-700">{a.current_stage_name ?? "Registered"}</td>
+                            <td className="px-4 py-2.5">
+                              <Badge tone={a.status === "selected" ? "success" : "info"}>{formatLabel(a.status)}</Badge>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+
+              {driveCohortTab === "not_registered" &&
+                (driveNotRegistered.length === 0 ? (
+                  <EmptyState title="All eligible cohort students have registered" />
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                        <tr>
+                          <th className="px-4 py-2.5 font-medium">Roll No</th>
+                          <th className="px-4 py-2.5 font-medium">Student</th>
+                          <th className="px-4 py-2.5 font-medium">CGPA</th>
+                          <th className="px-4 py-2.5 font-medium">Placement</th>
+                          <th className="px-4 py-2.5 font-medium">Resume</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {driveNotRegistered.map((s) => (
+                          <tr key={s.studentId}>
+                            <td className="px-4 py-2.5 font-mono text-xs">{s.rollNumber}</td>
+                            <td className="px-4 py-2.5">
+                              <div className="font-medium text-slate-900">{s.fullName}</div>
+                              <div className="text-xs text-slate-500">{s.email}</div>
+                            </td>
+                            <td className="px-4 py-2.5 tabular-nums text-xs">{s.currentCgpa.toFixed(2)}</td>
+                            <td className="px-4 py-2.5">
+                              <Badge tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
+                                {formatLabel(s.placementStatus)}
+                              </Badge>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <Badge tone={s.hasPrimaryResume ? "success" : "warn"}>
+                                {s.hasPrimaryResume ? "Ready" : "Missing"}
+                              </Badge>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+
+              {driveCohortTab === "ineligible" &&
+                (driveIneligible.length === 0 ? (
+                  <EmptyState title="No ineligible students in your cohort for this drive" />
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                        <tr>
+                          <th className="px-4 py-2.5 font-medium">Roll No</th>
+                          <th className="px-4 py-2.5 font-medium">Student</th>
+                          <th className="px-4 py-2.5 font-medium">CGPA</th>
+                          <th className="px-4 py-2.5 font-medium">Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {driveIneligible.map((s) => (
+                          <tr key={s.studentId}>
+                            <td className="px-4 py-2.5 font-mono text-xs">{s.rollNumber}</td>
+                            <td className="px-4 py-2.5">{s.fullName}</td>
+                            <td className="px-4 py-2.5 tabular-nums text-xs">{s.currentCgpa.toFixed(2)}</td>
+                            <td className="px-4 py-2.5 text-xs text-rose-700">{s.unmetReasons.join("; ")}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
             </Card>
           )}
+        </div>
+      )}
+
+      {tab === "engagement" && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Card className="p-5 space-y-4">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Send Cohort Announcement</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Coordinators can announce updates strictly to students inside their assigned department or batch scope.
+              </p>
+            </div>
+            <form onSubmit={handleSendScopedAnnouncement} className="space-y-3">
+              <div>
+                <FieldLabel>Target Scope</FieldLabel>
+                <select
+                  value={annScopeTargetId}
+                  onChange={(e) => setAnnScopeTargetId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                >
+                  {(data?.scopes ?? []).map((sc, i) => (
+                    <option key={i} value={sc.departmentId ?? sc.batchId ?? ""}>
+                      {formatScopeBadge(sc)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <FieldLabel>Title</FieldLabel>
+                <Input
+                  required
+                  value={annTitle}
+                  onChange={(e) => setAnnTitle(e.target.value)}
+                  placeholder="Resume check & mock test reminder"
+                />
+              </div>
+              <div>
+                <FieldLabel>Message</FieldLabel>
+                <textarea
+                  required
+                  rows={3}
+                  value={annBody}
+                  onChange={(e) => setAnnBody(e.target.value)}
+                  placeholder="Please complete your resume upload before Friday..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                />
+              </div>
+              <Button type="submit" disabled={busy !== null || (data?.scopes ?? []).length === 0}>
+                {busy === "send-ann" ? "Sending..." : "Publish Cohort Notice"}
+              </Button>
+            </form>
+
+            <div className="border-t border-slate-200 pt-3 space-y-2.5">
+              <div className="text-xs font-semibold uppercase text-slate-500">Institutional &amp; Scoped Notices</div>
+              {announcements.length === 0 ? (
+                <div className="text-xs text-slate-500">No announcements yet.</div>
+              ) : (
+                announcements.map((a) => (
+                  <div key={a.id} className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">{a.title}</span>
+                      <Badge tone={a.isPinned ? "warn" : "info"}>{formatLabel(a.category)}</Badge>
+                    </div>
+                    <p className="text-slate-700">{a.body}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </Card>
+
+          <Card className="p-5 space-y-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">TPO Mock Tests — Cohort Participation</h2>
+              <p className="text-xs text-slate-500 mt-0.5">Track mock assessment attempts and average scores in your scope.</p>
+            </div>
+            {mockTests.length === 0 ? (
+              <EmptyState title="No mock tests published by TPO yet" />
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {mockTests.map((t) => (
+                  <div key={t.id} className="py-3 flex items-center justify-between gap-2 text-sm">
+                    <div>
+                      <div className="font-medium text-slate-900">{t.title}</div>
+                      <div className="text-xs text-slate-500">
+                        {formatLabel(t.topic)} &bull; {t.questionCount} Qs &bull; {t.attempt_count} cohort attempt(s)
+                      </div>
+                    </div>
+                    <Badge tone={t.attempt_count > 0 ? "info" : "neutral"}>Avg {t.avg_percentage}%</Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
         </div>
       )}
     </WorkspaceLayout>

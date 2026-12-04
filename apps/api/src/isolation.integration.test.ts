@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   academicYears,
+  announcements,
   applicationStageHistory,
   applications,
   batches,
@@ -19,6 +20,8 @@ import {
   eligibilityOverrides,
   fileMetadata,
   invitations,
+  mockTestAttempts,
+  mockTests,
   offerStatusHistory,
   offers,
   platformAuditLogs,
@@ -153,6 +156,9 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
         await withTenantTx(db, tid, async (tx) => {
           await tx.delete(offerStatusHistory).where(eq(offerStatusHistory.tenantId, tid));
           await tx.delete(offers).where(eq(offers.tenantId, tid));
+          await tx.delete(announcements).where(eq(announcements.tenantId, tid));
+          await tx.delete(mockTestAttempts).where(eq(mockTestAttempts.tenantId, tid));
+          await tx.delete(mockTests).where(eq(mockTests.tenantId, tid));
           await tx.delete(driveSchedules).where(eq(driveSchedules.tenantId, tid));
           await tx.delete(applicationStageHistory).where(eq(applicationStageHistory.tenantId, tid));
           await tx.delete(applications).where(eq(applications.tenantId, tid));
@@ -1084,5 +1090,183 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
 
     const afterLogoutMe = await apiJson("/api/v1/auth/me", {}, studentA1Token);
     expect(afterLogoutMe.status).toBe(401);
+  });
+
+  it("TS-13: verifies JD/skills/variations, TPO+HR round creation/reorder, Registered vs Not-Registered funnel, announcements, and mock test grading", async () => {
+    // 1. TPO creates a new enriched drive with skills, stipend, CTC range, and drive_date
+    const enrichedDriveRes = await apiJson<{ data: { drive: { id: string; requiredSkills: string[] }; stages: Array<{ id: string }> } }>(
+      "/api/v1/drives",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          company_id: companyAId,
+          academic_year_id: acadYearAId,
+          title: "Backend Intern + PPO",
+          job_type: "internship_plus_ppo",
+          ctc_min: 900000,
+          ctc_max: 1200000,
+          stipend_monthly: 40000,
+          compensation_details: "6 months paid internship + PPO confirmation",
+          required_skills: ["TypeScript", "PostgreSQL", "System Design"],
+          jd_markdown: "Build high-throughput REST APIs.",
+          min_cgpa: 7.5,
+          max_active_backlogs: 0,
+          require_resume: false,
+          drive_date: "2026-12-20T10:00:00Z",
+        }),
+      },
+      tpoAToken
+    );
+    expect(enrichedDriveRes.status).toBe(201);
+    expect(enrichedDriveRes.body.data.drive.requiredSkills).toEqual(["TypeScript", "PostgreSQL", "System Design"]);
+    const newDriveId = enrichedDriveRes.body.data.drive.id;
+
+    // Assign HR Recruiter A with can_update_stages: true and publish
+    await apiJson(
+      `/api/v1/drives/${newDriveId}/recruiters`,
+      { method: "POST", body: JSON.stringify({ recruiter_id: recruiterAId, can_update_stages: true }) },
+      tpoAToken
+    );
+    const pubRes = await apiJson(`/api/v1/drives/${newDriveId}/publish`, { method: "POST" }, tpoAToken);
+    expect(pubRes.status).toBe(200);
+
+    // 2. Recruiter (HR) adds a custom Kanban round & reorders stages on their assigned drive
+    const addStageHr = await apiJson<{ data: { id: string; stageName: string } }>(
+      `/api/v1/drives/${newDriveId}/stages`,
+      { method: "POST", body: JSON.stringify({ stage_name: "System Design Panel", stage_category: "technical_interview" }) },
+      recruiterAToken
+    );
+    expect(addStageHr.status).toBe(201);
+    const newStageId = addStageHr.body.data.id;
+
+    const existingIds = enrichedDriveRes.body.data.stages.map((s) => s.id);
+    const reorderRes = await apiJson<{ data: Array<{ id: string; sequenceOrder: number }> }>(
+      `/api/v1/drives/${newDriveId}/stages/reorder`,
+      { method: "PATCH", body: JSON.stringify({ stage_ids: [...existingIds.slice(0, 2), newStageId, ...existingIds.slice(2)] }) },
+      tpoAToken
+    );
+    expect(reorderRes.status).toBe(200);
+    expect(reorderRes.body.data[2]?.id).toBe(newStageId);
+
+    // Cross-tenant TPO cannot add stage to College A drive
+    const crossStage = await apiJson(
+      `/api/v1/drives/${newDriveId}/stages`,
+      { method: "POST", body: JSON.stringify({ stage_name: "Hack Round", stage_category: "technical_interview" }) },
+      tpoBToken
+    );
+    expect(crossStage.status).toBe(404);
+
+    // 3. Registered vs Eligible-Not-Registered breakdown for TPO & Scoped Coordinator vs Recruiter redaction
+    const tpoView = await apiJson<{
+      data: { not_registered: Array<{ studentId: string }>; ineligible_students: Array<{ studentId: string }> };
+    }>(`/api/v1/applications/drives/${newDriveId}`, {}, tpoAToken);
+    expect(tpoView.status).toBe(200);
+    expect(tpoView.body.data.not_registered.some((s) => s.studentId === studentA1Id)).toBe(true);
+    expect(tpoView.body.data.ineligible_students.some((s) => s.studentId === studentA2Id)).toBe(true);
+
+    // Coordinator A is scoped strictly to CSE; studentA2 (ECE) must NOT appear in coordAToken funnel!
+    const coordView = await apiJson<{
+      data: { not_registered: Array<{ studentId: string }>; ineligible_students: Array<{ studentId: string }> };
+    }>(`/api/v1/applications/drives/${newDriveId}`, {}, coordAToken);
+    expect(coordView.status).toBe(200);
+    expect(coordView.body.data.not_registered.some((s) => s.studentId === studentA1Id)).toBe(true);
+    expect(coordView.body.data.ineligible_students.some((s) => s.studentId === studentA2Id)).toBe(false);
+
+    // External recruiter NEVER sees unapplied students
+    const hrView = await apiJson<{ data: { applicants: unknown[]; not_registered?: unknown } }>(
+      `/api/v1/applications/drives/${newDriveId}`,
+      {},
+      recruiterAToken
+    );
+    expect(hrView.status).toBe(200);
+    expect(hrView.body.data.not_registered).toBeUndefined();
+
+    // 4. Announcements & Coordinator scope boundary + Recruiter 403
+    const tpoAnn = await apiJson<{ data: { id: string } }>(
+      "/api/v1/announcements",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          title: "Backend Intern Drive Live",
+          body: "Review required TypeScript skills and apply.",
+          category: "drive",
+          audience: "all_students",
+          is_pinned: true,
+        }),
+      },
+      tpoAToken
+    );
+    expect(tpoAnn.status).toBe(201);
+
+    const coordAllAnnDenied = await apiJson(
+      "/api/v1/announcements",
+      {
+        method: "POST",
+        body: JSON.stringify({ title: "Unauthorized Broadcast", body: "Should fail.", audience: "all_students" }),
+      },
+      coordAToken
+    );
+    expect(coordAllAnnDenied.status).toBe(403);
+
+    const coordDeptAnn = await apiJson(
+      "/api/v1/announcements",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          title: "CSE Prep Session",
+          body: "CSE students assemble at Lab 2.",
+          audience: "department",
+          target_department_id: deptCseId,
+        }),
+      },
+      coordAToken
+    );
+    expect(coordDeptAnn.status).toBe(201);
+
+    const recAnnDenied = await apiJson("/api/v1/announcements", {}, recruiterAToken);
+    expect(recAnnDenied.status).toBe(403);
+
+    // 5. TPO Mock Test creation, student answer stripping before submit, server-side grading
+    const createMock = await apiJson<{ data: { id: string } }>(
+      "/api/v1/mock-tests",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          title: "SQL & System Design Mock",
+          topic: "technical",
+          duration_minutes: 20,
+          passing_score_pct: 50,
+          questions: [
+            { prompt: "What ensures tenant isolation in PG?", options: ["RLS", "CSS"], correct_index: 0, explanation: "Row Level Security." },
+            { prompt: "Default Hono router language?", options: ["Rust", "TypeScript"], correct_index: 1 },
+          ],
+        }),
+      },
+      tpoAToken
+    );
+    expect(createMock.status).toBe(201);
+    const mockId = createMock.body.data.id;
+
+    // Student reads tests before attempting: correct_index MUST be absent
+    const stuTestsBefore = await apiJson<{
+      data: Array<{ id: string; questions: Array<{ correct_index?: number }> }>;
+    }>("/api/v1/mock-tests", {}, studentA2Token);
+    expect(stuTestsBefore.status).toBe(200);
+    const fetchedMock = stuTestsBefore.body.data.find((m) => m.id === mockId)!;
+    expect(fetchedMock.questions[0]?.correct_index).toBeUndefined();
+
+    // Student submits answers and receives 100% graded feedback
+    const submitMock = await apiJson<{ data: { attempt: { score: number; maxScore: number; passed: boolean } } }>(
+      `/api/v1/mock-tests/${mockId}/submit`,
+      { method: "POST", body: JSON.stringify({ answers: [0, 1] }) },
+      studentA2Token
+    );
+    expect(submitMock.status).toBe(201);
+    expect(submitMock.body.data.attempt.score).toBe(2);
+    expect(submitMock.body.data.attempt.maxScore).toBe(2);
+    expect(submitMock.body.data.attempt.passed).toBe(true);
+
+    const recMockDenied = await apiJson("/api/v1/mock-tests", {}, recruiterAToken);
+    expect(recMockDenied.status).toBe(403);
   });
 });

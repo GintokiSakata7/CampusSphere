@@ -1,6 +1,7 @@
 import { Briefcase } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { DriveSchedulePanel, type ScheduleItem } from "../../components/DriveSchedulePanel.js";
+import { RecruitmentKanbanBoard } from "../../components/RecruitmentKanbanBoard.js";
 import {
   Badge,
   Button,
@@ -62,6 +63,7 @@ export function RecruiterDashboard() {
   const [applicants, setApplicants] = useState<DriveApplicant[]>([]);
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [viewMode, setViewMode] = useState<"kanban" | "table">("kanban");
   const [loadingDrive, setLoadingDrive] = useState(false);
 
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
@@ -270,6 +272,26 @@ export function RecruiterDashboard() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <div className="flex rounded-md border border-slate-200 bg-slate-100 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("kanban")}
+                  className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
+                    viewMode === "kanban" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-600"
+                  }`}
+                >
+                  Kanban Rounds
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("table")}
+                  className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
+                    viewMode === "table" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-600"
+                  }`}
+                >
+                  Table View
+                </button>
+              </div>
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
@@ -277,7 +299,7 @@ export function RecruiterDashboard() {
               >
                 <option value="all">All Statuses</option>
                 <option value="submitted">Submitted</option>
-                <option value="in_progress">In Progress</option>
+                <option value="in_process">In Process</option>
                 <option value="provisional_selected">Provisional Selected</option>
                 <option value="selected">Selected</option>
                 <option value="rejected">Rejected</option>
@@ -295,6 +317,21 @@ export function RecruiterDashboard() {
 
           {loadingDrive ? (
             <div className="p-6 text-center text-sm text-slate-500">Loading applicants...</div>
+          ) : viewMode === "kanban" ? (
+            <div className="p-4">
+              <RecruitmentKanbanBoard
+                driveId={activeDrive.drive_id}
+                stages={stages}
+                applicants={visibleApplicants}
+                canEditStages={activeDrive.can_update_stages}
+                selectedAppIds={selectedAppIds}
+                onToggleSelect={toggleApplicant}
+                onOpenResume={handleOpenResume}
+                onRefresh={() => loadDriveApplicants(activeDrive.drive_id)}
+                onNotice={showNotice}
+                onError={showError}
+              />
+            </div>
           ) : visibleApplicants.length === 0 ? (
             <EmptyState title="No matching applicants" description="No candidates match this filter yet." />
           ) : (

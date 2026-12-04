@@ -1,4 +1,4 @@
-import { Briefcase, Building2, CalendarCheck, GraduationCap, LayoutDashboard, Users } from "lucide-react";
+import { BellRing, Briefcase, Building2, CalendarCheck, GraduationCap, LayoutDashboard, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -21,6 +21,7 @@ export const TPO_NAV: NavItem[] = [
   { label: "Students", to: "/tpo/students", icon: <GraduationCap className="w-4 h-4" /> },
   { label: "Companies & Recruiters", to: "/tpo/companies", icon: <Briefcase className="w-4 h-4" /> },
   { label: "Drives & Offers", to: "/tpo/drives", icon: <CalendarCheck className="w-4 h-4" /> },
+  { label: "Mock Tests & Notices", to: "/tpo/engagement", icon: <BellRing className="w-4 h-4" /> },
 ];
 
 interface TpoDashboardData {

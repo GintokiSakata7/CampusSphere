@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  AnnouncementCreateSchema,
   ConfirmOffersSchema,
   CsvStudentImportSchema,
   DriveCreateSchema,
@@ -9,6 +10,7 @@ import {
   InviteRecruiterSchema,
   InviteStaffSchema,
   LoginSchema,
+  MockTestCreateSchema,
   OwnershipTransferAcceptSchema,
   OwnershipTransferInitiateSchema,
   StudentCreateSchema,
@@ -375,5 +377,47 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
     expect(getPostgresErrorCode({ message: "wrap", cause: { code: "22P02" } })).toBe("22P02");
     expect(getPostgresErrorCode(new Error("plain error"))).toBeNull();
     expect(getPostgresErrorCode(null)).toBeNull();
+  });
+
+  it("validates enriched drive variations, skills, announcements, and mock test schemas", () => {
+    expect(
+      DriveCreateSchema.safeParse({
+        company_id: "00000000-0000-4000-8000-000000000001",
+        academic_year_id: "00000000-0000-4000-8000-000000000002",
+        title: "Full Stack Engineer",
+        job_type: "internship_plus_ppo",
+        ctc_min: 1000000,
+        ctc_max: 1400000,
+        stipend_monthly: 45000,
+        required_skills: ["React", "TypeScript", "PostgreSQL"],
+        compensation_details: "6m intern + PPO conversion",
+      }).success
+    ).toBe(true);
+
+    expect(
+      AnnouncementCreateSchema.safeParse({
+        title: "Pre-Placement Talk Schedule",
+        body: "Join main auditorium at 10 AM sharp.",
+        category: "drive",
+        audience: "all_students",
+        is_pinned: true,
+      }).success
+    ).toBe(true);
+
+    expect(
+      MockTestCreateSchema.safeParse({
+        title: "DSA Mock #1",
+        topic: "coding",
+        duration_minutes: 45,
+        passing_score_pct: 60,
+        questions: [
+          {
+            prompt: "Binary search complexity?",
+            options: ["O(1)", "O(log n)", "O(n)"],
+            correct_index: 1,
+          },
+        ],
+      }).success
+    ).toBe(true);
   });
 });

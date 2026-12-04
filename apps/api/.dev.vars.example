@@ -16,6 +16,6 @@ SMTP_PORT=587
 SMTP_SECURE=false
 SMTP_USER=majinstudios03@gmail.com
 SMTP_PASS=your-16-char-google-app-password
-EMAIL_FROM="CampusBridge <majinstudios03@gmail.com>"
+EMAIL_FROM="CampusSphere <majinstudios03@gmail.com>"
 EMAIL_REPLY_TO=majinstudios03@gmail.com
 RESEND_API_KEY=

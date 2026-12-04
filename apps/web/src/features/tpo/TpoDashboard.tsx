@@ -66,7 +66,7 @@ export function TpoDashboard() {
   function handleExportSummary() {
     if (!data) return;
     downloadCsv(
-      "campusbridge-placement-summary.csv",
+      "campussphere-placement-summary.csv",
       ["Metric", "Value"],
       [
         ["Institution", data.tenant?.name ?? ""],

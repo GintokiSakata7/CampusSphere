@@ -40,7 +40,7 @@ export function AppShell({ role, children }: { role: SystemRole; children: React
         <div>
           <Link to="/" className="block mb-6">
             <div className="text-xs font-bold tracking-widest uppercase text-blue-400">Majin Studios</div>
-            <div className="text-xl font-extrabold tracking-tight text-white">CampusBridge</div>
+            <div className="text-xl font-extrabold tracking-tight text-white">CampusSphere</div>
           </Link>
           <div className="mb-4 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 text-xs text-slate-300">
             Role: <span className="font-semibold text-blue-300 uppercase">{role.replace("_", " ")}</span>

@@ -15,7 +15,7 @@ export function AuthLayout({
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center px-4 py-10">
       <div className="w-full max-w-md">
         <div className="mb-6">
-          <div className="text-xs font-semibold uppercase tracking-wider text-blue-900">CampusBridge</div>
+          <div className="text-xs font-semibold uppercase tracking-wider text-blue-900">CampusSphere</div>
           <h1 className="text-xl font-semibold text-slate-900 mt-1">{title}</h1>
           <p className="text-sm text-slate-600 mt-1">{subtitle}</p>
         </div>

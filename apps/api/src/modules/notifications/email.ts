@@ -12,16 +12,16 @@ type DbOrTx = Pick<CampusBridgeDatabase, "insert">;
 
 export function parseFromAddress(raw: string | undefined, fallbackEmail: string): { name: string; email: string } {
   if (!raw || !raw.trim()) {
-    return { name: "CampusBridge", email: fallbackEmail };
+    return { name: "CampusSphere", email: fallbackEmail };
   }
   const match = raw.trim().match(/^(.*?)\s*<([^>]+)>$/);
   if (match) {
     return {
-      name: (match[1] ?? "CampusBridge").replace(/^"|"$/g, "").trim() || "CampusBridge",
+      name: (match[1] ?? "CampusSphere").replace(/^"|"$/g, "").trim() || "CampusSphere",
       email: (match[2] ?? fallbackEmail).trim(),
     };
   }
-  return { name: "CampusBridge", email: raw.trim() };
+  return { name: "CampusSphere", email: raw.trim() };
 }
 
 async function dispatchViaSmtp(
@@ -73,7 +73,7 @@ async function dispatchViaResend(
   if (!apiKey) {
     throw new Error("RESEND_API_KEY missing");
   }
-  const from = env.EMAIL_FROM || "CampusBridge <onboarding@resend.dev>";
+  const from = env.EMAIL_FROM || "CampusSphere <onboarding@resend.dev>";
 
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",

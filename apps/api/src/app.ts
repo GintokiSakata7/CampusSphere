@@ -61,7 +61,7 @@ app.get("/health", (context) =>
   context.json({
     data: {
       status: "ok",
-      service: "campusbridge-api",
+      service: "campussphere-api",
       environment: context.env.APP_ENV ?? "development",
     },
   })
@@ -71,7 +71,7 @@ app.get("/api/v1/health", (context) =>
   context.json({
     data: {
       status: "ok",
-      service: "campusbridge-api",
+      service: "campussphere-api",
       version: "v1",
       environment: context.env.APP_ENV ?? "development",
     },

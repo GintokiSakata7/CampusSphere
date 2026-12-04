@@ -182,12 +182,12 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
   });
 
   it("parses SMTP From addresses cleanly", () => {
-    expect(parseFromAddress('CampusBridge <majinstudios03@gmail.com>', "fallback@test.com")).toEqual({
-      name: "CampusBridge",
+    expect(parseFromAddress('CampusSphere <majinstudios03@gmail.com>', "fallback@test.com")).toEqual({
+      name: "CampusSphere",
       email: "majinstudios03@gmail.com",
     });
     expect(parseFromAddress(undefined, "fallback@test.com")).toEqual({
-      name: "CampusBridge",
+      name: "CampusSphere",
       email: "fallback@test.com",
     });
   });

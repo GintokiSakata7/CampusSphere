@@ -512,7 +512,7 @@ drivesRouter.post("/:id/publish", requirePermission("drive:publish"), async (c) 
       error: null,
       drive: updatedDrive!,
       companyName: drive.companyName,
-      collegeName: tenantRow?.name ?? "CampusBridge",
+      collegeName: tenantRow?.name ?? "CampusSphere",
       eligibleStudents,
     };
   });

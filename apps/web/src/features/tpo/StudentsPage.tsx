@@ -250,7 +250,7 @@ export function StudentsPage() {
 
   function handleExportDirectory() {
     downloadCsv(
-      "campusbridge-students.csv",
+      "campussphere-students.csv",
       ["Roll Number", "Full Name", "Email", "Department", "Batch", "CGPA", "Active Backlogs", "Status"],
       visibleStudents.map((s) => [
         s.rollNumber,

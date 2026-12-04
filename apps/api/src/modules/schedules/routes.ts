@@ -250,7 +250,7 @@ schedulesRouter.post("/drives/:driveId", async (c) => {
     return {
       error: null,
       row: row!,
-      collegeName: tenantRow?.name ?? "CampusBridge",
+      collegeName: tenantRow?.name ?? "CampusSphere",
       companyName: appRow.companyName,
       driveTitle: appRow.driveTitle,
       studentName: appRow.studentName,

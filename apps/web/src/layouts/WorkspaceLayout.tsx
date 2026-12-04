@@ -65,7 +65,7 @@ export function WorkspaceLayout({
         <div className="p-4">
           <div className="flex items-center justify-between pb-4 md:mb-4 border-b border-slate-100">
             <div className="min-w-0">
-              <div className="text-xs font-semibold uppercase tracking-wider text-blue-900">CampusBridge</div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-blue-900">CampusSphere</div>
               <div className="text-sm font-semibold text-slate-900 mt-0.5 truncate">
                 {session?.membership?.tenant_name ?? "Platform Operations"}
               </div>

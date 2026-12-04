@@ -59,7 +59,7 @@ function renderInvitationShell(params: {
           </tr>
           <tr>
             <td style="padding:14px 28px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;">
-              CampusBridge &bull; Powered by Majin Studios
+              CampusSphere &bull; Powered by Majin Studios
             </td>
           </tr>
         </table>
@@ -83,7 +83,7 @@ export function buildPrimaryTpoAcceptedEmail(input: {
   const subject = `Institution Approved: Activate your Primary TPO account for ${input.collegeName}`;
   const content = renderInvitationShell({
     eyebrow: "Majin Studios • Institution Onboarding",
-    heading: "Your college has been approved on CampusBridge",
+    heading: "Your college has been approved on CampusSphere",
     badgeText: "Primary TPO (Organization Owner)",
     intro: `Hello ${input.tpoName}, Majin Studios has verified and provisioned ${input.collegeName}. Use the link below to create your Primary TPO password and begin setting up your placement cell.`,
     details: [
@@ -107,7 +107,7 @@ export function buildStaffInviteEmail(input: {
   activationUrl: string;
 }) {
   const roleLabel = input.role === "tpo" ? "Additional TPO" : "Placement Coordinator";
-  const subject = `You're invited to join ${input.collegeName} on CampusBridge (${roleLabel})`;
+  const subject = `You're invited to join ${input.collegeName} on CampusSphere (${roleLabel})`;
   const details = [
     { label: "Institution", value: input.collegeName },
     { label: "Invited By", value: input.inviterName },
@@ -118,7 +118,7 @@ export function buildStaffInviteEmail(input: {
   }
   const content = renderInvitationShell({
     eyebrow: `${input.collegeName} • Placement Cell`,
-    heading: `Join ${input.collegeName} on CampusBridge`,
+    heading: `Join ${input.collegeName} on CampusSphere`,
     badgeText: roleLabel,
     intro: `Hello ${input.inviteeName}, you have been invited as ${roleLabel}. Accept your invitation below to choose a password and access your placement workspace.`,
     details,
@@ -136,7 +136,7 @@ export function buildStudentInviteEmail(input: {
   inviterName: string;
   activationUrl: string;
 }) {
-  const subject = `Activate your CampusBridge Student Placement Account — ${input.collegeName}`;
+  const subject = `Activate your CampusSphere Student Placement Account — ${input.collegeName}`;
   const content = renderInvitationShell({
     eyebrow: `${input.collegeName} • Placement Portal`,
     heading: "Activate your student placement account",
@@ -159,7 +159,7 @@ export function buildCollegeRejectedEmail(input: {
   tpoName: string;
   reason: string;
 }) {
-  const subject = `Update on CampusBridge Onboarding Request for ${input.collegeName}`;
+  const subject = `Update on CampusSphere Onboarding Request for ${input.collegeName}`;
   const html = `<p>Hello ${escapeHtml(input.tpoName)},</p><p>Your institutional onboarding request for <strong>${escapeHtml(input.collegeName)}</strong> was not approved at this time.</p><p><strong>Reason:</strong> ${escapeHtml(input.reason)}</p><p>Please reply to this email if you would like to submit updated verification documents.</p><p>&mdash; Majin Studios</p>`;
   const text = `Hello ${input.tpoName},\n\nYour institutional onboarding request for ${input.collegeName} was not approved.\nReason: ${input.reason}\n\n- Majin Studios`;
   return { subject, html, text };
@@ -209,7 +209,7 @@ export function buildDrivePublishedEmail(input: {
       { label: "Role", value: input.driveTitle },
       { label: "Registration Cutoff", value: input.deadlineText },
     ],
-    ctaLabel: "Review & Apply on CampusBridge",
+    ctaLabel: "Review & Apply on CampusSphere",
     ctaUrl: input.portalUrl,
     expiryNote: "Please verify your primary PDF resume before submitting your application.",
   });
@@ -264,7 +264,7 @@ export function buildScheduleAssignedEmail(input: {
       { label: "Schedule", value: input.whenText },
       { label: "Mode / Venue", value: input.modeText },
     ],
-    ctaLabel: "View Schedule on CampusBridge",
+    ctaLabel: "View Schedule on CampusSphere",
     ctaUrl: input.portalUrl,
     expiryNote: "Please arrive or join 10 minutes before the scheduled start time.",
   });

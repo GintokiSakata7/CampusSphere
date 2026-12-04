@@ -216,7 +216,7 @@ offersRouter.post("/drives/:driveId/confirm", requirePermission("offers:confirm_
 
     return {
       error: null,
-      collegeName: tenantRow?.name ?? "CampusBridge",
+      collegeName: tenantRow?.name ?? "CampusSphere",
       companyName: driveRow.companyName,
       driveTitle: driveRow.drive.title,
       createdOffers,

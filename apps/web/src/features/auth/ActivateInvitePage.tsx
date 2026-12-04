@@ -68,7 +68,7 @@ export function ActivateInvitePage() {
   return (
     <AuthLayout
       title="Activate Your Account"
-      subtitle="Establish your credentials to join your institution on CampusBridge."
+      subtitle="Establish your credentials to join your institution on CampusSphere."
       footer={
         <Link to="/login" className="text-slate-700 hover:text-slate-900 underline underline-offset-2">
           &larr; Return to sign in

@@ -13,6 +13,7 @@ import {
 import { and, count, desc, eq, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { generateOpaqueToken, sha256Hex } from "../../lib/crypto.js";
+import { findGlobalEmailConflict } from "../../lib/email-uniqueness.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
@@ -61,6 +62,11 @@ platformRouter.post("/college-requests", async (c) => {
       API_ERROR_CODES.CONFLICT,
       "A college registration request with this AISHE code already exists."
     );
+  }
+
+  const emailConflict = await findGlobalEmailConflict(db, data.tpo_email);
+  if (emailConflict) {
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, emailConflict.message);
   }
 
   const [created] = await db
@@ -154,6 +160,13 @@ platformRouter.post("/college-requests/:id/approve", requirePermission("platform
       API_ERROR_CODES.CONFLICT,
       `Only submitted registration requests can be approved (current status: ${reqRow.status}).`
     );
+  }
+
+  const emailConflict = await findGlobalEmailConflict(db, reqRow.tpoEmail, {
+    ignoreSubmittedRequestId: reqRow.id,
+  });
+  if (emailConflict) {
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, emailConflict.message);
   }
 
   const rawToken = generateOpaqueToken();

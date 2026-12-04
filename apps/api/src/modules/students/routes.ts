@@ -4,7 +4,6 @@ import {
   departments,
   fileMetadata,
   invitations,
-  platformUsers,
   studentAcademicRecords,
   studentProfiles,
   tenantMemberships,
@@ -20,10 +19,11 @@ import {
   UpdateStudentAcademicsSchema,
   hasPermission,
 } from "@campusbridge/shared";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { generateOpaqueToken, sha256Hex } from "../../lib/crypto.js";
+import { findGlobalEmailConflict } from "../../lib/email-uniqueness.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { isStudentInCoordinatorScopes, requirePermission } from "../../middleware/rbac.js";
@@ -171,44 +171,9 @@ studentsRouter.post("/", async (c) => {
     const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
     const [inviterRow] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
 
-    const [existingUser] = await tx.select().from(users).where(eq(users.email, input.email)).limit(1);
-    if (existingUser) {
-      const [plat] = await tx
-        .select({ userId: platformUsers.userId })
-        .from(platformUsers)
-        .where(eq(platformUsers.userId, existingUser.id))
-        .limit(1);
-      if (plat) {
-        return { error: "role_conflict" as const, existingRole: "platform administrator" };
-      }
-
-      const [staffRole] = await tx
-        .select({ role: tenantMemberships.role })
-        .from(tenantMemberships)
-        .where(
-          and(
-            eq(tenantMemberships.tenantId, actor.tenantId!),
-            eq(tenantMemberships.userId, existingUser.id),
-            inArray(tenantMemberships.role, ["tpo", "coordinator", "recruiter"])
-          )
-        )
-        .limit(1);
-      if (staffRole) {
-        return { error: "role_conflict" as const, existingRole: staffRole.role };
-      }
-
-      const [existingStudent] = await tx
-        .select({ id: studentProfiles.id })
-        .from(studentProfiles)
-        .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, existingUser.id)))
-        .limit(1);
-      if (existingStudent) {
-        return { error: "duplicate_email" as const };
-      }
-
-      if (!existingUser.passwordHash && existingUser.fullName !== input.full_name) {
-        await tx.update(users).set({ fullName: input.full_name }).where(eq(users.id, existingUser.id));
-      }
+    const conflict = await findGlobalEmailConflict(tx, input.email);
+    if (conflict) {
+      return { error: "email_exists" as const, message: conflict.message };
     }
 
     const [existingRoll] = await tx
@@ -229,18 +194,16 @@ studentsRouter.post("/", async (c) => {
       return { error: "batch_not_found" as const };
     }
 
-    const userId =
-      existingUser?.id ??
-      (
-        await tx
-          .insert(users)
-          .values({
-            email: input.email,
-            fullName: input.full_name,
-            phone: input.phone ?? null,
-          })
-          .returning({ id: users.id })
-      )[0]!.id;
+    const userId = (
+      await tx
+        .insert(users)
+        .values({
+          email: input.email,
+          fullName: input.full_name,
+          phone: input.phone ?? null,
+        })
+        .returning({ id: users.id })
+    )[0]!.id;
 
     await tx
       .insert(tenantMemberships)
@@ -311,7 +274,7 @@ studentsRouter.post("/", async (c) => {
       verifiedBy: actor.userId,
     });
 
-    const needsActivation = !existingUser?.passwordHash;
+    const needsActivation = true;
     if (needsActivation) {
       await tx.insert(invitations).values({
         tenantId: actor.tenantId!,
@@ -343,16 +306,8 @@ studentsRouter.post("/", async (c) => {
     };
   });
 
-  if (created.error === "role_conflict") {
-    return jsonError(
-      c,
-      409,
-      ERROR_CODES.CONFLICT,
-      `This email is already registered as a ${created.existingRole}. Use a different email address for the student (e.g. name+student1@gmail.com).`
-    );
-  }
-  if (created.error === "duplicate_email") {
-    return jsonError(c, 409, ERROR_CODES.CONFLICT, "A student with this email already exists.");
+  if (created.error === "email_exists") {
+    return jsonError(c, 409, ERROR_CODES.CONFLICT, created.message);
   }
   if (created.error === "duplicate_roll") {
     return jsonError(c, 409, ERROR_CODES.CONFLICT, "A student with this roll number already exists.");
@@ -631,6 +586,8 @@ studentsRouter.post("/import-csv", async (c) => {
     const branchByDept = new Map(branchRows.map((b) => [b.departmentId, b.id]));
     const batchByYear = new Map(batchRows.map((b) => [b.graduationYear, b.id]));
 
+    const seenEmails = new Set<string>();
+
     for (const row of parsed.data.rows) {
       const dept = deptByCode.get(row.department_code.toUpperCase());
       const batchId = batchByYear.get(row.graduation_year);
@@ -675,27 +632,30 @@ studentsRouter.post("/import-csv", async (c) => {
         continue;
       }
 
-      const [existingUser] = await tx.select().from(users).where(eq(users.email, row.email)).limit(1);
-      if (existingUser) {
-        const [conflict] = await tx
-          .select({ role: tenantMemberships.role })
-          .from(tenantMemberships)
-          .where(and(eq(tenantMemberships.tenantId, actor.tenantId!), eq(tenantMemberships.userId, existingUser.id)))
-          .limit(1);
-        if (conflict) {
-          results.push({ roll_number: row.roll_number, email: row.email, status: "skipped", reason: "Email already registered" });
-          continue;
-        }
+      const normalizedEmail = row.email.trim().toLowerCase();
+      if (seenEmails.has(normalizedEmail)) {
+        results.push({ roll_number: row.roll_number, email: row.email, status: "skipped", reason: "Duplicate email in CSV batch" });
+        continue;
       }
 
-      const userId =
-        existingUser?.id ??
-        (
-          await tx
-            .insert(users)
-            .values({ email: row.email, fullName: row.full_name })
-            .returning({ id: users.id })
-        )[0]!.id;
+      const emailConflict = await findGlobalEmailConflict(tx, normalizedEmail);
+      if (emailConflict) {
+        results.push({
+          roll_number: row.roll_number,
+          email: row.email,
+          status: "skipped",
+          reason: emailConflict.message,
+        });
+        continue;
+      }
+      seenEmails.add(normalizedEmail);
+
+      const userId = (
+        await tx
+          .insert(users)
+          .values({ email: normalizedEmail, fullName: row.full_name })
+          .returning({ id: users.id })
+      )[0]!.id;
 
       await tx
         .insert(tenantMemberships)

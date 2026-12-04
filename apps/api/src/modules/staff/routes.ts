@@ -4,7 +4,6 @@ import {
   coordinatorScopes,
   departments,
   invitations,
-  platformUsers,
   sessions,
   tenantMemberships,
   tenants,
@@ -23,6 +22,7 @@ import { and, desc, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { generateOpaqueToken, sha256Hex, verifyPassword } from "../../lib/crypto.js";
+import { findGlobalEmailConflict } from "../../lib/email-uniqueness.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
@@ -170,41 +170,14 @@ staffRouter.post("/invite", async (c) => {
   const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const [existingUser] = await tx.select().from(users).where(eq(users.email, input.email)).limit(1);
-    if (existingUser) {
-      const [plat] = await tx
-        .select({ userId: platformUsers.userId })
-        .from(platformUsers)
-        .where(eq(platformUsers.userId, existingUser.id))
-        .limit(1);
-      if (plat) {
-        return { error: "role_conflict" as const, existingRole: "platform administrator" };
-      }
-
-      const [existingMembership] = await tx
-        .select({ role: tenantMemberships.role })
-        .from(tenantMemberships)
-        .where(and(eq(tenantMemberships.tenantId, actor.tenantId!), eq(tenantMemberships.userId, existingUser.id)))
-        .limit(1);
-      if (existingMembership) {
-        return { error: "role_conflict" as const, existingRole: existingMembership.role };
-      }
+    const conflict = await findGlobalEmailConflict(tx, input.email);
+    if (conflict) {
+      return { error: "email_exists" as const, message: conflict.message };
     }
 
     if (input.role === "coordinator" && !(await validateScopesBelongToTenant(tx, actor.tenantId!, input.scopes))) {
       return { error: "invalid_scope" as const };
     }
-
-    await tx
-      .delete(invitations)
-      .where(
-        and(
-          eq(invitations.tenantId, actor.tenantId!),
-          eq(invitations.email, input.email),
-          inArray(invitations.role, ["tpo", "coordinator"]),
-          isNull(invitations.acceptedAt)
-        )
-      );
 
     const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
     const [inviterRow] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
@@ -244,13 +217,8 @@ staffRouter.post("/invite", async (c) => {
     };
   });
 
-  if (created.error === "role_conflict") {
-    return jsonError(
-      c,
-      409,
-      API_ERROR_CODES.CONFLICT,
-      `This email is already registered in this institution as ${created.existingRole}.`
-    );
+  if (created.error === "email_exists") {
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, created.message);
   }
   if (created.error === "invalid_scope") {
     return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "One or more selected coordinator scopes do not belong to this institution.");

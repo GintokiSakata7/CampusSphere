@@ -14,11 +14,13 @@ import {
   AcceptInvitationSchema,
   LoginSchema,
   PlatformLoginSchema,
+  hasPermission,
   type Role,
 } from "@campusbridge/shared";
 import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from "../../lib/crypto.js";
+import { findGlobalEmailConflict } from "../../lib/email-uniqueness.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import type { AppEnv } from "../../types.js";
@@ -375,6 +377,9 @@ authRouter.post("/invitations/accept", async (c) => {
     if (existingUser && existingUser.status === "suspended") {
       return { error: "user_suspended" as const };
     }
+    if (existingUser && existingUser.passwordHash) {
+      return { error: "email_exists" as const };
+    }
 
     const resolvedName = full_name?.trim() || meta.full_name || existingUser?.fullName || inv.invitation.email.split("@")[0] || "User";
 
@@ -533,6 +538,14 @@ authRouter.post("/invitations/accept", async (c) => {
   if (activated.error === "user_suspended") {
     return jsonError(c, 403, API_ERROR_CODES.TENANT_SUSPENDED, "Your account is currently suspended.");
   }
+  if (activated.error === "email_exists") {
+    return jsonError(
+      c,
+      409,
+      API_ERROR_CODES.CONFLICT,
+      "Email already exists. An active account with this email already exists."
+    );
+  }
 
   return c.json({
     data: {
@@ -564,3 +577,38 @@ authRouter.get("/me", requireAuth, (c) =>
     },
   })
 );
+
+const CHECK_EMAIL_PERMISSIONS = [
+  "students:write_all",
+  "students:write_scoped",
+  "coordinators:manage",
+  "recruiters:authorize",
+  "platform:tenants:manage",
+] as const;
+
+authRouter.get("/check-email", requireAuth, async (c) => {
+  const actor = c.get("actor")!;
+  const allowed = CHECK_EMAIL_PERMISSIONS.some((perm) => hasPermission(actor, perm));
+  if (!allowed) {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "You are not authorized to check email availability.");
+  }
+
+  const rawEmail = (c.req.query("email") ?? "").trim().toLowerCase();
+  if (!rawEmail || !rawEmail.includes("@")) {
+    return jsonError(c, 400, API_ERROR_CODES.VALIDATION_ERROR, "Please provide a valid email query parameter.");
+  }
+
+  const conflict = await findGlobalEmailConflict(c.get("db"), rawEmail);
+  return c.json({
+    data: {
+      available: !conflict,
+      conflict: conflict
+        ? {
+            reason: conflict.reason,
+            existing_role: conflict.existingRole,
+            message: conflict.message,
+          }
+        : null,
+    },
+  });
+});

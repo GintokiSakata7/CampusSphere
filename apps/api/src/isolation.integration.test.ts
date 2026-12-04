@@ -1269,4 +1269,241 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
     const recMockDenied = await apiJson("/api/v1/mock-tests", {}, recruiterAToken);
     expect(recMockDenied.status).toBe(403);
   });
+
+  it("TS-14: rejects duplicate emails globally across roles, pending invites, CSV import, and tenants", async () => {
+    const tpoAEmail = `${TEST_RUN_ID}_tpo_a@alpha.edu.in`;
+    const studentA1Email = `${TEST_RUN_ID}_s1@alpha.edu.in`;
+    const pendingEmail = `${TEST_RUN_ID}_pending_dup@alpha.edu.in`;
+    const freshCheckEmail = `${TEST_RUN_ID}_unused@alpha.edu.in`;
+
+    // 1. Live email-availability endpoint authorization and conflict payloads
+    const unauthCheck = await apiJson(`/api/v1/auth/check-email?email=${encodeURIComponent(tpoAEmail)}`);
+    expect(unauthCheck.status).toBe(401);
+
+    const stuCheck = await apiJson(`/api/v1/auth/check-email?email=${encodeURIComponent(tpoAEmail)}`, {}, studentA2Token);
+    expect(stuCheck.status).toBe(403);
+
+    const recCheck = await apiJson(`/api/v1/auth/check-email?email=${encodeURIComponent(tpoAEmail)}`, {}, recruiterAToken);
+    expect(recCheck.status).toBe(403);
+
+    const conflictCheck = await apiJson<{
+      data: { available: boolean; conflict: { reason: string; message: string } | null };
+    }>(`/api/v1/auth/check-email?email=${encodeURIComponent(tpoAEmail)}`, {}, tpoAToken);
+    expect(conflictCheck.status).toBe(200);
+    expect(conflictCheck.body.data.available).toBe(false);
+    expect(conflictCheck.body.data.conflict?.message).toContain("Email already exists");
+
+    const okCheck = await apiJson<{ data: { available: boolean; conflict: unknown } }>(
+      `/api/v1/auth/check-email?email=${encodeURIComponent(freshCheckEmail)}`,
+      {},
+      tpoAToken
+    );
+    expect(okCheck.status).toBe(200);
+    expect(okCheck.body.data.available).toBe(true);
+    expect(okCheck.body.data.conflict).toBeNull();
+
+    // 2. Existing TPO email rejected across Student, Staff, Recruiter, cross-tenant College B, and College Request
+    const tpoAsStudent = await apiJson<{ error: { message: string } }>(
+      "/api/v1/students",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          roll_number: "23DUP01",
+          full_name: "Dup TPO Student",
+          email: tpoAEmail,
+          department_id: deptCseId,
+          batch_id: batchAId,
+          current_cgpa: 8.1,
+          active_backlogs: 0,
+        }),
+      },
+      tpoAToken
+    );
+    expect(tpoAsStudent.status).toBe(409);
+    expect(tpoAsStudent.body.error.message).toContain("Email already exists");
+
+    const tpoAsCoord = await apiJson<{ error: { message: string } }>(
+      "/api/v1/staff/invite",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          email: tpoAEmail,
+          full_name: "Dup Coord",
+          role: "coordinator",
+          scopes: [{ scope_type: "department", department_id: deptCseId, batch_id: null }],
+        }),
+      },
+      tpoAToken
+    );
+    expect(tpoAsCoord.status).toBe(409);
+    expect(tpoAsCoord.body.error.message).toContain("Email already exists");
+
+    const tpoAsRecruiter = await apiJson<{ error: { message: string } }>(
+      "/api/v1/companies/recruiters/invite",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          company_id: companyAId,
+          full_name: "Dup Recruiter",
+          email: tpoAEmail,
+        }),
+      },
+      tpoAToken
+    );
+    expect(tpoAsRecruiter.status).toBe(409);
+    expect(tpoAsRecruiter.body.error.message).toContain("Email already exists");
+
+    // Cross-tenant rejection in College B for College A's TPO email (and College A student email)
+    const crossTenantStaff = await apiJson<{ error: { message: string } }>(
+      "/api/v1/staff/invite",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          email: tpoAEmail,
+          full_name: "Cross Tenant Dup",
+          role: "tpo",
+          scopes: [],
+        }),
+      },
+      tpoBToken
+    );
+    expect(crossTenantStaff.status).toBe(409);
+    expect(crossTenantStaff.body.error.message).toContain("Email already exists");
+
+    // 3. Existing student email rejected as Recruiter and College Request
+    const studentAsRecruiter = await apiJson<{ error: { message: string } }>(
+      "/api/v1/companies/recruiters/invite",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          company_id: companyAId,
+          full_name: "Student As HR",
+          email: studentA1Email,
+        }),
+      },
+      tpoAToken
+    );
+    expect(studentAsRecruiter.status).toBe(409);
+    expect(studentAsRecruiter.body.error.message).toContain("Email already exists");
+
+    const studentAsCollegeReq = await apiJson<{ error: { message: string } }>(
+      "/api/v1/platform/college-requests",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          college_name: `Dup Email College ${TEST_RUN_ID}`,
+          aishe_code: `AISHE-${TEST_RUN_ID}-DUP1`,
+          official_domain: `${TEST_RUN_ID}-dup.edu.in`,
+          city: "Pune",
+          state: "Maharashtra",
+          tpo_name: "Existing Student",
+          tpo_email: studentA1Email,
+          tpo_phone: "9876543219",
+        }),
+      }
+    );
+    expect(studentAsCollegeReq.status).toBe(409);
+    expect(studentAsCollegeReq.body.error.message).toContain("Email already exists");
+
+    // 4. Pending invitation email blocks inviting again across any role
+    const invitePending = await apiJson(
+      "/api/v1/staff/invite",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          email: pendingEmail,
+          full_name: "Pending Coord",
+          role: "coordinator",
+          scopes: [{ scope_type: "department", department_id: deptCseId, batch_id: null }],
+        }),
+      },
+      tpoAToken
+    );
+    expect(invitePending.status).toBe(201);
+
+    const pendingDupStaff = await apiJson<{ error: { message: string } }>(
+      "/api/v1/staff/invite",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          email: pendingEmail,
+          full_name: "Pending Coord Again",
+          role: "tpo",
+          scopes: [],
+        }),
+      },
+      tpoAToken
+    );
+    expect(pendingDupStaff.status).toBe(409);
+    expect(pendingDupStaff.body.error.message).toContain("Email already exists");
+
+    const pendingDupStudent = await apiJson<{ error: { message: string } }>(
+      "/api/v1/students",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          roll_number: "23PEND1",
+          full_name: "Pending As Student",
+          email: pendingEmail,
+          department_id: deptCseId,
+          batch_id: batchAId,
+          current_cgpa: 8.0,
+          active_backlogs: 0,
+        }),
+      },
+      tpoAToken
+    );
+    expect(pendingDupStudent.status).toBe(409);
+
+    // 5. CSV bulk import skips global duplicates & in-batch duplicates while inserting valid unique rows
+    const csvRes = await apiJson<{
+      data: {
+        created_count: number;
+        skipped_count: number;
+        results: Array<{ roll_number: string; status: string; reason?: string }>;
+      };
+    }>(
+      "/api/v1/students/import-csv",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          rows: [
+            {
+              roll_number: "23CSV01",
+              full_name: "Fresh CSV Student",
+              email: `${TEST_RUN_ID}_csv_fresh@alpha.edu.in`,
+              department_code: "CSE",
+              graduation_year: 2027,
+              current_cgpa: 8.4,
+              active_backlogs: 0,
+            },
+            {
+              roll_number: "23CSV02",
+              full_name: "In-Batch Dup",
+              email: `${TEST_RUN_ID}_csv_fresh@alpha.edu.in`,
+              department_code: "CSE",
+              graduation_year: 2027,
+              current_cgpa: 8.2,
+              active_backlogs: 0,
+            },
+            {
+              roll_number: "23CSV03",
+              full_name: "Global Dup TPO",
+              email: tpoAEmail,
+              department_code: "CSE",
+              graduation_year: 2027,
+              current_cgpa: 8.5,
+              active_backlogs: 0,
+            },
+          ],
+        }),
+      },
+      tpoAToken
+    );
+    expect(csvRes.status).toBe(200);
+    expect(csvRes.body.data.created_count).toBe(1);
+    expect(csvRes.body.data.skipped_count).toBe(2);
+    expect(csvRes.body.data.results[1]?.status).toBe("skipped");
+    expect(csvRes.body.data.results[2]?.reason).toContain("Email already exists");
+  });
 });

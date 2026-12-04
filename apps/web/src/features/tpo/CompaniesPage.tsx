@@ -11,8 +11,9 @@ import {
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
+import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest } from "../../lib/api.js";
+import { apiRequest, checkEmailAvailability } from "../../lib/api.js";
 import { TPO_NAV } from "./TpoDashboard.js";
 
 interface CompanyRow {
@@ -63,8 +64,12 @@ export function CompaniesPage() {
 
   const [createInitialDrive, setCreateInitialDrive] = useState(true);
   const [inviteHrNow, setInviteHrNow] = useState(false);
+  const [hrEmail, setHrEmail] = useState("");
+  const [recruiterEmail, setRecruiterEmail] = useState("");
   const [skillsInput, setSkillsInput] = useState("Data Structures, TypeScript, SQL");
   const [selectedAutoDriveId, setSelectedAutoDriveId] = useState("");
+  const hrEmailCheck = useEmailAvailability(hrEmail, tab === "add-company" && inviteHrNow);
+  const recruiterEmailCheck = useEmailAvailability(recruiterEmail, tab === "invite-recruiter");
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
@@ -91,9 +96,20 @@ export function CompaniesPage() {
     e.preventDefault();
     if (busy) return;
     const form = e.currentTarget;
-    setBusy("company");
     const fd = new FormData(form);
+    const hrEmailValue = String(fd.get("hr_email") || "").trim();
+    if (inviteHrNow && hrEmailCheck.isBlocked && hrEmailCheck.conflictMessage) {
+      showError(new Error(hrEmailCheck.conflictMessage), hrEmailCheck.conflictMessage);
+      return;
+    }
+    setBusy("company");
     try {
+      if (inviteHrNow && hrEmailValue) {
+        const precheck = await checkEmailAvailability(hrEmailValue);
+        if (!precheck.data.available && precheck.data.conflict) {
+          throw new Error(precheck.data.conflict.message);
+        }
+      }
       const companyRes = await apiRequest<{ data: { id: string; name: string } }>("/api/v1/companies", {
         method: "POST",
         body: JSON.stringify({
@@ -166,6 +182,7 @@ export function CompaniesPage() {
       }
 
       form.reset();
+      setHrEmail("");
       showNotice(messages.join(" "));
       load();
       setTab("overview");
@@ -180,6 +197,10 @@ export function CompaniesPage() {
   async function handleInviteRecruiter(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
+    if (recruiterEmailCheck.isBlocked && recruiterEmailCheck.conflictMessage) {
+      showError(new Error(recruiterEmailCheck.conflictMessage), recruiterEmailCheck.conflictMessage);
+      return;
+    }
     const form = e.currentTarget;
     setBusy("recruiter");
     const fd = new FormData(form);
@@ -201,6 +222,7 @@ export function CompaniesPage() {
         res.data.email_delivery.status === "sent" ? "Invitation email sent." : `Email ${res.data.email_delivery.status}.`;
       showNotice(`Recruiter authorized. ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`);
       form.reset();
+      setRecruiterEmail("");
       setSelectedAutoDriveId("");
       load();
       setTab("overview");
@@ -475,7 +497,20 @@ export function CompaniesPage() {
                   </div>
                   <div>
                     <FieldLabel>Work Email</FieldLabel>
-                    <Input name="hr_email" type="email" required={inviteHrNow} placeholder="rohan@company.com" />
+                    <Input
+                      name="hr_email"
+                      type="email"
+                      required={inviteHrNow}
+                      value={hrEmail}
+                      onChange={(e) => setHrEmail(e.target.value)}
+                      placeholder="rohan@company.com"
+                    />
+                    {hrEmailCheck.checking && (
+                      <p className="text-xs text-slate-500 mt-1">Checking email availability...</p>
+                    )}
+                    {hrEmailCheck.conflictMessage && (
+                      <p className="text-xs text-rose-700 font-medium mt-1">{hrEmailCheck.conflictMessage}</p>
+                    )}
                   </div>
                   <div>
                     <FieldLabel>Designation</FieldLabel>
@@ -489,7 +524,7 @@ export function CompaniesPage() {
               )}
             </div>
 
-            <Button type="submit" disabled={busy !== null}>
+            <Button type="submit" disabled={busy !== null || (inviteHrNow && hrEmailCheck.isBlocked)}>
               {busy === "company"
                 ? "Saving Company Onboarding..."
                 : createInitialDrive && inviteHrNow
@@ -534,7 +569,20 @@ export function CompaniesPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <FieldLabel>Work Email</FieldLabel>
-                <Input name="email" type="email" required placeholder="rohan@company.com" />
+                <Input
+                  name="email"
+                  type="email"
+                  required
+                  value={recruiterEmail}
+                  onChange={(e) => setRecruiterEmail(e.target.value)}
+                  placeholder="rohan@company.com"
+                />
+                {recruiterEmailCheck.checking && (
+                  <p className="text-xs text-slate-500 mt-1">Checking email availability...</p>
+                )}
+                {recruiterEmailCheck.conflictMessage && (
+                  <p className="text-xs text-rose-700 font-medium mt-1">{recruiterEmailCheck.conflictMessage}</p>
+                )}
               </div>
               <div>
                 <FieldLabel>Invite / Visit Date (optional)</FieldLabel>
@@ -556,7 +604,7 @@ export function CompaniesPage() {
                 ))}
               </select>
             </div>
-            <Button type="submit" disabled={busy !== null}>
+            <Button type="submit" disabled={busy !== null || recruiterEmailCheck.isBlocked}>
               {busy === "recruiter" ? "Sending Invite..." : "Authorize & Email Recruiter"}
             </Button>
           </form>

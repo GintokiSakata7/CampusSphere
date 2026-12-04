@@ -12,6 +12,7 @@ import {
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
+import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { formatDate, formatLabel } from "../../lib/format.js";
@@ -58,8 +59,10 @@ export function StaffPage() {
 
   const [tab, setTab] = useState<"members" | "invite" | "pending" | "ownership">("members");
   const [role, setRole] = useState<"tpo" | "coordinator">("coordinator");
+  const [inviteEmail, setInviteEmail] = useState("");
   const [scopeType, setScopeType] = useState<"department" | "batch">("department");
   const [scopeTargetId, setScopeTargetId] = useState("");
+  const inviteEmailCheck = useEmailAvailability(inviteEmail, tab === "invite");
 
   const [transferTargetId, setTransferTargetId] = useState("");
   const [transferPassword, setTransferPassword] = useState("");
@@ -113,6 +116,10 @@ export function StaffPage() {
   async function handleInvite(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
+    if (inviteEmailCheck.isBlocked && inviteEmailCheck.conflictMessage) {
+      showError(new Error(inviteEmailCheck.conflictMessage), inviteEmailCheck.conflictMessage);
+      return;
+    }
     const form = e.currentTarget;
     setBusy("invite");
     const fd = new FormData(form);
@@ -152,6 +159,7 @@ export function StaffPage() {
         `Invited ${res.data.invitation.email} (${res.data.invitation.role}). ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`
       );
       form.reset();
+      setInviteEmail("");
       load();
       setTab("pending");
     } catch (err) {
@@ -437,7 +445,20 @@ export function StaffPage() {
             </div>
             <div>
               <FieldLabel>Institutional Email</FieldLabel>
-              <Input name="email" type="email" required placeholder="vikram@college.edu.in" />
+              <Input
+                name="email"
+                type="email"
+                required
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="vikram@college.edu.in"
+              />
+              {inviteEmailCheck.checking && (
+                <p className="text-xs text-slate-500 mt-1">Checking email availability...</p>
+              )}
+              {inviteEmailCheck.conflictMessage && (
+                <p className="text-xs text-rose-700 font-medium mt-1">{inviteEmailCheck.conflictMessage}</p>
+              )}
             </div>
             <div>
               <FieldLabel>Assigned Role</FieldLabel>
@@ -486,7 +507,7 @@ export function StaffPage() {
               </div>
             )}
 
-            <Button type="submit" disabled={busy !== null}>
+            <Button type="submit" disabled={busy !== null || inviteEmailCheck.isBlocked}>
               {busy === "invite" ? "Sending Invite..." : "Send Invitation"}
             </Button>
           </form>
@@ -607,7 +628,7 @@ export function StaffPage() {
                       placeholder="Enter your password"
                     />
                   </div>
-                  <Button type="submit" disabled={busy !== null}>
+                  <Button type="submit" disabled={busy !== null || inviteEmailCheck.isBlocked}>
                     {busy === "transfer-accept" ? "Accepting..." : "Accept Primary Ownership"}
                   </Button>
                 </form>

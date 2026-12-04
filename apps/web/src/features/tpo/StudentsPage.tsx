@@ -12,6 +12,7 @@ import {
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
+import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { downloadCsv, formatLabel } from "../../lib/format.js";
@@ -90,6 +91,8 @@ export function StudentsPage() {
 
   const [deptId, setDeptId] = useState("");
   const [batchId, setBatchId] = useState("");
+  const [studentEmail, setStudentEmail] = useState("");
+  const studentEmailCheck = useEmailAvailability(studentEmail, tab === "add");
   const [editTarget, setEditTarget] = useState<{ id: string; name: string; cgpa: string; backlogs: string } | null>(null);
 
   const [csvText, setCsvText] = useState("");
@@ -121,6 +124,10 @@ export function StudentsPage() {
   async function handleCreate(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
+    if (studentEmailCheck.isBlocked && studentEmailCheck.conflictMessage) {
+      showError(new Error(studentEmailCheck.conflictMessage), studentEmailCheck.conflictMessage);
+      return;
+    }
     const form = e.currentTarget;
     setBusy("add");
     const fd = new FormData(form);
@@ -152,6 +159,7 @@ export function StudentsPage() {
         showNotice("Student added.");
       }
       form.reset();
+      setStudentEmail("");
       load();
       setTab("directory");
     } catch (err) {
@@ -360,7 +368,7 @@ export function StudentsPage() {
                 />
               </div>
               <div className="flex gap-2">
-                <Button type="submit" disabled={busy !== null}>
+                <Button type="submit" disabled={busy !== null || studentEmailCheck.isBlocked}>
                   {busy === `edit-${editTarget.id}` ? "Saving..." : "Save"}
                 </Button>
                 <Button type="button" variant="secondary" onClick={() => setEditTarget(null)}>
@@ -479,7 +487,21 @@ export function StudentsPage() {
             </div>
             <div>
               <FieldLabel>Institutional Email</FieldLabel>
-              <Input name="email" type="email" required autoComplete="off" placeholder="aarav@college.edu.in" />
+              <Input
+                name="email"
+                type="email"
+                required
+                autoComplete="off"
+                value={studentEmail}
+                onChange={(e) => setStudentEmail(e.target.value)}
+                placeholder="aarav@college.edu.in"
+              />
+              {studentEmailCheck.checking && (
+                <p className="text-xs text-slate-500 mt-1">Checking email availability...</p>
+              )}
+              {studentEmailCheck.conflictMessage && (
+                <p className="text-xs text-rose-700 font-medium mt-1">{studentEmailCheck.conflictMessage}</p>
+              )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -525,7 +547,7 @@ export function StudentsPage() {
                 <Input name="active_backlogs" type="number" min="0" max="20" defaultValue="0" />
               </div>
             </div>
-            <Button type="submit" disabled={busy !== null}>
+            <Button type="submit" disabled={busy !== null || studentEmailCheck.isBlocked}>
               {busy === "add" ? "Adding & Sending Email..." : "Add & Send Invite"}
             </Button>
           </form>

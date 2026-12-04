@@ -215,3 +215,16 @@ export function acceptInvitation(input: {
     body: JSON.stringify(input),
   });
 }
+
+export function checkEmailAvailability(email: string) {
+  return apiRequest<{
+    data: {
+      available: boolean;
+      conflict: {
+        reason: string;
+        existing_role: string;
+        message: string;
+      } | null;
+    };
+  }>(`/api/v1/auth/check-email?email=${encodeURIComponent(email.trim().toLowerCase())}`);
+}

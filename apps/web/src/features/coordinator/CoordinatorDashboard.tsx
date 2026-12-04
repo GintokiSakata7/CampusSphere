@@ -13,6 +13,7 @@ import {
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
+import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { formatDateTime, formatLabel } from "../../lib/format.js";
@@ -119,6 +120,8 @@ export function CoordinatorDashboard() {
   const [search, setSearch] = useState("");
   const [deptId, setDeptId] = useState("");
   const [batchId, setBatchId] = useState("");
+  const [studentEmail, setStudentEmail] = useState("");
+  const studentEmailCheck = useEmailAvailability(studentEmail, tab === "add");
 
   const [editStudent, setEditStudent] = useState<{ id: string; name: string; cgpa: string; backlogs: string } | null>(null);
   const [inspectDriveId, setInspectDriveId] = useState<string | null>(null);
@@ -174,6 +177,10 @@ export function CoordinatorDashboard() {
   async function handleAddStudent(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
+    if (studentEmailCheck.isBlocked && studentEmailCheck.conflictMessage) {
+      showError(new Error(studentEmailCheck.conflictMessage), studentEmailCheck.conflictMessage);
+      return;
+    }
     const form = e.currentTarget;
     setBusy("add-student");
     const fd = new FormData(form);
@@ -202,6 +209,7 @@ export function CoordinatorDashboard() {
           : "Student added."
       );
       form.reset();
+      setStudentEmail("");
       load();
       setTab("students");
     } catch (err) {
@@ -485,7 +493,21 @@ export function CoordinatorDashboard() {
             </div>
             <div>
               <FieldLabel>Institutional Email</FieldLabel>
-              <Input name="email" type="email" required autoComplete="off" placeholder="diya@college.edu.in" />
+              <Input
+                name="email"
+                type="email"
+                required
+                autoComplete="off"
+                value={studentEmail}
+                onChange={(e) => setStudentEmail(e.target.value)}
+                placeholder="diya@college.edu.in"
+              />
+              {studentEmailCheck.checking && (
+                <p className="text-xs text-slate-500 mt-1">Checking email availability...</p>
+              )}
+              {studentEmailCheck.conflictMessage && (
+                <p className="text-xs text-rose-700 font-medium mt-1">{studentEmailCheck.conflictMessage}</p>
+              )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -531,7 +553,7 @@ export function CoordinatorDashboard() {
                 <Input name="active_backlogs" type="number" min="0" max="20" defaultValue="0" />
               </div>
             </div>
-            <Button type="submit" disabled={busy !== null}>
+            <Button type="submit" disabled={busy !== null || studentEmailCheck.isBlocked}>
               {busy === "add-student" ? "Adding & Sending Email..." : "Add & Email Invite"}
             </Button>
           </form>

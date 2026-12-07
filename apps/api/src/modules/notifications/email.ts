@@ -185,6 +185,10 @@ export async function sendTrackedEmail(
 }
 
 export function buildPublicAppUrl(env: Bindings, path: string): string {
-  const base = (env.WEB_ORIGIN || "http://localhost:5173").replace(/\/$/, "");
+  const candidates = (env.WEB_ORIGIN || "http://localhost:5173")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !s.includes("*"));
+  const base = (candidates[0] ?? "http://localhost:5173").replace(/\/$/, "");
   return `${base}${path.startsWith("/") ? path : `/${path}`}`;
 }

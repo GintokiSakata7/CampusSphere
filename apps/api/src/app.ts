@@ -20,6 +20,20 @@ import { staffRouter } from "./modules/staff/routes.js";
 import { studentsRouter } from "./modules/students/routes.js";
 import type { AppEnv } from "./types.js";
 
+function isOriginAllowed(origin: string, patterns: readonly string[]): boolean {
+  for (const pattern of patterns) {
+    if (pattern === origin) return true;
+    if (pattern.startsWith("https://*.")) {
+      const suffix = pattern.slice("https://*".length);
+      if (origin.startsWith("https://") && origin.endsWith(suffix)) {
+        const subdomain = origin.slice("https://".length, origin.length - suffix.length);
+        if (/^[a-z0-9-]+$/i.test(subdomain)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 export const app = new Hono<AppEnv>();
 
 app.use("*", requestId());
@@ -28,12 +42,13 @@ app.use(
   "/api/*",
   cors({
     origin: (origin, context) => {
+      if (!origin) return "";
       const rawOrigin: string = context.env.WEB_ORIGIN ?? "http://localhost:5173";
       const allowed = rawOrigin
         .split(",")
         .map((s: string) => s.trim())
         .filter(Boolean);
-      return origin && allowed.includes(origin) ? origin : "";
+      return isOriginAllowed(origin, allowed) ? origin : "";
     },
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["Content-Type", "Authorization", "Idempotency-Key", "X-CSRF-Token", "X-Tenant-ID", "X-Portal"],

@@ -5,8 +5,8 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
-    "APP_ENV": "development",
-    "WEB_ORIGIN": "http://localhost:5173"
+    "APP_ENV": "production",
+    "WEB_ORIGIN": "https://campussphere.pages.dev,https://*.campussphere.pages.dev,http://localhost:5173"
   },
   "observability": {
     "enabled": true

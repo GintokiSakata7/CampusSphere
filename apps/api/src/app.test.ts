@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { app } from './app.js';
+import { buildPublicAppUrl } from './modules/notifications/email.js';
 
 describe('CampusSphere API scaffold', () => {
   it('exposes a basic health endpoint', async () => {
@@ -54,5 +55,48 @@ describe('CampusSphere API scaffold', () => {
     await expect(res.json()).resolves.toMatchObject({
       error: { code: 'VALIDATION_ERROR' },
     });
+  });
+
+  it('allows exact and Cloudflare Pages preview CORS origins while blocking untrusted origins', async () => {
+    const env = {
+      APP_ENV: 'production' as const,
+      WEB_ORIGIN: 'https://campussphere.pages.dev,https://*.campussphere.pages.dev,http://localhost:5173',
+    };
+
+    const prod = await app.request(
+      '/api/v1/health',
+      { method: 'OPTIONS', headers: { Origin: 'https://campussphere.pages.dev' } },
+      env
+    );
+    expect(prod.headers.get('Access-Control-Allow-Origin')).toBe('https://campussphere.pages.dev');
+
+    const preview = await app.request(
+      '/api/v1/health',
+      { method: 'OPTIONS', headers: { Origin: 'https://213055fc.campussphere.pages.dev' } },
+      env
+    );
+    expect(preview.headers.get('Access-Control-Allow-Origin')).toBe('https://213055fc.campussphere.pages.dev');
+
+    const local = await app.request(
+      '/api/v1/health',
+      { method: 'OPTIONS', headers: { Origin: 'http://localhost:5173' } },
+      env
+    );
+    expect(local.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
+
+    const evil = await app.request(
+      '/api/v1/health',
+      { method: 'OPTIONS', headers: { Origin: 'https://evil.example.com' } },
+      env
+    );
+    expect(evil.headers.get('Access-Control-Allow-Origin')).toBeNull();
+  });
+
+  it('uses the first concrete origin from WEB_ORIGIN for activation URLs', () => {
+    const url = buildPublicAppUrl(
+      { WEB_ORIGIN: 'https://campussphere.pages.dev,https://*.campussphere.pages.dev,http://localhost:5173' },
+      '/activate?token=abc'
+    );
+    expect(url).toBe('https://campussphere.pages.dev/activate?token=abc');
   });
 });

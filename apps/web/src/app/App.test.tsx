@@ -3,6 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveStoredSession, type StoredSession } from "../lib/api.js";
+import { formatBatchStanding } from "../lib/format.js";
 import { AppRoutes } from "./App.js";
 import { AuthProvider } from "./AuthContext.js";
 
@@ -102,5 +103,14 @@ describe("CampusBridge authentication & portal boundaries", () => {
       expect(localStorage.getItem("cb_session_v1")).toBeNull();
       expect(screen.getByText(/Sign in to your placement portal/i)).toBeInTheDocument();
     });
+  });
+
+  it("maps batch graduation years to 1st..4th/Final year standings cleanly", () => {
+    const dec2026 = new Date("2026-12-07T10:00:00Z");
+    expect(formatBatchStanding(2027, dec2026)).toBe("4th / Final Year");
+    expect(formatBatchStanding(2028, dec2026)).toBe("3rd Year");
+    expect(formatBatchStanding(2029, dec2026)).toBe("2nd Year");
+    expect(formatBatchStanding(2030, dec2026)).toBe("1st Year");
+    expect(formatBatchStanding(2025, dec2026)).toBe("Alumni");
   });
 });

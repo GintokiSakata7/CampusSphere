@@ -15,7 +15,7 @@ import {
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
-import { downloadCsv, formatInr, formatLabel } from "../../lib/format.js";
+import { downloadCsv, formatBatchStanding, formatInr, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./TpoDashboard.js";
 
 interface DriveStageRow {
@@ -108,6 +108,7 @@ interface SimpleOpt {
   id: string;
   name?: string;
   label?: string;
+  graduationYear?: number;
   fullName?: string;
   companyName?: string;
   recruiterId?: string;
@@ -116,7 +117,7 @@ interface SimpleOpt {
 export function DrivesPage() {
   const [drives, setDrives] = useState<DriveRow[]>([]);
   const [companies, setCompanies] = useState<SimpleOpt[]>([]);
-  const [acadYears, setAcadYears] = useState<SimpleOpt[]>([]);
+  const [batches, setBatches] = useState<SimpleOpt[]>([]);
   const [recruiters, setRecruiters] = useState<SimpleOpt[]>([]);
 
   const [tab, setTab] = useState<"list" | "create">("list");
@@ -137,7 +138,7 @@ export function DrivesPage() {
   const [canUpdateStages, setCanUpdateStages] = useState(true);
   const [canScheduleInterviews, setCanScheduleInterviews] = useState(true);
   const [canExportApplicants, setCanExportApplicants] = useState(false);
-  const [acadYearId, setAcadYearId] = useState("");
+  const [selectedBatchId, setSelectedBatchId] = useState("");
   const [companyId, setCompanyId] = useState("");
 
   const [showCancelForm, setShowCancelForm] = useState(false);
@@ -162,15 +163,14 @@ export function DrivesPage() {
     Promise.all([
       apiRequest<{ data: DriveRow[] }>("/api/v1/drives"),
       apiRequest<{ data: SimpleOpt[] }>("/api/v1/companies"),
-      apiRequest<{ data: SimpleOpt[] }>("/api/v1/org/academic-years"),
+      apiRequest<{ data: SimpleOpt[] }>("/api/v1/org/batches"),
       apiRequest<{ data: SimpleOpt[] }>("/api/v1/companies/recruiters"),
     ])
-      .then(([d, c, y, r]) => {
+      .then(([d, c, b, r]) => {
         setDrives(d.data);
         setCompanies(c.data);
-        setAcadYears(y.data);
+        setBatches(b.data);
         setRecruiters(r.data);
-        setAcadYearId((prev) => prev || (y.data.length === 1 ? y.data[0]!.id : ""));
         setCompanyId((prev) => prev || (c.data.length === 1 ? c.data[0]!.id : ""));
         setSelectedDrive((cur) => (cur ? d.data.find((x) => x.id === cur.id) ?? cur : null));
       })
@@ -199,7 +199,7 @@ export function DrivesPage() {
         method: "POST",
         body: JSON.stringify({
           company_id: companyId,
-          academic_year_id: acadYearId,
+          allowed_batch_ids: selectedBatchId ? [selectedBatchId] : [],
           title: String(fd.get("title")),
           job_type: String(fd.get("job_type")),
           work_mode: String(fd.get("work_mode") || "onsite"),
@@ -483,17 +483,17 @@ export function DrivesPage() {
                 </select>
               </div>
               <div>
-                <FieldLabel>Academic Year</FieldLabel>
+                <FieldLabel>Target Grad Batch / Year</FieldLabel>
                 <select
-                  required
-                  value={acadYearId}
-                  onChange={(e) => setAcadYearId(e.target.value)}
+                  value={selectedBatchId}
+                  onChange={(e) => setSelectedBatchId(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
                 >
-                  <option value="">Select year...</option>
-                  {acadYears.map((y) => (
-                    <option key={y.id} value={y.id}>
-                      {y.label}
+                  <option value="">All Batches (All eligible cohorts)</option>
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.label}
+                      {b.graduationYear ? ` — ${formatBatchStanding(b.graduationYear)}` : ""}
                     </option>
                   ))}
                 </select>

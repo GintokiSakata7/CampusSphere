@@ -61,7 +61,7 @@ export function TpoDashboard() {
   }, []);
 
   const m = data?.metrics;
-  const orgReady = (m?.academic_years ?? 0) > 0 && (m?.departments ?? 0) > 0 && (m?.batches ?? 0) > 0;
+  const orgReady = (m?.departments ?? 0) > 0 && (m?.batches ?? 0) > 0;
 
   function handleExportSummary() {
     if (!data) return;
@@ -140,7 +140,7 @@ export function TpoDashboard() {
               to="/tpo/organization"
               className="flex items-center justify-between p-3.5 rounded-md border border-slate-200 hover:bg-slate-50"
             >
-              <span>1. Academic Years, Departments &amp; Batches</span>
+              <span>1. Graduating Batches &amp; Departments</span>
               <Badge tone={orgReady ? "success" : "warn"}>{orgReady ? "Done" : "Pending"}</Badge>
             </Link>
             <Link

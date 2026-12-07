@@ -6,8 +6,9 @@ import {
   BranchCreateSchema,
   DepartmentCreateSchema,
 } from "@campusbridge/shared";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { Hono } from "hono";
+import { resolveTenantAcademicYearId } from "../../lib/academic-year.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
@@ -184,7 +185,11 @@ orgRouter.get("/batches", requirePermission("org:structure:read"), async (c) => 
   const actor = c.get("actor")!;
   const db = c.get("db");
   const rows = await withTenantTx(db, actor.tenantId!, (tx) =>
-    tx.select().from(batches).where(eq(batches.tenantId, actor.tenantId!))
+    tx
+      .select()
+      .from(batches)
+      .where(eq(batches.tenantId, actor.tenantId!))
+      .orderBy(asc(batches.graduationYear))
   );
   return c.json({ data: rows });
 });
@@ -198,23 +203,24 @@ orgRouter.post("/batches", requirePermission("org:structure:write"), async (c) =
 
   const actor = c.get("actor")!;
   const db = c.get("db");
+  const resolvedLabel =
+    parsed.data.label ?? `${String(parsed.data.graduation_year - 4).slice(-2)}-${parsed.data.graduation_year}`;
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const [acadYear] = await tx
-      .select({ id: academicYears.id })
-      .from(academicYears)
-      .where(and(eq(academicYears.tenantId, actor.tenantId!), eq(academicYears.id, parsed.data.academic_year_id)))
-      .limit(1);
+    const academicYearId = await resolveTenantAcademicYearId(tx, actor.tenantId!, {
+      explicitYearId: parsed.data.academic_year_id,
+      graduationYearHint: parsed.data.graduation_year,
+    });
 
-    if (!acadYear) return null;
+    if (!academicYearId) return null;
 
     const [row] = await tx
       .insert(batches)
       .values({
         tenantId: actor.tenantId!,
-        academicYearId: parsed.data.academic_year_id,
+        academicYearId,
         graduationYear: parsed.data.graduation_year,
-        label: parsed.data.label,
+        label: resolvedLabel,
       })
       .returning();
 

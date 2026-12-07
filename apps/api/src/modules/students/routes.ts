@@ -69,6 +69,7 @@ studentsRouter.get("/", async (c) => {
         departmentCode: departments.code,
         departmentName: departments.name,
         batchLabel: batches.label,
+        batchGraduationYear: batches.graduationYear,
       })
       .from(studentProfiles)
       .innerJoin(users, eq(studentProfiles.userId, users.id))

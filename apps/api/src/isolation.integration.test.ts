@@ -1505,5 +1505,29 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
     expect(csvRes.body.data.skipped_count).toBe(2);
     expect(csvRes.body.data.results[1]?.status).toBe("skipped");
     expect(csvRes.body.data.results[2]?.reason).toContain("Email already exists");
+
+    // 6. Creating a Grad Batch (e.g. 24-2028) and Drive without academic_year_id auto-provisions/resolves season
+    const autoBatchB = await apiJson<{ data: { id: string; graduationYear: number; label: string } }>(
+      "/api/v1/org/batches",
+      { method: "POST", body: JSON.stringify({ graduation_year: 2028, label: "24-2028" }) },
+      tpoBToken
+    );
+    expect(autoBatchB.status).toBe(201);
+    expect(autoBatchB.body.data.label).toBe("24-2028");
+    expect(autoBatchB.body.data.graduationYear).toBe(2028);
+
+    const driveWithoutYear = await apiJson<{ data: { drive: { id: string } } }>(
+      "/api/v1/drives",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          company_id: companyAId,
+          allowed_batch_ids: [batchAId],
+          title: "Batch Targeted Role",
+        }),
+      },
+      tpoAToken
+    );
+    expect(driveWithoutYear.status).toBe(201);
   });
 });

@@ -5,6 +5,22 @@ export function formatLabel(raw: string | null | undefined): string {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+/**
+ * Computes a student's academic standing (e.g. 1st Year .. 4th / Final Year)
+ * from a batch graduation year using the June/July academic rollover.
+ */
+export function formatBatchStanding(graduationYear: number | null | undefined, now = new Date()): string {
+  if (!graduationYear) return "";
+  const activeFinalGradYear = now.getMonth() + 1 >= 6 ? now.getFullYear() + 1 : now.getFullYear();
+  const yearOfStudy = 4 - (graduationYear - activeFinalGradYear);
+  if (yearOfStudy === 4) return "4th / Final Year";
+  if (yearOfStudy === 3) return "3rd Year";
+  if (yearOfStudy === 2) return "2nd Year";
+  if (yearOfStudy === 1) return "1st Year";
+  if (yearOfStudy > 4) return "Alumni";
+  return "Incoming";
+}
+
 export function formatInr(value: string | number | null | undefined): string {
   if (value === null || value === undefined || value === "") return "—";
   const num = typeof value === "number" ? value : Number(value);

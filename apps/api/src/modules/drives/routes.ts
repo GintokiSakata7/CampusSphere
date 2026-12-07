@@ -1,5 +1,4 @@
 import {
-  academicYears,
   applications,
   applicationStageHistory,
   batches,
@@ -29,6 +28,7 @@ import {
 import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
+import { resolveTenantAcademicYearId } from "../../lib/academic-year.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
@@ -171,13 +171,12 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
       .where(and(eq(companies.tenantId, actor.tenantId!), eq(companies.id, input.company_id)))
       .limit(1);
 
-    const [acadYear] = await tx
-      .select({ id: academicYears.id })
-      .from(academicYears)
-      .where(and(eq(academicYears.tenantId, actor.tenantId!), eq(academicYears.id, input.academic_year_id)))
-      .limit(1);
+    const resolvedAcadYearId = await resolveTenantAcademicYearId(tx, actor.tenantId!, {
+      explicitYearId: input.academic_year_id,
+      preferredBatchIds: input.allowed_batch_ids,
+    });
 
-    if (!comp || !acadYear) {
+    if (!comp || !resolvedAcadYearId) {
       return { error: "not_found" as const };
     }
 
@@ -211,7 +210,7 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
       .values({
         tenantId: actor.tenantId!,
         companyId: input.company_id,
-        academicYearId: input.academic_year_id,
+        academicYearId: resolvedAcadYearId,
         title: input.title,
         jobType: input.job_type,
         ctcMin: input.ctc_min !== undefined ? input.ctc_min.toFixed(2) : null,

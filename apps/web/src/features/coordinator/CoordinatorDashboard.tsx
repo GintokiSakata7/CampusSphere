@@ -16,7 +16,7 @@ import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
-import { formatDateTime, formatLabel } from "../../lib/format.js";
+import { formatBatchStanding, formatDateTime, formatLabel } from "../../lib/format.js";
 
 interface CoordinatorData {
   scopes: Array<{ scopeType: string; departmentId: string | null; branchId: string | null; batchId: string | null }>;
@@ -110,6 +110,7 @@ interface OrgOpt {
   code?: string;
   name?: string;
   label?: string;
+  graduationYear?: number;
 }
 
 export function CoordinatorDashboard() {
@@ -538,6 +539,7 @@ export function CoordinatorDashboard() {
                   {batches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.label}
+                      {b.graduationYear ? ` — ${formatBatchStanding(b.graduationYear)}` : ""}
                     </option>
                   ))}
                 </select>

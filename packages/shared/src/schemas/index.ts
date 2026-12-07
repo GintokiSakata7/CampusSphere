@@ -64,9 +64,9 @@ export const BranchCreateSchema = z.object({
 });
 
 export const BatchCreateSchema = z.object({
-  academic_year_id: z.string().uuid(),
+  academic_year_id: z.string().uuid().optional(),
   graduation_year: z.number().int().min(2020).max(2040),
-  label: z.string().trim().min(2).max(40),
+  label: z.string().trim().min(2).max(40).optional(),
 });
 
 export const CoordinatorScopeInputSchema = z.object({
@@ -186,7 +186,7 @@ export const JOB_TYPES = [
 
 export const DriveCreateSchema = z.object({
   company_id: z.string().uuid(),
-  academic_year_id: z.string().uuid(),
+  academic_year_id: z.string().uuid().optional(),
   title: z.string().trim().min(2).max(180),
   job_type: z.enum(JOB_TYPES).default("full_time"),
   ctc_min: z.number().min(0).optional(),

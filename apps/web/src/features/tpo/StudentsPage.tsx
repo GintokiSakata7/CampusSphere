@@ -15,7 +15,7 @@ import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
-import { downloadCsv, formatLabel } from "../../lib/format.js";
+import { downloadCsv, formatBatchStanding, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./TpoDashboard.js";
 
 interface StudentRow {
@@ -26,7 +26,9 @@ interface StudentRow {
   departmentId: string;
   departmentCode: string | null;
   departmentName: string | null;
+  batchId?: string | null;
   batchLabel: string | null;
+  batchGraduationYear?: number | null;
   primaryResumeFileId: string | null;
   isActivated: boolean;
   currentCgpa: string | null;
@@ -39,6 +41,7 @@ interface OrgOpt {
   code?: string;
   name?: string;
   label?: string;
+  graduationYear?: number;
 }
 
 interface ParsedCsvRow {
@@ -88,6 +91,7 @@ export function StudentsPage() {
   const [tab, setTab] = useState<"directory" | "add" | "csv">("directory");
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("all");
+  const [batchFilter, setBatchFilter] = useState("all");
 
   const [deptId, setDeptId] = useState("");
   const [batchId, setBatchId] = useState("");
@@ -247,6 +251,7 @@ export function StudentsPage() {
 
   const visibleStudents = students.filter((s) => {
     if (deptFilter !== "all" && s.departmentId !== deptFilter) return false;
+    if (batchFilter !== "all" && s.batchId !== batchFilter) return false;
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -334,6 +339,19 @@ export function StudentsPage() {
                   </option>
                 ))}
               </select>
+              <select
+                value={batchFilter}
+                onChange={(e) => setBatchFilter(e.target.value)}
+                className="px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+              >
+                <option value="all">All Years / Batches</option>
+                {batches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.label}
+                    {b.graduationYear ? ` (${formatBatchStanding(b.graduationYear)})` : ""}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="text-xs text-slate-500">{visibleStudents.length} shown</div>
           </div>
@@ -411,7 +429,12 @@ export function StudentsPage() {
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-600">
                         <div className="font-medium text-slate-800">{s.departmentCode ?? s.departmentName ?? "—"}</div>
-                        <div>{s.batchLabel ?? "—"}</div>
+                        <div>
+                          {s.batchLabel ?? "—"}
+                          {s.batchGraduationYear ? (
+                            <span className="text-slate-500"> ({formatBatchStanding(s.batchGraduationYear)})</span>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="px-4 py-3 tabular-nums text-slate-700">
                         {s.currentCgpa ?? "0.00"} CGPA &bull; {s.activeBacklogs ?? 0} backlogs
@@ -532,6 +555,7 @@ export function StudentsPage() {
                   {batches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.label}
+                      {b.graduationYear ? ` — ${formatBatchStanding(b.graduationYear)}` : ""}
                     </option>
                   ))}
                 </select>

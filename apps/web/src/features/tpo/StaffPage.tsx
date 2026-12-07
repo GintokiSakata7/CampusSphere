@@ -15,7 +15,7 @@ import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
-import { formatDate, formatLabel } from "../../lib/format.js";
+import { formatBatchStanding, formatDate, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./TpoDashboard.js";
 
 interface StaffMember {
@@ -40,6 +40,7 @@ interface OrgOption {
   code?: string;
   name?: string;
   label?: string;
+  graduationYear?: number;
 }
 
 interface PendingTransfer {
@@ -108,7 +109,9 @@ export function StaffPage() {
     }
     if (s.scopeType === "batch" && s.batchId) {
       const batch = batches.find((b) => b.id === s.batchId);
-      return batch ? `Batch: ${batch.label}` : "Batch";
+      if (!batch) return "Batch";
+      const standing = formatBatchStanding(batch.graduationYear);
+      return standing ? `Batch: ${batch.label} (${standing})` : `Batch: ${batch.label}`;
     }
     return formatLabel(s.scopeType);
   }
@@ -342,11 +345,13 @@ export function StaffPage() {
                   className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
                 >
                   <option value="">Select {editScopeType}...</option>
-                  {editChoices.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.code ? `${opt.code} — ${opt.name}` : opt.label}
-                    </option>
-                  ))}
+                    {editChoices.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.code
+                          ? `${opt.code} — ${opt.name}`
+                          : `${opt.label}${opt.graduationYear ? ` (${formatBatchStanding(opt.graduationYear)})` : ""}`}
+                      </option>
+                    ))}
                 </select>
               </div>
               <div className="flex gap-2">
@@ -499,7 +504,9 @@ export function StaffPage() {
                     <option value="">Select {scopeType}...</option>
                     {scopeChoices.map((opt) => (
                       <option key={opt.id} value={opt.id}>
-                        {opt.code ? `${opt.code} — ${opt.name}` : opt.label}
+                        {opt.code
+                          ? `${opt.code} — ${opt.name}`
+                          : `${opt.label}${opt.graduationYear ? ` (${formatBatchStanding(opt.graduationYear)})` : ""}`}
                       </option>
                     ))}
                   </select>

@@ -14,6 +14,7 @@ import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest, checkEmailAvailability } from "../../lib/api.js";
+import { formatBatchStanding } from "../../lib/format.js";
 import { TPO_NAV } from "./TpoDashboard.js";
 
 interface CompanyRow {
@@ -35,10 +36,10 @@ interface RecruiterRow {
   assigned_drives_count: number;
 }
 
-interface AcademicYearOpt {
+interface BatchOpt {
   id: string;
   label: string;
-  isCurrent?: boolean;
+  graduationYear: number;
 }
 
 interface DriveOpt {
@@ -58,7 +59,7 @@ function parseSkills(raw: string): string[] {
 export function CompaniesPage() {
   const [companies, setCompanies] = useState<CompanyRow[]>([]);
   const [recruiters, setRecruiters] = useState<RecruiterRow[]>([]);
-  const [acadYears, setAcadYears] = useState<AcademicYearOpt[]>([]);
+  const [batches, setBatches] = useState<BatchOpt[]>([]);
   const [drives, setDrives] = useState<DriveOpt[]>([]);
   const [tab, setTab] = useState<"overview" | "add-company" | "invite-recruiter">("overview");
 
@@ -76,13 +77,13 @@ export function CompaniesPage() {
     Promise.all([
       apiRequest<{ data: CompanyRow[] }>("/api/v1/companies"),
       apiRequest<{ data: RecruiterRow[] }>("/api/v1/companies/recruiters"),
-      apiRequest<{ data: AcademicYearOpt[] }>("/api/v1/org/academic-years"),
+      apiRequest<{ data: BatchOpt[] }>("/api/v1/org/batches"),
       apiRequest<{ data: DriveOpt[] }>("/api/v1/drives"),
     ])
-      .then(([c, r, y, d]) => {
+      .then(([c, r, b, d]) => {
         setCompanies(c.data);
         setRecruiters(r.data);
-        setAcadYears(y.data);
+        setBatches(b.data);
         setDrives(d.data);
       })
       .catch((err) => showError(err, "Failed to load companies."));
@@ -126,17 +127,17 @@ export function CompaniesPage() {
       let createdDriveId: string | null = null;
 
       if (createInitialDrive) {
-        const acadYearId = String(fd.get("academic_year_id") || "");
+        const targetBatchId = String(fd.get("target_batch_id") || "");
         const title = String(fd.get("drive_title") || "").trim();
-        if (!acadYearId || !title) {
-          throw new Error("Company created, but Academic Year and Role Title are required to create the initial drive.");
+        if (!title) {
+          throw new Error("Company created, but Role Title is required to create the initial drive.");
         }
 
         const driveRes = await apiRequest<{ data: { drive: { id: string } } }>("/api/v1/drives", {
           method: "POST",
           body: JSON.stringify({
             company_id: createdCompanyId,
-            academic_year_id: acadYearId,
+            allowed_batch_ids: targetBatchId ? [targetBatchId] : [],
             title,
             job_type: String(fd.get("job_type") || "full_time"),
             work_mode: String(fd.get("work_mode") || "onsite"),
@@ -233,7 +234,6 @@ export function CompaniesPage() {
     }
   }
 
-  const defaultYearId = acadYears.find((y) => y.isCurrent)?.id ?? acadYears[0]?.id ?? "";
   const skillTags = parseSkills(skillsInput);
 
   return (
@@ -366,17 +366,16 @@ export function CompaniesPage() {
                       <Input name="drive_title" required={createInitialDrive} placeholder="Software Engineer — Full Stack" />
                     </div>
                     <div>
-                      <FieldLabel>Academic Year</FieldLabel>
+                      <FieldLabel>Target Grad Batch / Year</FieldLabel>
                       <select
-                        name="academic_year_id"
-                        required={createInitialDrive}
-                        defaultValue={defaultYearId}
+                        name="target_batch_id"
+                        defaultValue=""
                         className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
                       >
-                        <option value="">Select academic year...</option>
-                        {acadYears.map((y) => (
-                          <option key={y.id} value={y.id}>
-                            {y.label}
+                        <option value="">All Batches (Open to all eligible cohorts)</option>
+                        {batches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.label} — {formatBatchStanding(b.graduationYear)}
                           </option>
                         ))}
                       </select>

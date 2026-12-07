@@ -11,14 +11,8 @@ import {
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
+import { formatBatchStanding } from "../../lib/format.js";
 import { TPO_NAV } from "./TpoDashboard.js";
-
-interface AcademicYear {
-  id: string;
-  label: string;
-  startsOn?: string;
-  endsOn?: string;
-}
 
 interface Department {
   id: string;
@@ -32,28 +26,46 @@ interface Batch {
   label: string;
 }
 
+function defaultGradYearRange() {
+  const now = new Date();
+  const baseGrad = now.getMonth() + 1 >= 6 ? now.getFullYear() + 1 : now.getFullYear();
+  return [
+    { startYear: baseGrad - 4, gradYear: baseGrad, label: `${String(baseGrad - 4).slice(-2)}-${baseGrad}` },
+    { startYear: baseGrad - 3, gradYear: baseGrad + 1, label: `${String(baseGrad - 3).slice(-2)}-${baseGrad + 1}` },
+    { startYear: baseGrad - 2, gradYear: baseGrad + 2, label: `${String(baseGrad - 2).slice(-2)}-${baseGrad + 2}` },
+    { startYear: baseGrad - 1, gradYear: baseGrad + 3, label: `${String(baseGrad - 1).slice(-2)}-${baseGrad + 3}` },
+  ];
+}
+
+function makeBatchSpanLabel(startStr: string, gradStr: string): string {
+  const s = startStr.trim();
+  const g = gradStr.trim();
+  if (s.length >= 2 && g.length === 4) {
+    return `${s.slice(-2)}-${g}`;
+  }
+  return g ? `Batch of ${g}` : "";
+}
+
 export function OrgSetupPage() {
-  const [acadYears, setAcadYears] = useState<AcademicYear[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
-  const [selectedYearId, setSelectedYearId] = useState("");
-  const [gradYear, setGradYear] = useState("2027");
-  const [batchLabel, setBatchLabel] = useState("Batch of 2027");
+
+  const presets = defaultGradYearRange();
+  const [startYear, setStartYear] = useState(String(presets[0]!.startYear));
+  const [gradYear, setGradYear] = useState(String(presets[0]!.gradYear));
+  const [batchLabel, setBatchLabel] = useState(presets[0]!.label);
   const [customBatchLabel, setCustomBatchLabel] = useState(false);
 
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const loadAll = useCallback(() => {
     Promise.all([
-      apiRequest<{ data: AcademicYear[] }>("/api/v1/org/academic-years"),
       apiRequest<{ data: Department[] }>("/api/v1/org/departments"),
       apiRequest<{ data: Batch[] }>("/api/v1/org/batches"),
     ])
-      .then(([y, d, ba]) => {
-        setAcadYears(y.data);
+      .then(([d, ba]) => {
         setDepartments(d.data);
         setBatches(ba.data);
-        setSelectedYearId((prev) => prev || y.data[0]?.id || "");
       })
       .catch((err) => showError(err, "Failed to load organization setup."));
   }, [showError]);
@@ -62,27 +74,28 @@ export function OrgSetupPage() {
     loadAll();
   }, [loadAll]);
 
-  async function createAcademicYear(e: FormEvent<HTMLFormElement>) {
+  async function createBatch(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
-    const form = e.currentTarget;
-    setBusy("year");
-    const fd = new FormData(form);
+    const numericGrad = Number(gradYear);
+    if (!Number.isInteger(numericGrad) || numericGrad < 2020 || numericGrad > 2040) {
+      showError(new Error("Invalid graduation year"), "Graduation year must be between 2020 and 2040.");
+      return;
+    }
+    setBusy("batch");
     try {
-      await apiRequest("/api/v1/org/academic-years", {
+      await apiRequest("/api/v1/org/batches", {
         method: "POST",
         body: JSON.stringify({
-          label: String(fd.get("label")),
-          starts_on: String(fd.get("starts_on")),
-          ends_on: String(fd.get("ends_on")),
-          is_current: true,
+          graduation_year: numericGrad,
+          label: batchLabel.trim() || makeBatchSpanLabel(startYear, gradYear),
         }),
       });
-      form.reset();
-      showNotice("Academic year added.");
+      setCustomBatchLabel(false);
+      showNotice(`Batch "${batchLabel.trim() || makeBatchSpanLabel(startYear, gradYear)}" added.`);
       loadAll();
     } catch (err) {
-      showError(err, "Failed to create academic year.");
+      showError(err, "Failed to create graduation batch.");
     } finally {
       setBusy(null);
     }
@@ -112,81 +125,122 @@ export function OrgSetupPage() {
     }
   }
 
-  async function createBatch(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (busy || !selectedYearId) return;
-    setBusy("batch");
-    try {
-      await apiRequest("/api/v1/org/batches", {
-        method: "POST",
-        body: JSON.stringify({
-          academic_year_id: selectedYearId,
-          graduation_year: Number(gradYear),
-          label: batchLabel.trim() || `Batch of ${gradYear}`,
-        }),
-      });
-      setCustomBatchLabel(false);
-      showNotice("Graduation batch added.");
-      loadAll();
-    } catch (err) {
-      showError(err, "Failed to create batch.");
-    } finally {
-      setBusy(null);
-    }
-  }
+  const previewStanding = formatBatchStanding(Number(gradYear));
 
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
       <PageHeader
         title="Organization Setup"
-        description="Set up your placement cycle, engineering departments, and graduating batches in three quick steps."
+        description="Set up your graduating batch cohorts (e.g. 23-2027 to distinguish 1st, 2nd, 3rd, and final-year students) and departments."
       />
 
       <FeedbackBanners error={error} notice={notice} />
 
       <div className="space-y-6 max-w-4xl">
         <Card className="p-6">
-          <div className="flex items-start justify-between gap-4 mb-4">
+          <div className="flex items-start justify-between gap-4 mb-3">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">1. Academic Year</h2>
-              <p className="text-sm text-slate-500 mt-0.5">Define the placement season dates (for example, 2026-27).</p>
+              <h2 className="text-base font-semibold text-slate-900">1. Grad Year / Batch Cohorts</h2>
+              <p className="text-sm text-slate-500 mt-0.5">
+                Add student batch cohorts (like <span className="font-mono text-slate-700">23-2027</span>,{" "}
+                <span className="font-mono text-slate-700">24-2028</span>,{" "}
+                <span className="font-mono text-slate-700">25-2029</span>) to separate 1st, 2nd, 3rd, and final-year students.
+              </p>
             </div>
-            <Badge tone={acadYears.length > 0 ? "success" : "neutral"}>{acadYears.length} added</Badge>
+            <Badge tone={batches.length > 0 ? "success" : "neutral"}>{batches.length} added</Badge>
           </div>
 
-          <form onSubmit={createAcademicYear} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+          <div className="flex flex-wrap items-center gap-2 mb-4">
+            <span className="text-xs font-medium text-slate-500">Quick fill:</span>
+            {presets.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => {
+                  setStartYear(String(p.startYear));
+                  setGradYear(String(p.gradYear));
+                  setBatchLabel(p.label);
+                  setCustomBatchLabel(false);
+                }}
+                className="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                {p.label} ({formatBatchStanding(p.gradYear)})
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={createBatch} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
             <div>
-              <FieldLabel>Academic Year Label</FieldLabel>
-              <Input name="label" required placeholder="e.g. 2026-27" />
+              <FieldLabel>Intake / Start Year</FieldLabel>
+              <Input
+                type="number"
+                min="2015"
+                max="2040"
+                required
+                value={startYear}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setStartYear(v);
+                  if (!customBatchLabel && v.length === 4 && gradYear.length === 4) {
+                    setBatchLabel(makeBatchSpanLabel(v, gradYear));
+                  }
+                }}
+              />
             </div>
             <div>
-              <FieldLabel>Start Date</FieldLabel>
-              <Input name="starts_on" type="date" required />
+              <FieldLabel>Grad / Passing Year</FieldLabel>
+              <Input
+                type="number"
+                min="2020"
+                max="2040"
+                required
+                value={gradYear}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setGradYear(v);
+                  if (!customBatchLabel && v.length === 4) {
+                    const computedStart = String(Number(v) - 4);
+                    setStartYear(computedStart);
+                    setBatchLabel(makeBatchSpanLabel(computedStart, v));
+                  }
+                }}
+              />
             </div>
             <div>
-              <FieldLabel>End Date</FieldLabel>
-              <Input name="ends_on" type="date" required />
+              <FieldLabel>Batch Label</FieldLabel>
+              <Input
+                required
+                value={batchLabel}
+                onChange={(e) => {
+                  setBatchLabel(e.target.value);
+                  setCustomBatchLabel(true);
+                }}
+                placeholder="e.g. 23-2027"
+              />
             </div>
             <div>
               <Button type="submit" disabled={busy !== null} className="w-full">
-                {busy === "year" ? "Saving..." : "Add Year"}
+                {busy === "batch" ? "Saving..." : "Add Batch"}
               </Button>
             </div>
           </form>
 
-          {acadYears.length > 0 && (
+          {previewStanding && (
+            <p className="text-xs text-slate-500 mt-2">
+              Current year standing for <span className="font-mono font-medium text-slate-700">{batchLabel || gradYear}</span>:{" "}
+              <span className="font-medium text-slate-800">{previewStanding}</span>
+            </p>
+          )}
+
+          {batches.length > 0 && (
             <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap gap-2">
-              {acadYears.map((y) => (
+              {batches.map((b) => (
                 <div
-                  key={y.id}
-                  className="px-3 py-1.5 rounded-md bg-slate-50 border border-slate-200 text-sm text-slate-800"
+                  key={b.id}
+                  className="px-3 py-1.5 rounded-md bg-slate-50 border border-slate-200 text-sm text-slate-800 flex items-center gap-2"
                 >
-                  <span className="font-medium">{y.label}</span>
-                  {y.startsOn && y.endsOn ? (
-                    <span className="text-slate-500 ml-2">
-                      ({y.startsOn} to {y.endsOn})
-                    </span>
-                  ) : null}
+                  <span className="font-mono font-semibold text-slate-900">{b.label}</span>
+                  <Badge tone="info">{formatBatchStanding(b.graduationYear)}</Badge>
                 </div>
               ))}
             </div>
@@ -226,88 +280,6 @@ export function OrgSetupPage() {
                 <div key={d.id} className="py-2 flex items-center gap-3 text-sm">
                   <span className="font-mono font-semibold text-slate-900 min-w-16">{d.code}</span>
                   <span className="text-slate-700">{d.name}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
-
-        <Card className="p-6">
-          <div className="flex items-start justify-between gap-4 mb-4">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">3. Graduation Batches</h2>
-              <p className="text-sm text-slate-500 mt-0.5">
-                Add passing-out batches (for example, Batch of 2027) linked to an academic year.
-              </p>
-            </div>
-            <Badge tone={batches.length > 0 ? "success" : "neutral"}>{batches.length} added</Badge>
-          </div>
-
-          {acadYears.length === 0 ? (
-            <p className="text-sm text-slate-500">Add an Academic Year in Step 1 first before creating batches.</p>
-          ) : (
-            <form onSubmit={createBatch} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-              <div>
-                <FieldLabel>Academic Year</FieldLabel>
-                <select
-                  required
-                  value={selectedYearId}
-                  onChange={(e) => setSelectedYearId(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                >
-                  {acadYears.map((y) => (
-                    <option key={y.id} value={y.id}>
-                      {y.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <FieldLabel>Passing Year</FieldLabel>
-                <Input
-                  type="number"
-                  min="2020"
-                  max="2040"
-                  required
-                  value={gradYear}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setGradYear(v);
-                    if (!customBatchLabel && v.length === 4) {
-                      setBatchLabel(`Batch of ${v}`);
-                    }
-                  }}
-                />
-              </div>
-              <div>
-                <FieldLabel>Batch Name</FieldLabel>
-                <Input
-                  required
-                  value={batchLabel}
-                  onChange={(e) => {
-                    setBatchLabel(e.target.value);
-                    setCustomBatchLabel(true);
-                  }}
-                  placeholder="Batch of 2027"
-                />
-              </div>
-              <div>
-                <Button type="submit" disabled={busy !== null} className="w-full">
-                  {busy === "batch" ? "Saving..." : "Add Batch"}
-                </Button>
-              </div>
-            </form>
-          )}
-
-          {batches.length > 0 && (
-            <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap gap-2">
-              {batches.map((b) => (
-                <div
-                  key={b.id}
-                  className="px-3 py-1.5 rounded-md bg-slate-50 border border-slate-200 text-sm text-slate-800"
-                >
-                  <span className="font-medium">{b.label}</span>
-                  <span className="text-slate-500 ml-1.5">({b.graduationYear})</span>
                 </div>
               ))}
             </div>

@@ -17,7 +17,7 @@ import {
   hasPermission,
   type Role,
 } from "@campusbridge/shared";
-import { and, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from "../../lib/crypto.js";
 import { findGlobalEmailConflict } from "../../lib/email-uniqueness.js";
@@ -368,6 +368,8 @@ authRouter.post("/invitations/accept", async (c) => {
   const sessionExpiresAt = new Date(Date.now() + SESSION_TTL_MS);
 
   const activated = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${inv.invitation.tenantId}, true)`);
+
     const [existingUser] = await tx
       .select()
       .from(users)

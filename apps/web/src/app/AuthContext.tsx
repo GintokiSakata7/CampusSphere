@@ -1,5 +1,5 @@
 import type { Role } from "@campusbridge/shared";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ApiError,
   apiRequest,
@@ -19,8 +19,10 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSessionState] = useState<StoredSession | null>(() => loadStoredSession());
+  const skipInitialVerifyTokenRef = useRef<string | null>(null);
 
   function setSession(next: StoredSession | null) {
+    skipInitialVerifyTokenRef.current = next?.token ?? null;
     saveStoredSession(next);
     setSessionState(next);
   }
@@ -37,6 +39,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const activeToken = session?.token;
     if (!activeToken) return;
+    if (skipInitialVerifyTokenRef.current === activeToken) {
+      skipInitialVerifyTokenRef.current = null;
+      return;
+    }
 
     let cancelled = false;
     fetchCurrentSession()

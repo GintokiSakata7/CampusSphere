@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { saveStoredSession, type StoredSession } from "../lib/api.js";
+import { apiRequest, saveStoredSession, type StoredSession } from "../lib/api.js";
 import { formatBatchStanding } from "../lib/format.js";
 import { AppRoutes } from "./App.js";
 import { AuthProvider } from "./AuthContext.js";
@@ -29,6 +29,7 @@ describe("CampusBridge authentication & portal boundaries", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     localStorage.clear();
   });
 
@@ -87,7 +88,7 @@ describe("CampusBridge authentication & portal boundaries", () => {
     };
     saveStoredSession(studentSession);
 
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(
         JSON.stringify({
           error: { code: "UNAUTHORIZED", message: "Invalid, expired, or suspended session.", request_id: "req-1" },
@@ -112,5 +113,26 @@ describe("CampusBridge authentication & portal boundaries", () => {
     expect(formatBatchStanding(2029, dec2026)).toBe("2nd Year");
     expect(formatBatchStanding(2030, dec2026)).toBe("1st Year");
     expect(formatBatchStanding(2025, dec2026)).toBe("Alumni");
+  });
+
+  it("retries idempotent GET requests transparently on transient 503/500 responses", async () => {
+    let calls = 0;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "Temporary DB timeout" } }),
+          { status: 503, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ data: { ok: true } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const res = await apiRequest<{ data: { ok: boolean } }>("/api/v1/health");
+    expect(res.data.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

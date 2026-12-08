@@ -58,6 +58,7 @@ interface DriveApplicant {
 
 export function RecruiterDashboard() {
   const [data, setData] = useState<RecruiterData | null>(null);
+  const [loading, setLoading] = useState(true);
   const [selectedDriveId, setSelectedDriveId] = useState<string | null>(null);
   const [stages, setStages] = useState<DriveStage[]>([]);
   const [applicants, setApplicants] = useState<DriveApplicant[]>([]);
@@ -75,9 +76,11 @@ export function RecruiterDashboard() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const loadDashboard = useCallback(() => {
+    setLoading(true);
     apiRequest<{ data: RecruiterData }>("/api/v1/dashboards/recruiter")
       .then((res) => setData(res.data))
-      .catch((err) => showError(err, "Failed to load assigned drives."));
+      .catch((err) => showError(err, "Failed to load assigned drives."))
+      .finally(() => setLoading(false));
   }, [showError]);
 
   useEffect(() => {
@@ -209,20 +212,32 @@ export function RecruiterDashboard() {
       <FeedbackBanners error={error} notice={notice} />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatCard label="Assigned Drives" value={assignedDrives.length} />
-        <StatCard label="Total Applicants" value={assignedDrives.reduce((acc, d) => acc + d.applicants_count, 0)} />
+        <StatCard label="Assigned Drives" value={loading && !data ? "—" : assignedDrives.length} />
+        <StatCard
+          label="Total Applicants"
+          value={loading && !data ? "—" : assignedDrives.reduce((acc, d) => acc + d.applicants_count, 0)}
+        />
         <StatCard
           label="Results Submitted"
-          value={assignedDrives.filter((d) => d.results_submitted_at && !d.results_confirmed_at).length}
+          value={
+            loading && !data
+              ? "—"
+              : assignedDrives.filter((d) => d.results_submitted_at && !d.results_confirmed_at).length
+          }
         />
-        <StatCard label="Confirmed by TPO" value={assignedDrives.filter((d) => d.results_confirmed_at).length} />
+        <StatCard
+          label="Confirmed by TPO"
+          value={loading && !data ? "—" : assignedDrives.filter((d) => d.results_confirmed_at).length}
+        />
       </div>
 
       <Card className="overflow-hidden mb-6">
         <div className="px-4 py-3 border-b border-slate-200">
           <h2 className="text-sm font-semibold text-slate-900">Assigned Drives</h2>
         </div>
-        {assignedDrives.length === 0 ? (
+        {loading && !data ? (
+          <div className="p-8 text-center text-sm text-slate-500">Loading assigned drives...</div>
+        ) : assignedDrives.length === 0 ? (
           <EmptyState title="No placement drives assigned" description="Once this institution's TPO assigns your account to a drive, candidates will appear here." />
         ) : (
           <div className="divide-y divide-slate-100">

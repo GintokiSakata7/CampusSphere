@@ -141,10 +141,22 @@ app.onError((error, context) => {
     return jsonError(context, 400, API_ERROR_CODES.VALIDATION_ERROR, "Invalid identifier format.");
   }
 
+  const isTransientDbError =
+    /CONNECT_TIMEOUT|ECONNRESET|ETIMEDOUT|CONNECTION_ENDED|CONNECTION_DESTROYED/i.test(error.message);
+
   console.error("Unhandled API error", {
     request_id: context.get("requestId"),
     message: error.message,
   });
+
+  if (isTransientDbError) {
+    return jsonError(
+      context,
+      503,
+      API_ERROR_CODES.INTERNAL_ERROR,
+      "Temporary database connection interruption. Please retry."
+    );
+  }
 
   return jsonError(context, 500, API_ERROR_CODES.INTERNAL_ERROR, "An unexpected error occurred.");
 });

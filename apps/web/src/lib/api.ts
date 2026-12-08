@@ -82,6 +82,12 @@ export function saveStoredSession(session: StoredSession | null) {
   localStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
 
+const RETRYABLE_GET_STATUSES = new Set([500, 502, 503, 504]);
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const session = loadStoredSession();
   const headers: Record<string, string> = {
@@ -98,7 +104,32 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
     }
   }
 
-  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const method = (init?.method ?? "GET").toUpperCase();
+  const maxAttempts = method === "GET" ? 3 : 1;
+  const retryDelaysMs = [350, 800];
+
+  let res: Response | null = null;
+  let lastFetchError: unknown = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+      lastFetchError = null;
+      if (!RETRYABLE_GET_STATUSES.has(res.status) || attempt === maxAttempts - 1) {
+        break;
+      }
+    } catch (err) {
+      lastFetchError = err;
+      if (attempt === maxAttempts - 1) {
+        throw err;
+      }
+    }
+    await waitMs(retryDelaysMs[attempt] ?? 500);
+  }
+
+  if (!res) {
+    throw lastFetchError instanceof Error ? lastFetchError : new Error("Network request failed.");
+  }
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
     const isAuthAttempt =

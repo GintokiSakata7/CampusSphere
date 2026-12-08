@@ -25,8 +25,14 @@ function renderInvitationShell(params: {
     .join("");
 
   const html = `<!doctype html>
-<html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapeHtml(params.heading)}</title>
+</head>
 <body style="margin:0;padding:0;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <span style="display:none!important;visibility:hidden;font-size:1px;color:#f8fafc;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;">${escapeHtml(params.intro)}</span>
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f8fafc;padding:32px 16px;">
     <tr>
       <td align="center">
@@ -70,7 +76,7 @@ function renderInvitationShell(params: {
 </html>`;
 
   const detailsText = params.details.map((d) => `${d.label}: ${d.value}`).join("\n");
-  const text = `${params.eyebrow}\n${params.heading} [${params.badgeText}]\n\n${params.intro}\n\n${detailsText}\n\n${params.ctaLabel}: ${params.ctaUrl}\n\n${params.expiryNote}`;
+  const text = `${params.eyebrow}\n${params.heading} [${params.badgeText}]\n\n${params.intro}\n\n${detailsText}\n\n${params.ctaLabel}: ${params.ctaUrl}\n\n${params.expiryNote}\n\n--\nCampusSphere - Powered by Majin Studios`;
   return { html, text };
 }
 
@@ -136,7 +142,7 @@ export function buildStudentInviteEmail(input: {
   inviterName: string;
   activationUrl: string;
 }) {
-  const subject = `Activate your CampusSphere Student Placement Account — ${input.collegeName}`;
+  const subject = `Activate your CampusSphere Student Placement Account - ${input.collegeName}`;
   const content = renderInvitationShell({
     eyebrow: `${input.collegeName} • Placement Portal`,
     heading: "Activate your student placement account",
@@ -160,8 +166,24 @@ export function buildCollegeRejectedEmail(input: {
   reason: string;
 }) {
   const subject = `Update on CampusSphere Onboarding Request for ${input.collegeName}`;
-  const html = `<p>Hello ${escapeHtml(input.tpoName)},</p><p>Your institutional onboarding request for <strong>${escapeHtml(input.collegeName)}</strong> was not approved at this time.</p><p><strong>Reason:</strong> ${escapeHtml(input.reason)}</p><p>Please reply to this email if you would like to submit updated verification documents.</p><p>&mdash; Majin Studios</p>`;
-  const text = `Hello ${input.tpoName},\n\nYour institutional onboarding request for ${input.collegeName} was not approved.\nReason: ${input.reason}\n\n- Majin Studios`;
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CampusSphere Onboarding Update</title>
+</head>
+<body style="margin:0;padding:24px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:540px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:24px 28px;">
+    <p style="margin:0 0 12px;font-size:14px;color:#334155;">Hello ${escapeHtml(input.tpoName)},</p>
+    <p style="margin:0 0 12px;font-size:14px;color:#334155;">Your institutional onboarding request for <strong>${escapeHtml(input.collegeName)}</strong> was not approved at this time.</p>
+    <p style="margin:0 0 12px;font-size:14px;color:#334155;"><strong>Reason:</strong> ${escapeHtml(input.reason)}</p>
+    <p style="margin:0 0 16px;font-size:13px;color:#475569;">Please reply to this email if you would like to submit updated verification documents.</p>
+    <p style="margin:0;font-size:12px;color:#64748b;">CampusSphere &bull; Powered by Majin Studios</p>
+  </div>
+</body>
+</html>`;
+  const text = `Hello ${input.tpoName},\n\nYour institutional onboarding request for ${input.collegeName} was not approved.\nReason: ${input.reason}\n\nPlease reply to this email if you would like to submit updated verification documents.\n\n--\nCampusSphere - Powered by Majin Studios`;
   return { subject, html, text };
 }
 
@@ -198,7 +220,7 @@ export function buildDrivePublishedEmail(input: {
   deadlineText: string;
   portalUrl: string;
 }) {
-  const subject = `Eligible Drive: ${input.companyName} — ${input.driveTitle}`;
+  const subject = `Eligible Drive: ${input.companyName} - ${input.driveTitle}`;
   const content = renderInvitationShell({
     eyebrow: `${input.collegeName} • Placement Opportunity Radar`,
     heading: `${input.companyName} is hiring: ${input.driveTitle}`,
@@ -277,7 +299,7 @@ export function buildOwnershipTransferEmail(input: {
   targetTpoName: string;
   staffUrl: string;
 }) {
-  const subject = `Action Required: Primary TPO Ownership Transfer — ${input.collegeName}`;
+  const subject = `Action Required: Primary TPO Ownership Transfer - ${input.collegeName}`;
   const content = renderInvitationShell({
     eyebrow: `${input.collegeName} • Institutional Governance`,
     heading: "Confirm Primary TPO Ownership Transfer",

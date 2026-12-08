@@ -10,6 +10,56 @@ export interface EmailSendResult {
 
 type DbOrTx = Pick<CampusBridgeDatabase, "insert">;
 
+function normalizeSenderName(rawName: string | undefined): string {
+  const cleaned = (rawName ?? "").replace(/^"|"$/g, "").replace(/[\r\n]+/g, " ").trim();
+  if (!cleaned || /^campusbridge$/i.test(cleaned)) {
+    return "CampusSphere";
+  }
+  return cleaned;
+}
+
+export function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+/**
+ * Encodes non-ASCII header text as RFC 2047 UTF-8 Base64 words capped <= 75 chars,
+ * working around worker-mailer's unsplit encoded-word bug on Unicode subjects.
+ */
+export function encodeRfc2047Header(text: string): string {
+  const cleaned = sanitizeHeaderValue(text);
+  const hasNonAscii = Array.from(cleaned).some((ch) => (ch.codePointAt(0) ?? 0) > 127);
+  if (!hasNonAscii) {
+    return cleaned;
+  }
+
+  const encoder = new TextEncoder();
+  const maxChunkBytes = 42; // 42 bytes -> 56 Base64 chars + 12 wrapper chars = 68 <= 75 RFC 2047 limit
+  const encodedWords: string[] = [];
+  let currentChars = "";
+  let currentBytes = 0;
+
+  for (const ch of cleaned) {
+    const chBytes = encoder.encode(ch).length;
+    if (currentBytes + chBytes > maxChunkBytes && currentChars.length > 0) {
+      const b64 = Buffer.from(encoder.encode(currentChars)).toString("base64");
+      encodedWords.push(`=?UTF-8?B?${b64}?=`);
+      currentChars = ch;
+      currentBytes = chBytes;
+    } else {
+      currentChars += ch;
+      currentBytes += chBytes;
+    }
+  }
+
+  if (currentChars.length > 0) {
+    const b64 = Buffer.from(encoder.encode(currentChars)).toString("base64");
+    encodedWords.push(`=?UTF-8?B?${b64}?=`);
+  }
+
+  return encodedWords.join("\r\n ");
+}
+
 export function parseFromAddress(raw: string | undefined, fallbackEmail: string): { name: string; email: string } {
   if (!raw || !raw.trim()) {
     return { name: "CampusSphere", email: fallbackEmail };
@@ -17,11 +67,49 @@ export function parseFromAddress(raw: string | undefined, fallbackEmail: string)
   const match = raw.trim().match(/^(.*?)\s*<([^>]+)>$/);
   if (match) {
     return {
-      name: (match[1] ?? "CampusSphere").replace(/^"|"$/g, "").trim() || "CampusSphere",
-      email: (match[2] ?? fallbackEmail).trim(),
+      name: normalizeSenderName(match[1]),
+      email: sanitizeHeaderValue(match[2] ?? fallbackEmail),
     };
   }
-  return { name: "CampusSphere", email: raw.trim() };
+  return { name: "CampusSphere", email: sanitizeHeaderValue(raw) };
+}
+
+export function resolveSmtpClientDomain(env: Pick<Bindings, "WEB_ORIGIN">, fallbackEmail?: string): string {
+  const origins = (env.WEB_ORIGIN || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !s.includes("*"));
+
+  for (const candidate of origins) {
+    try {
+      const hostname = new URL(candidate).hostname.toLowerCase();
+      if (hostname && hostname !== "localhost" && hostname !== "127.0.0.1" && hostname.includes(".")) {
+        return hostname;
+      }
+    } catch {
+      // Ignore malformed origin candidate
+    }
+  }
+
+  const senderDomain = fallbackEmail?.split("@")[1]?.trim().toLowerCase();
+  if (senderDomain && senderDomain !== "gmail.com" && senderDomain.includes(".")) {
+    return senderDomain;
+  }
+
+  return "campussphere.pages.dev";
+}
+
+export function resolveDistinctReplyTo(raw: string | undefined, fromEmail: string): { name?: string; email: string } | undefined {
+  if (!raw || !raw.trim()) {
+    return undefined;
+  }
+  const match = raw.trim().match(/^(.*?)\s*<([^>]+)>$/);
+  const email = sanitizeHeaderValue(match ? (match[2] ?? "") : raw);
+  if (!email || email.toLowerCase() === fromEmail.trim().toLowerCase()) {
+    return undefined;
+  }
+  const name = match?.[1] ? normalizeSenderName(match[1]) : undefined;
+  return name ? { name, email } : { email };
 }
 
 async function dispatchViaSmtp(
@@ -38,6 +126,8 @@ async function dispatchViaSmtp(
   const port = Number.parseInt(env.SMTP_PORT ?? "587", 10) || 587;
   const secure = env.SMTP_SECURE ? env.SMTP_SECURE === "true" : port === 465;
   const from = parseFromAddress(env.EMAIL_FROM, user);
+  const replyTo = resolveDistinctReplyTo(env.EMAIL_REPLY_TO, from.email);
+  const clientDomain = resolveSmtpClientDomain(env, from.email);
 
   const { WorkerMailer } = await import("worker-mailer");
   await WorkerMailer.send(
@@ -46,6 +136,7 @@ async function dispatchViaSmtp(
       port,
       secure,
       startTls: !secure,
+      name: clientDomain,
       credentials: {
         username: user,
         password: pass,
@@ -55,8 +146,13 @@ async function dispatchViaSmtp(
     {
       from,
       to: msg.to,
-      ...(env.EMAIL_REPLY_TO ? { reply: env.EMAIL_REPLY_TO } : {}),
-      subject: msg.subject,
+      ...(replyTo ? { reply: replyTo } : {}),
+      subject: sanitizeHeaderValue(msg.subject),
+      headers: {
+        Subject: encodeRfc2047Header(msg.subject),
+        "Auto-Submitted": "auto-generated",
+        "X-Auto-Response-Suppress": "All",
+      },
       html: msg.html,
       text: msg.text,
     }
@@ -73,7 +169,9 @@ async function dispatchViaResend(
   if (!apiKey) {
     throw new Error("RESEND_API_KEY missing");
   }
-  const from = env.EMAIL_FROM || "CampusSphere <onboarding@resend.dev>";
+  const parsedFrom = parseFromAddress(env.EMAIL_FROM, "onboarding@resend.dev");
+  const from = `${parsedFrom.name} <${parsedFrom.email}>`;
+  const replyTo = resolveDistinctReplyTo(env.EMAIL_REPLY_TO, parsedFrom.email);
 
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -84,8 +182,12 @@ async function dispatchViaResend(
     body: JSON.stringify({
       from,
       to: [msg.to],
-      ...(env.EMAIL_REPLY_TO ? { reply_to: env.EMAIL_REPLY_TO } : {}),
-      subject: msg.subject,
+      ...(replyTo ? { reply_to: replyTo.email } : {}),
+      subject: sanitizeHeaderValue(msg.subject),
+      headers: {
+        "Auto-Submitted": "auto-generated",
+        "X-Auto-Response-Suppress": "All",
+      },
       html: msg.html,
       text: msg.text,
     }),

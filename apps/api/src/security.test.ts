@@ -30,7 +30,12 @@ import {
   buildStaffInviteEmail,
   buildStudentInviteEmail,
 } from "./modules/notifications/templates.js";
-import { parseFromAddress } from "./modules/notifications/email.js";
+import {
+  encodeRfc2047Header,
+  parseFromAddress,
+  resolveDistinctReplyTo,
+  resolveSmtpClientDomain,
+} from "./modules/notifications/email.js";
 
 const primaryTpo: ActorContext = {
   userId: "u1",
@@ -174,6 +179,8 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
       activationUrl: "https://app.example.com/activate?token=ghi",
     });
     expect(stuMail.html).toContain("23CS01");
+    expect(stuMail.html).toContain('<html lang="en">');
+    expect(Array.from(stuMail.subject).some((ch) => (ch.codePointAt(0) ?? 0) > 127)).toBe(false);
   });
 
   it("grants coordinators scoped student creation but never college-wide writes", () => {
@@ -181,8 +188,12 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
     expect(hasPermission(coordinator, "students:write_all")).toBe(false);
   });
 
-  it("parses SMTP From addresses cleanly", () => {
+  it("parses SMTP headers, EHLO domain, distinct Reply-To, and RFC 2047 encoding safely", () => {
     expect(parseFromAddress('CampusSphere <majinstudios03@gmail.com>', "fallback@test.com")).toEqual({
+      name: "CampusSphere",
+      email: "majinstudios03@gmail.com",
+    });
+    expect(parseFromAddress('"CampusBridge" <majinstudios03@gmail.com>', "fallback@test.com")).toEqual({
       name: "CampusSphere",
       email: "majinstudios03@gmail.com",
     });
@@ -190,6 +201,32 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
       name: "CampusSphere",
       email: "fallback@test.com",
     });
+
+    expect(
+      resolveSmtpClientDomain(
+        { WEB_ORIGIN: "https://campussphere.pages.dev,https://*.campussphere.pages.dev,http://localhost:5173" },
+        "majinstudios03@gmail.com"
+      )
+    ).toBe("campussphere.pages.dev");
+    expect(resolveSmtpClientDomain({ WEB_ORIGIN: "http://localhost:5173" }, "majinstudios03@gmail.com")).toBe(
+      "campussphere.pages.dev"
+    );
+
+    expect(resolveDistinctReplyTo("majinstudios03@gmail.com", "majinstudios03@gmail.com")).toBeUndefined();
+    expect(resolveDistinctReplyTo("Support <support@campussphere.in>", "noreply@campussphere.in")).toEqual({
+      name: "Support",
+      email: "support@campussphere.in",
+    });
+
+    expect(encodeRfc2047Header("Eligible Drive: Acme - SDE Intern")).toBe("Eligible Drive: Acme - SDE Intern");
+    const encoded = encodeRfc2047Header(
+      "Activate your CampusSphere Account — St. Xavier's Autonomous College of Engineering and Technology"
+    );
+    for (const part of encoded.split("\r\n ")) {
+      expect(part.length).toBeLessThanOrEqual(75);
+      expect(part.startsWith("=?UTF-8?B?")).toBe(true);
+      expect(part.endsWith("?=")).toBe(true);
+    }
   });
 
   it("enforces M1 boundaries between TPO, Recruiter, and Student for drives and offers", () => {

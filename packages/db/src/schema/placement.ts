@@ -65,6 +65,16 @@ export const recruiters = pgTable(
   ]
 );
 
+export interface DriveFormField {
+  id: string;
+  key: string;
+  label: string;
+  type: "text" | "textarea" | "number" | "select" | "checkbox" | "url";
+  required: boolean;
+  options?: string[];
+  placeholder?: string;
+}
+
 export const drives = pgTable(
   "drives",
   {
@@ -85,6 +95,9 @@ export const drives = pgTable(
     jdMarkdown: text("jd_markdown"),
     requiredSkills: jsonb("required_skills").$type<string[]>().notNull().default([]),
     compensationDetails: text("compensation_details"),
+    formSchema: jsonb("form_schema").$type<DriveFormField[]>().notNull().default([]),
+    externalFormUrl: text("external_form_url"),
+    requiresExternalConfirmation: boolean("requires_external_confirmation").notNull().default(false),
     driveDate: timestamp("drive_date", { withTimezone: true }),
     status: varchar("status", { length: 30 }).notNull().default("draft"),
     registrationStartAt: timestamp("registration_start_at", { withTimezone: true }),
@@ -261,6 +274,9 @@ export const applications = pgTable(
     status: varchar("status", { length: 30 }).notNull().default("submitted"),
     currentStageId: uuid("current_stage_id"),
     eligibilitySnapshot: jsonb("eligibility_snapshot").notNull().default({}),
+    customAnswers: jsonb("custom_answers").$type<Record<string, string | number | boolean>>().notNull().default({}),
+    externalConfirmedAt: timestamp("external_confirmed_at", { withTimezone: true }),
+    externalConfirmationRef: varchar("external_confirmation_ref", { length: 160 }),
     appliedAt: timestamp("applied_at", { withTimezone: true }).notNull().defaultNow(),
     withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
   },

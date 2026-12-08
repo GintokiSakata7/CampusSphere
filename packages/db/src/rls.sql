@@ -35,7 +35,10 @@ DECLARE
     'mock_test_attempts',
     'file_metadata',
     'file_access_logs',
-    'audit_logs'
+    'audit_logs',
+    'google_oauth_connections',
+    'drive_google_form_links',
+    'google_sync_logs'
   ];
 BEGIN
   FOREACH tbl IN ARRAY tenant_tables LOOP

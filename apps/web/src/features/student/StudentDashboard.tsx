@@ -1,5 +1,6 @@
 import { Compass } from "lucide-react";
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { Link } from "react-router-dom";
 import {
   Badge,
   Button,
@@ -46,11 +47,16 @@ interface RadarDrive {
   drive_status: string;
   allow_withdrawal: boolean;
   registration_end_at: string | null;
+  form_schema?: Array<{ id: string; key: string; label: string; type: string; required: boolean }>;
+  external_form_url?: string | null;
+  requires_external_confirmation?: boolean;
   is_eligible: boolean;
   unmet_reasons: string[];
   overridden: boolean;
   application_id: string | null;
   application_status: string | null;
+  custom_answers?: Record<string, string | number | boolean>;
+  external_confirmed_at?: string | null;
   current_stage_name: string | null;
 }
 
@@ -477,11 +483,34 @@ export function StudentDashboard() {
                           {expanded ? "Hide JD" : "View JD"}
                         </Button>
 
-                        {!d.application_id && d.is_eligible && d.drive_status === "registration_open" && (
-                          <Button type="button" disabled={busy !== null} onClick={() => handleApply(d.drive_id)}>
-                            {busy === d.drive_id ? "Applying..." : "Apply"}
-                          </Button>
-                        )}
+                        {!d.application_id &&
+                          d.is_eligible &&
+                          d.drive_status === "registration_open" &&
+                          ((d.form_schema?.length ?? 0) > 0 || d.external_form_url || d.requires_external_confirmation ? (
+                            <Link to={`/apply/${d.drive_id}`}>
+                              <Button type="button">Fill Form &amp; Apply</Button>
+                            </Link>
+                          ) : (
+                            <Button type="button" disabled={busy !== null} onClick={() => handleApply(d.drive_id)}>
+                              {busy === d.drive_id ? "Applying..." : "Apply"}
+                            </Button>
+                          ))}
+
+                        {d.application_id &&
+                          d.application_status !== "withdrawn" &&
+                          (d.external_form_url || d.requires_external_confirmation) &&
+                          !d.external_confirmed_at && (
+                            <Link to={`/apply/${d.drive_id}`}>
+                              <Button type="button" variant="secondary">
+                                Confirm Company Form
+                              </Button>
+                            </Link>
+                          )}
+
+                        {d.application_id &&
+                          d.external_confirmed_at && (
+                            <Badge tone="success">Company Form Confirmed</Badge>
+                          )}
 
                         {d.application_id &&
                           d.application_status !== "withdrawn" &&

@@ -13,12 +13,15 @@ import {
   createDatabase,
   departments,
   driveEligibilityRules,
+  driveGoogleFormLinks,
   driveSchedules,
   driveStages,
   driveStudentEligibility,
   drives,
   eligibilityOverrides,
   fileMetadata,
+  googleOauthConnections,
+  googleSyncLogs,
   invitations,
   mockTestAttempts,
   mockTests,
@@ -154,6 +157,9 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
     try {
       for (const tid of createdTenantIds) {
         await withTenantTx(db, tid, async (tx) => {
+          await tx.delete(googleSyncLogs).where(eq(googleSyncLogs.tenantId, tid));
+          await tx.delete(driveGoogleFormLinks).where(eq(driveGoogleFormLinks.tenantId, tid));
+          await tx.delete(googleOauthConnections).where(eq(googleOauthConnections.tenantId, tid));
           await tx.delete(offerStatusHistory).where(eq(offerStatusHistory.tenantId, tid));
           await tx.delete(offers).where(eq(offers.tenantId, tid));
           await tx.delete(announcements).where(eq(announcements.tenantId, tid));
@@ -1529,5 +1535,147 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
       tpoAToken
     );
     expect(driveWithoutYear.status).toBe(201);
+  });
+
+  it("TS-16: verifies shareable drive forms, external confirmation, sheet combiner, and multi-college isolation", async () => {
+    // 1. TPO creates & publishes a drive with custom registration form + external company link
+    const formDriveRes = await apiJson<{ data: { drive: { id: string } } }>(
+      "/api/v1/drives",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          company_id: companyAId,
+          title: "Cloud Intern With Form",
+          min_cgpa: 0,
+          max_active_backlogs: 5,
+          require_resume: false,
+        }),
+      },
+      tpoAToken
+    );
+    expect(formDriveRes.status).toBe(201);
+    const formDriveId = formDriveRes.body.data.drive.id;
+
+    const cfgRes = await apiJson(
+      `/api/v1/drives/${formDriveId}/form-config`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({
+          form_schema: [
+            { id: "q1", key: "preferred_city", label: "Preferred City", type: "text", required: true },
+          ],
+          external_form_url: "https://jobs.example.com/company-form",
+          requires_external_confirmation: true,
+        }),
+      },
+      tpoAToken
+    );
+    expect(cfgRes.status).toBe(200);
+
+    // Unauthenticated visitor cannot read form config
+    const unauthForm = await apiJson(`/api/v1/drives/${formDriveId}/registration-form`);
+    expect(unauthForm.status).toBe(401);
+
+    // College B student opening College A share link gets 404 (zero cross-college leak)
+    const crossTenantForm = await apiJson(`/api/v1/drives/${formDriveId}/registration-form`, {}, studentB1Token);
+    expect(crossTenantForm.status).toBe(404);
+
+    // Publish drive so College A student can register via /apply/:driveId
+    const pubFormDrive = await apiJson(`/api/v1/drives/${formDriveId}/publish`, { method: "POST" }, tpoAToken);
+    expect(pubFormDrive.status).toBe(200);
+
+    // Student A2 loads registration form and gets prefilled verified details
+    const formView = await apiJson<{
+      data: {
+        prefill: { roll_number: string; email: string } | null;
+        drive: { form_schema: Array<{ key: string }>; requires_external_confirmation: boolean };
+      };
+    }>(`/api/v1/drives/${formDriveId}/registration-form`, {}, studentA2Token);
+    expect(formView.status).toBe(200);
+    expect(formView.body.data.prefill?.roll_number).toBe("23EC01");
+    expect(formView.body.data.drive.form_schema.length).toBe(1);
+
+    // Missing required custom question fails with 422
+    const missingAns = await apiJson(
+      `/api/v1/applications/drives/${formDriveId}/apply`,
+      { method: "POST", body: JSON.stringify({ custom_answers: {} }) },
+      studentA2Token
+    );
+    expect(missingAns.status).toBe(422);
+
+    // Apply with custom answers succeeds (201)
+    const applied = await apiJson<{ data: { id: string } }>(
+      `/api/v1/applications/drives/${formDriveId}/apply`,
+      { method: "POST", body: JSON.stringify({ custom_answers: { preferred_city: "Hyderabad" } }) },
+      studentA2Token
+    );
+    expect(applied.status).toBe(201);
+    const appId = applied.body.data.id;
+
+    // Student confirms external company portal submission on same application
+    const confirmed = await apiJson<{ data: { externalConfirmedAt: string | null } }>(
+      `/api/v1/applications/${appId}/confirm-external`,
+      { method: "POST", body: JSON.stringify({ confirmation_ref: "HR-88412" }) },
+      studentA2Token
+    );
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body.data.externalConfirmedAt).toBeTruthy();
+
+    // Dept-scoped privacy: Coordinator A (CSE) sees 0 applications for ECE Student A2, whereas TPO sees 1
+    const coordFormApps = await apiJson<{ data: { applicants: unknown[] } }>(
+      `/api/v1/applications/drives/${formDriveId}`,
+      {},
+      coordAToken
+    );
+    expect(coordFormApps.status).toBe(200);
+    expect(coordFormApps.body.data.applicants.length).toBe(0);
+
+    const tpoFormApps = await apiJson<{
+      data: { applicants: Array<{ customAnswers: { preferred_city: string }; externalConfirmedAt: string | null }> };
+    }>(`/api/v1/applications/drives/${formDriveId}`, {}, tpoAToken);
+    expect(tpoFormApps.status).toBe(200);
+    expect(tpoFormApps.body.data.applicants.length).toBe(1);
+    expect(tpoFormApps.body.data.applicants[0]?.customAnswers.preferred_city).toBe("Hyderabad");
+    expect(tpoFormApps.body.data.applicants[0]?.externalConfirmedAt).toBeTruthy();
+
+    // Integrations RBAC: Coordinator, Student, and Recruiter cannot access Google / Sheet Combiner endpoints
+    const coordCombineDenied = await apiJson("/api/v1/integrations/google/status", {}, coordAToken);
+    expect(coordCombineDenied.status).toBe(403);
+    const stuCombineDenied = await apiJson("/api/v1/integrations/google/status", {}, studentA2Token);
+    expect(stuCombineDenied.status).toBe(403);
+
+    // TPO A combines two sheets + enriches with College A roster; College B email is NOT leaked
+    const combineRes = await apiJson<{
+      data: {
+        stats: { matched_count: number; combined_count: number; roster_matched_count: number };
+        rows: Array<Record<string, string>>;
+      };
+    }>(
+      "/api/v1/integrations/sheets/combine",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          left_label: "Form 1",
+          right_label: "HR Confirm",
+          left_rows: [
+            { Email: `${TEST_RUN_ID}_s2@alpha.edu.in`, Choice: "Backend" },
+            { Email: `${TEST_RUN_ID}_b1@beta.edu.in`, Choice: "College B User" },
+          ],
+          right_rows: [{ Email: `${TEST_RUN_ID}_s2@alpha.edu.in`, Confirmed: "Yes" }],
+          match_on: "email",
+          left_key_column: "Email",
+          right_key_column: "Email",
+          join_type: "outer",
+          enrich_from_roster: true,
+        }),
+      },
+      tpoAToken
+    );
+    expect(combineRes.status).toBe(200);
+    expect(combineRes.body.data.stats.matched_count).toBe(1);
+    expect(combineRes.body.data.stats.roster_matched_count).toBe(1);
+    const betaRow = combineRes.body.data.rows.find((r) => r.match_key === `${TEST_RUN_ID}_b1@beta.edu.in`)!;
+    expect(betaRow._campus_match).toBe("Not in Roster");
+    expect(betaRow.department).toBe("");
   });
 });

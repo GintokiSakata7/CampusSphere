@@ -184,6 +184,22 @@ export const JOB_TYPES = [
   "part_time",
 ] as const;
 
+export const DriveFormFieldSchema = z.object({
+  id: z.string().trim().min(1).max(60),
+  key: z.string().trim().min(1).max(60),
+  label: z.string().trim().min(1).max(160),
+  type: z.enum(["text", "textarea", "number", "select", "checkbox", "url"]).default("text"),
+  required: z.boolean().default(false),
+  options: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
+  placeholder: z.string().trim().max(160).optional(),
+});
+
+export const DriveFormConfigUpdateSchema = z.object({
+  form_schema: z.array(DriveFormFieldSchema).max(30).default([]),
+  external_form_url: z.string().trim().url().optional().or(z.literal("")),
+  requires_external_confirmation: z.boolean().default(false),
+});
+
 export const DriveCreateSchema = z.object({
   company_id: z.string().uuid(),
   academic_year_id: z.string().uuid().optional(),
@@ -198,6 +214,9 @@ export const DriveCreateSchema = z.object({
   jd_markdown: z.string().trim().max(10000).optional(),
   required_skills: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
   compensation_details: z.string().trim().max(2000).optional(),
+  form_schema: z.array(DriveFormFieldSchema).max(30).default([]),
+  external_form_url: z.string().trim().url().optional().or(z.literal("")),
+  requires_external_confirmation: z.boolean().default(false),
   drive_date: z.string().optional(),
   registration_end_at: z.string().optional(),
   allow_withdrawal: z.boolean().default(true),
@@ -327,4 +346,73 @@ export const MockTestCreateSchema = z.object({
 
 export const MockTestAttemptSubmitSchema = z.object({
   answers: z.array(z.number().int().min(-1).max(5)).min(1).max(100),
+});
+
+export const ApplyToDriveSchema = z.object({
+  custom_answers: z
+    .record(z.union([z.string().max(1000), z.number(), z.boolean()]))
+    .default({}),
+  external_confirmed: z.boolean().optional(),
+  external_confirmation_ref: z.string().trim().max(160).optional(),
+});
+
+export const ConfirmExternalFormSchema = z.object({
+  confirmation_ref: z.string().trim().max(160).optional(),
+});
+
+export const SheetCombineRequestSchema = z.object({
+  left_label: z.string().trim().min(1).max(80).default("Sheet A"),
+  right_label: z.string().trim().min(1).max(80).default("Sheet B"),
+  left_rows: z.array(z.record(z.string())).max(2000).optional(),
+  right_rows: z.array(z.record(z.string())).max(2000).optional(),
+  left_google_sheet: z
+    .object({ spreadsheet_id: z.string().trim().min(5).max(200), range: z.string().trim().min(1).max(120) })
+    .optional(),
+  right_google_sheet: z
+    .object({ spreadsheet_id: z.string().trim().min(5).max(200), range: z.string().trim().min(1).max(120) })
+    .optional(),
+  match_on: z.enum(["email", "roll_number"]).default("email"),
+  left_key_column: z.string().trim().min(1).max(120),
+  right_key_column: z.string().trim().min(1).max(120),
+  join_type: z.enum(["left", "inner", "outer"]).default("outer"),
+  enrich_from_roster: z.boolean().default(true),
+  push_to_google_title: z.string().trim().min(1).max(160).optional(),
+});
+
+export const GoogleSheetImportPreviewSchema = z.object({
+  spreadsheet_id: z.string().trim().min(5).max(200),
+  range: z.string().trim().min(1).max(120),
+  mapping: z.object({
+    roll_number: z.string().trim().min(1),
+    full_name: z.string().trim().min(1),
+    email: z.string().trim().min(1),
+    department_code: z.string().trim().min(1),
+    graduation_year: z.string().trim().min(1),
+    current_cgpa: z.string().trim().optional(),
+    active_backlogs: z.string().trim().optional(),
+  }),
+});
+
+export const GoogleSheetExportDriveSchema = z.object({
+  spreadsheet_id: z.string().trim().min(5).max(200).optional(),
+  spreadsheet_title: z.string().trim().min(1).max(180).optional(),
+  tab_name: z.string().trim().min(1).max(80).default("Applicants"),
+});
+
+export const GoogleFormLinkCreateSchema = z.object({
+  drive_id: z.string().uuid(),
+  form_id_or_url: z.string().trim().min(5).max(400),
+  match_key: z.enum(["email", "roll_number"]).default("email"),
+  identity_question_id: z.string().trim().max(128).optional(),
+  auto_confirm_external: z.boolean().default(false),
+  question_mappings: z
+    .array(
+      z.object({
+        question_id: z.string().trim().min(1).max(128),
+        target_key: z.string().trim().min(1).max(60),
+        label: z.string().trim().min(1).max(160),
+      })
+    )
+    .max(30)
+    .default([]),
 });

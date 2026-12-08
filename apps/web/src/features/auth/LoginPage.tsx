@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { getHomeRouteForRole, useAuth } from "../../app/AuthContext.js";
 import { Alert, Button, FieldLabel, Input } from "../../components/ui/primitives.js";
 import { AuthLayout } from "../../layouts/AuthLayout.js";
@@ -14,6 +14,9 @@ export function LoginPage() {
 
   const { setSession } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const rawRedirect = searchParams.get("redirect") ?? "";
+  const safeRedirect = rawRedirect.startsWith("/") && !rawRedirect.startsWith("//") ? rawRedirect : null;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -29,7 +32,7 @@ export function LoginPage() {
         membership: res.data.membership,
         coordinator_scopes: res.data.coordinator_scopes,
       });
-      navigate(getHomeRouteForRole(res.data.membership.role), { replace: true });
+      navigate(safeRedirect ?? getHomeRouteForRole(res.data.membership.role), { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in.");
     } finally {

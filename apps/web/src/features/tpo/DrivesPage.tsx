@@ -41,6 +41,16 @@ interface DriveRow {
   jdMarkdown: string | null;
   driveDate: string | null;
   registrationEndAt: string | null;
+  formSchema?: Array<{
+    id: string;
+    key: string;
+    label: string;
+    type: "text" | "textarea" | "number" | "select" | "checkbox" | "url";
+    required: boolean;
+    options?: string[];
+  }>;
+  externalFormUrl?: string | null;
+  requiresExternalConfirmation?: boolean;
   applicants_count: number;
   eligible_count: number;
   resultsSubmittedAt: string | null;
@@ -76,6 +86,9 @@ interface ApplicantRow {
   current_stage_name: string | null;
   currentCgpa: string | null;
   activeBacklogs: number | null;
+  customAnswers?: Record<string, string | number | boolean>;
+  externalConfirmedAt?: string | null;
+  externalConfirmationRef?: string | null;
 }
 
 interface NotRegisteredStudent {
@@ -157,6 +170,20 @@ export function DrivesPage() {
   } | null>(null);
   const [overrideReason, setOverrideReason] = useState("");
 
+  const [showFormConfig, setShowFormConfig] = useState(false);
+  const [formFieldsDraft, setFormFieldsDraft] = useState<
+    Array<{
+      id: string;
+      key: string;
+      label: string;
+      type: "text" | "textarea" | "number" | "select" | "checkbox" | "url";
+      required: boolean;
+      optionsText: string;
+    }>
+  >([]);
+  const [extUrlDraft, setExtUrlDraft] = useState("");
+  const [reqExtConfirmDraft, setReqExtConfirmDraft] = useState(false);
+
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
@@ -234,6 +261,19 @@ export function DrivesPage() {
     setPreview(null);
     setShowCancelForm(false);
     setShowOfferConfirm(false);
+    setShowFormConfig(false);
+    setFormFieldsDraft(
+      (d.formSchema ?? []).map((f) => ({
+        id: f.id,
+        key: f.key,
+        label: f.label,
+        type: f.type,
+        required: f.required,
+        optionsText: (f.options ?? []).join(", "),
+      }))
+    );
+    setExtUrlDraft(d.externalFormUrl ?? "");
+    setReqExtConfirmDraft(Boolean(d.requiresExternalConfirmation));
     setApplicants([]);
     setNotRegistered([]);
     setIneligibleStudents([]);
@@ -259,6 +299,68 @@ export function DrivesPage() {
       setSchedules(schedRes.data);
     } catch {
       // ignore if none
+    }
+  }
+
+  async function handleSaveFormConfig(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !selectedDrive) return;
+    setBusy("form-config");
+    try {
+      const payload = {
+        form_schema: formFieldsDraft
+          .filter((f) => f.label.trim().length > 0)
+          .map((f, idx) => ({
+            id: f.id || `q_${idx + 1}`,
+            key:
+              f.key ||
+              f.label
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, "_")
+                .slice(0, 48) ||
+              `q_${idx + 1}`,
+            label: f.label.trim(),
+            type: f.type,
+            required: f.required,
+            options:
+              f.type === "select"
+                ? f.optionsText
+                    .split(",")
+                    .map((o) => o.trim())
+                    .filter(Boolean)
+                : undefined,
+          })),
+        external_form_url: extUrlDraft.trim() || "",
+        requires_external_confirmation: reqExtConfirmDraft,
+      };
+      await apiRequest(`/api/v1/drives/${selectedDrive.id}/form-config`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      showNotice("Drive registration form & external confirmation link saved.");
+      setShowFormConfig(false);
+      load();
+    } catch (err) {
+      showError(err, "Failed to update drive form settings.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handlePushDriveToGoogleSheet() {
+    if (busy || !selectedDrive) return;
+    setBusy("export-gsheet");
+    try {
+      const res = await apiRequest<{ data: { spreadsheet_url: string; exported_rows: number } }>(
+        `/api/v1/integrations/drives/${selectedDrive.id}/export-sheet`,
+        { method: "POST", body: JSON.stringify({}) }
+      );
+      showNotice(`Exported ${res.data.exported_rows} applicant row(s) to Google Sheets: ${res.data.spreadsheet_url}`);
+    } catch (err) {
+      showError(err, "Google Sheet export failed. Verify TPO Google Account is connected in Google & Sheets.");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -694,6 +796,22 @@ export function DrivesPage() {
                 <div className="flex flex-wrap gap-2">
                   <Button
                     variant="secondary"
+                    onClick={() => {
+                      const shareUrl = `${window.location.origin}/apply/${selectedDrive.id}`;
+                      void navigator.clipboard?.writeText(shareUrl).catch(() => undefined);
+                      showNotice(`Shareable form link: ${shareUrl}`);
+                    }}
+                  >
+                    Copy Share Link
+                  </Button>
+                  <Button variant="secondary" onClick={() => setShowFormConfig((v) => !v)}>
+                    {showFormConfig ? "Close Form Builder" : `Form Builder (${selectedDrive.formSchema?.length ?? 0})`}
+                  </Button>
+                  <Button variant="secondary" disabled={busy !== null} onClick={handlePushDriveToGoogleSheet}>
+                    {busy === "export-gsheet" ? "Exporting..." : "Push to Google Sheet"}
+                  </Button>
+                  <Button
+                    variant="secondary"
                     disabled={busy !== null}
                     onClick={() => handlePreviewEligibility(selectedDrive.id)}
                   >
@@ -727,6 +845,137 @@ export function DrivesPage() {
                   )}
                 </div>
               </div>
+
+              {showFormConfig && (
+                <form
+                  onSubmit={handleSaveFormConfig}
+                  className="p-4 rounded-md bg-slate-50 border border-slate-200 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-sm font-semibold text-slate-900">
+                      Drive Registration Form &amp; Company Link Settings
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() =>
+                        setFormFieldsDraft((prev) => [
+                          ...prev,
+                          {
+                            id: `q_${Date.now()}_${prev.length}`,
+                            key: "",
+                            label: "",
+                            type: "text",
+                            required: false,
+                            optionsText: "",
+                          },
+                        ])
+                      }
+                    >
+                      + Add Question
+                    </Button>
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Students&apos; Name, Roll No, Dept, Batch, CGPA, and Resume are automatically attached — add only extra company-specific questions here.
+                  </p>
+                  {formFieldsDraft.map((f, idx) => (
+                    <div key={f.id} className="p-3 bg-white border border-slate-200 rounded-md grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                      <div className="sm:col-span-2">
+                        <FieldLabel>Question Label</FieldLabel>
+                        <Input
+                          required
+                          value={f.label}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setFormFieldsDraft((prev) => prev.map((x, i) => (i === idx ? { ...x, label: v } : x)));
+                          }}
+                          placeholder="e.g. Preferred Work Location or GitHub URL"
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel>Field Type</FieldLabel>
+                        <select
+                          value={f.type}
+                          onChange={(e) => {
+                            const v = e.target.value as "text" | "textarea" | "number" | "select" | "checkbox" | "url";
+                            setFormFieldsDraft((prev) => prev.map((x, i) => (i === idx ? { ...x, type: v } : x)));
+                          }}
+                          className="w-full px-2.5 py-2 border border-slate-300 rounded-md text-xs bg-white"
+                        >
+                          <option value="text">Short Text</option>
+                          <option value="textarea">Long Text</option>
+                          <option value="number">Number</option>
+                          <option value="url">URL</option>
+                          <option value="select">Dropdown</option>
+                          <option value="checkbox">Checkbox</option>
+                        </select>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pb-1.5">
+                        <label className="flex items-center gap-1.5 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={f.required}
+                            onChange={(e) => {
+                              const c = e.target.checked;
+                              setFormFieldsDraft((prev) => prev.map((x, i) => (i === idx ? { ...x, required: c } : x)));
+                            }}
+                          />
+                          Required
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setFormFieldsDraft((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-xs text-rose-700 hover:underline cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      {f.type === "select" && (
+                        <div className="sm:col-span-4">
+                          <FieldLabel>Dropdown Options (comma-separated)</FieldLabel>
+                          <Input
+                            value={f.optionsText}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setFormFieldsDraft((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, optionsText: v } : x))
+                              );
+                            }}
+                            placeholder="Bengaluru, Hyderabad, Pune"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200">
+                    <div>
+                      <FieldLabel>External Company Form URL (optional — replaces 2nd confirmation form)</FieldLabel>
+                      <Input
+                        type="url"
+                        value={extUrlDraft}
+                        onChange={(e) => setExtUrlDraft(e.target.value)}
+                        placeholder="https://company.wd1.myworkdayjobs.com/..."
+                      />
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-slate-800 pt-5">
+                      <input
+                        type="checkbox"
+                        checked={reqExtConfirmDraft}
+                        onChange={(e) => setReqExtConfirmDraft(e.target.checked)}
+                      />
+                      Track &ldquo;External Company Form Confirmed&rdquo; inside CampusSphere
+                    </label>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button type="submit" disabled={busy !== null}>
+                      {busy === "form-config" ? "Saving..." : "Save Form Settings"}
+                    </Button>
+                    <Button type="button" variant="secondary" onClick={() => setShowFormConfig(false)}>
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              )}
 
               {showCancelForm && (
                 <form
@@ -1113,6 +1362,7 @@ export function DrivesPage() {
                             <th className="px-3 py-2.5">Candidate</th>
                             <th className="px-3 py-2.5">Current Stage</th>
                             <th className="px-3 py-2.5">Status</th>
+                            <th className="px-3 py-2.5">Form &amp; Ext Confirm</th>
                             <th className="px-3 py-2.5">Resume</th>
                           </tr>
                         </thead>
@@ -1145,6 +1395,21 @@ export function DrivesPage() {
                                   >
                                     {formatLabel(a.status)}
                                   </Badge>
+                                </td>
+                                <td className="px-3 py-2.5 text-xs text-slate-600">
+                                  {a.externalConfirmedAt && <Badge tone="success">External Confirmed</Badge>}
+                                  {a.externalConfirmationRef && (
+                                    <div className="text-slate-500">Ref: {a.externalConfirmationRef}</div>
+                                  )}
+                                  {a.customAnswers &&
+                                    Object.entries(a.customAnswers).map(([k, v]) => (
+                                      <div key={k}>
+                                        <span className="font-medium text-slate-700">{k}:</span> {String(v)}
+                                      </div>
+                                    ))}
+                                  {!a.externalConfirmedAt &&
+                                    (!a.customAnswers || Object.keys(a.customAnswers).length === 0) &&
+                                    "—"}
                                 </td>
                                 <td className="px-3 py-2.5">
                                   {a.resumeFileId ? (

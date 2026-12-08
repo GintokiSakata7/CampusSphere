@@ -10,9 +10,11 @@ import { RegisterCollegePage } from "../features/auth/RegisterCollegePage.js";
 import { CoordinatorDashboard } from "../features/coordinator/CoordinatorDashboard.js";
 import { SuperAdminDashboard } from "../features/platform/SuperAdminDashboard.js";
 import { RecruiterDashboard } from "../features/recruiter/RecruiterDashboard.js";
+import { DriveRegistrationPage } from "../features/student/DriveRegistrationPage.js";
 import { StudentDashboard } from "../features/student/StudentDashboard.js";
 import { CompaniesPage } from "../features/tpo/CompaniesPage.js";
 import { DrivesPage } from "../features/tpo/DrivesPage.js";
+import { IntegrationsPage } from "../features/tpo/IntegrationsPage.js";
 import { OrgSetupPage } from "../features/tpo/OrgSetupPage.js";
 import { StaffPage } from "../features/tpo/StaffPage.js";
 import { StudentsPage } from "../features/tpo/StudentsPage.js";
@@ -38,6 +40,7 @@ export function AppRoutes() {
       <Route path="/recruiter/login" element={<RecruiterLoginPage />} />
       <Route path="/register-college" element={<RegisterCollegePage />} />
       <Route path="/activate" element={<ActivateInvitePage />} />
+      <Route path="/apply/:driveId" element={<DriveRegistrationPage />} />
 
       {/* Direct-access Majin operator login (intentionally unlinked from public UI) */}
       <Route path="/platform/login" element={<PlatformLoginPage />} />
@@ -105,6 +108,14 @@ export function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={["tpo"]}>
             <TpoEngagementPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/tpo/integrations"
+        element={
+          <ProtectedRoute allowedRoles={["tpo"]}>
+            <IntegrationsPage />
           </ProtectedRoute>
         }
       />

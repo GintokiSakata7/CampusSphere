@@ -385,11 +385,17 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
         drive_status: drive.status,
         allow_withdrawal: drive.allowWithdrawal,
         registration_end_at: drive.registrationEndAt,
+        form_schema: drive.formSchema ?? [],
+        external_form_url: drive.externalFormUrl,
+        requires_external_confirmation: drive.requiresExternalConfirmation,
         is_eligible: evalRes.isEligible,
         unmet_reasons: evalRes.unmetReasons,
         overridden: evalRes.overridden,
         application_id: existingApp?.id ?? null,
         application_status: existingApp?.status ?? null,
+        custom_answers: existingApp?.customAnswers ?? {},
+        external_confirmed_at: existingApp?.externalConfirmedAt ?? null,
+        external_confirmation_ref: existingApp?.externalConfirmationRef ?? null,
         current_stage_name: existingApp?.currentStageId ? stageMap.get(existingApp.currentStageId)?.stageName ?? null : null,
       };
     });

@@ -4,6 +4,7 @@ import {
   batches,
   branches,
   companies,
+  departments,
   driveEligibilityRules,
   driveStages,
   driveStudentEligibility,
@@ -11,6 +12,8 @@ import {
   eligibilityOverrides,
   recruiterDriveAssignments,
   recruiters,
+  studentAcademicRecords,
+  studentProfiles,
   tenantMemberships,
   tenants,
   users,
@@ -20,9 +23,11 @@ import {
   API_ERROR_CODES,
   AssignRecruiterDriveSchema,
   DriveCreateSchema,
+  DriveFormConfigUpdateSchema,
   DriveStageInputSchema,
   DriveStageReorderSchema,
   EligibilityOverrideSchema,
+  evaluateStudentEligibility,
   hasPermission,
 } from "@campusbridge/shared";
 import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
@@ -222,6 +227,9 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
         jdMarkdown: input.jd_markdown ?? null,
         requiredSkills: input.required_skills,
         compensationDetails: input.compensation_details ?? null,
+        formSchema: input.form_schema,
+        externalFormUrl: input.external_form_url || null,
+        requiresExternalConfirmation: input.requires_external_confirmation,
         driveDate: parsedDriveDate && !Number.isNaN(parsedDriveDate.getTime()) ? parsedDriveDate : null,
         status: "draft",
         registrationEndAt: regEnd && !Number.isNaN(regEnd.getTime()) ? regEnd : null,
@@ -859,4 +867,221 @@ drivesRouter.delete("/:id/stages/:stageId", async (c) => {
   }
 
   return c.json({ data: { deleted: true } });
+});
+
+drivesRouter.patch("/:id/form-config", requirePermission("drives:manage"), async (c) => {
+  const driveId = c.req.param("id");
+  const raw = await c.req.json().catch(() => null);
+  const parsed = DriveFormConfigUpdateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid drive form configuration.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const updated = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [existing] = await tx
+      .select({ id: drives.id })
+      .from(drives)
+      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+      .limit(1);
+    if (!existing) return null;
+
+    const [row] = await tx
+      .update(drives)
+      .set({
+        formSchema: parsed.data.form_schema,
+        externalFormUrl: parsed.data.external_form_url || null,
+        requiresExternalConfirmation: parsed.data.requires_external_confirmation,
+      })
+      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+      .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "drive.form_config_updated",
+      resourceType: "drive",
+      resourceId: driveId,
+      newState: {
+        questionCount: parsed.data.form_schema.length,
+        requiresExternalConfirmation: parsed.data.requires_external_confirmation,
+      },
+      requestId: c.get("requestId"),
+    });
+    return row!;
+  });
+
+  if (!updated) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive not found in this institution.");
+  }
+  return c.json({ data: updated });
+});
+
+drivesRouter.get("/:id/registration-form", async (c) => {
+  const driveId = c.req.param("id");
+  const actor = c.get("actor")!;
+  if (actor.role !== "student" && actor.role !== "tpo") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Only students or TPOs may open this registration form.");
+  }
+
+  const db = c.get("db");
+  const data = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [row] = await tx
+      .select({
+        drive: drives,
+        companyName: companies.name,
+        rules: driveEligibilityRules,
+      })
+      .from(drives)
+      .innerJoin(companies, eq(drives.companyId, companies.id))
+      .leftJoin(driveEligibilityRules, eq(drives.id, driveEligibilityRules.driveId))
+      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+      .limit(1);
+
+    if (!row) return null;
+    if (actor.role === "student" && row.drive.status === "draft") {
+      return null;
+    }
+
+    let prefill: Record<string, unknown> | null = null;
+    let eligibility: { is_eligible: boolean; unmet_reasons: string[]; overridden: boolean } | null = null;
+    let existingApplication: Record<string, unknown> | null = null;
+
+    if (actor.role === "student") {
+      const [profile] = await tx
+        .select({
+          student: studentProfiles,
+          academics: studentAcademicRecords,
+          fullName: users.fullName,
+          email: users.email,
+          deptCode: departments.code,
+          deptName: departments.name,
+          batchLabel: batches.label,
+        })
+        .from(studentProfiles)
+        .innerJoin(users, eq(studentProfiles.userId, users.id))
+        .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+        .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
+        .leftJoin(batches, eq(studentProfiles.batchId, batches.id))
+        .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, actor.userId)))
+        .limit(1);
+
+      if (profile) {
+        const cgpa = Number(profile.academics?.currentCgpa ?? 0);
+        const backlogs = profile.academics?.activeBacklogs ?? 0;
+
+        const [ov] = await tx
+          .select()
+          .from(eligibilityOverrides)
+          .where(
+            and(
+              eq(eligibilityOverrides.tenantId, actor.tenantId!),
+              eq(eligibilityOverrides.driveId, driveId),
+              eq(eligibilityOverrides.studentId, profile.student.id)
+            )
+          )
+          .limit(1);
+
+        const evalRes = evaluateStudentEligibility(
+          {
+            branchId: profile.student.branchId,
+            batchId: profile.student.batchId,
+            currentCgpa: cgpa,
+            activeBacklogs: backlogs,
+            academicStatus: profile.student.academicStatus,
+            participationStatus: profile.student.participationStatus,
+            placementStatus: profile.student.placementStatus,
+            hasPrimaryResume: Boolean(profile.student.primaryResumeFileId),
+          },
+          row.rules
+            ? {
+                minCgpa: Number(row.rules.minCgpa),
+                maxActiveBacklogs: row.rules.maxActiveBacklogs,
+                allowedBranchIds: row.rules.allowedBranchIds ?? null,
+                allowedBatchIds: row.rules.allowedBatchIds ?? null,
+                placedStudentPolicy: row.rules.placedStudentPolicy,
+                requireResume: row.rules.requireResume,
+              }
+            : null,
+          ov
+            ? {
+                overrideType: ov.overrideType as "force_eligible" | "force_ineligible",
+                reason: ov.reason,
+              }
+            : null
+        );
+
+        eligibility = {
+          is_eligible: evalRes.isEligible,
+          unmet_reasons: evalRes.unmetReasons,
+          overridden: evalRes.overridden,
+        };
+
+        prefill = {
+          roll_number: profile.student.rollNumber,
+          full_name: profile.fullName,
+          email: profile.email,
+          department: profile.deptName ?? profile.deptCode ?? "—",
+          batch: profile.batchLabel ?? "—",
+          current_cgpa: profile.academics?.currentCgpa ?? "0.00",
+          active_backlogs: backlogs,
+          has_resume: Boolean(profile.student.primaryResumeFileId),
+        };
+
+        const [appRow] = await tx
+          .select()
+          .from(applications)
+          .where(
+            and(
+              eq(applications.tenantId, actor.tenantId!),
+              eq(applications.driveId, driveId),
+              eq(applications.studentId, profile.student.id)
+            )
+          )
+          .limit(1);
+
+        if (appRow) {
+          existingApplication = {
+            id: appRow.id,
+            status: appRow.status,
+            applied_at: appRow.appliedAt,
+            custom_answers: appRow.customAnswers,
+            external_confirmed_at: appRow.externalConfirmedAt,
+            external_confirmation_ref: appRow.externalConfirmationRef,
+          };
+        }
+      }
+    }
+
+    return {
+      drive: {
+        id: row.drive.id,
+        title: row.drive.title,
+        company_name: row.companyName,
+        status: row.drive.status,
+        job_type: row.drive.jobType,
+        work_mode: row.drive.workMode,
+        location: row.drive.location,
+        ctc_min: row.drive.ctcMin,
+        ctc_max: row.drive.ctcMax,
+        stipend_monthly: row.drive.stipendMonthly,
+        compensation_details: row.drive.compensationDetails,
+        jd_markdown: row.drive.jdMarkdown,
+        required_skills: row.drive.requiredSkills,
+        registration_end_at: row.drive.registrationEndAt,
+        form_schema: row.drive.formSchema ?? [],
+        external_form_url: row.drive.externalFormUrl,
+        requires_external_confirmation: row.drive.requiresExternalConfirmation,
+      },
+      prefill,
+      eligibility,
+      existing_application: existingApplication,
+    };
+  });
+
+  if (!data) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive registration form not found in this institution.");
+  }
+  return c.json({ data });
 });

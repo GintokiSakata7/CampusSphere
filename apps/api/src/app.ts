@@ -12,6 +12,7 @@ import { dashboardsRouter } from "./modules/dashboards/routes.js";
 import { drivesRouter } from "./modules/drives/routes.js";
 import { announcementsRouter, mockTestsRouter } from "./modules/engagement/routes.js";
 import { filesRouter } from "./modules/files/routes.js";
+import { integrationsRouter } from "./modules/integrations/routes.js";
 import { offersRouter } from "./modules/offers/routes.js";
 import { orgRouter } from "./modules/org/routes.js";
 import { platformRouter } from "./modules/platform/routes.js";
@@ -107,6 +108,7 @@ v1.route("/schedules", schedulesRouter);
 v1.route("/announcements", announcementsRouter);
 v1.route("/mock-tests", mockTestsRouter);
 v1.route("/files", filesRouter);
+v1.route("/integrations", integrationsRouter);
 v1.route("/dashboards", dashboardsRouter);
 
 app.route("/api/v1", v1);

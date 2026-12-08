@@ -16,7 +16,7 @@ import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
-import { formatBatchStanding, formatDateTime, formatLabel } from "../../lib/format.js";
+import { downloadCsv, formatBatchStanding, formatDateTime, formatLabel } from "../../lib/format.js";
 
 interface CoordinatorData {
   scopes: Array<{ scopeType: string; departmentId: string | null; branchId: string | null; batchId: string | null }>;
@@ -53,6 +53,10 @@ interface ScopedApplicant {
   status: string;
   current_stage_name: string | null;
   currentCgpa: string | null;
+  departmentCode?: string | null;
+  batchLabel?: string | null;
+  customAnswers?: Record<string, string | number | boolean>;
+  externalConfirmedAt?: string | null;
 }
 
 interface ScopedNotRegistered {
@@ -129,6 +133,7 @@ export function CoordinatorDashboard() {
   const [driveApplicants, setDriveApplicants] = useState<ScopedApplicant[]>([]);
   const [driveNotRegistered, setDriveNotRegistered] = useState<ScopedNotRegistered[]>([]);
   const [driveIneligible, setDriveIneligible] = useState<ScopedIneligible[]>([]);
+  const [driveFormFields, setDriveFormFields] = useState<Array<{ key: string; label: string }>>([]);
   const [driveCohortTab, setDriveCohortTab] = useState<"registered" | "not_registered" | "ineligible">("registered");
 
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
@@ -257,11 +262,13 @@ export function CoordinatorDashboard() {
     try {
       const res = await apiRequest<{
         data: {
+          drive?: { formSchema?: Array<{ key: string; label: string }> } | null;
           applicants: ScopedApplicant[];
           not_registered?: ScopedNotRegistered[];
           ineligible_students?: ScopedIneligible[];
         };
       }>(`/api/v1/applications/drives/${driveId}`);
+      setDriveFormFields(res.data.drive?.formSchema ?? []);
       setDriveApplicants(res.data.applicants);
       setDriveNotRegistered(res.data.not_registered ?? []);
       setDriveIneligible(res.data.ineligible_students ?? []);
@@ -622,32 +629,80 @@ export function CoordinatorDashboard() {
                 (driveApplicants.length === 0 ? (
                   <EmptyState title="No applications from your assigned cohort yet" />
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-                        <tr>
-                          <th className="px-4 py-2.5 font-medium">Roll No</th>
-                          <th className="px-4 py-2.5 font-medium">Candidate</th>
-                          <th className="px-4 py-2.5 font-medium">Stage</th>
-                          <th className="px-4 py-2.5 font-medium">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {driveApplicants.map((a) => (
-                          <tr key={a.applicationId}>
-                            <td className="px-4 py-2.5 font-mono text-xs">{a.rollNumber}</td>
-                            <td className="px-4 py-2.5">
-                              <div className="font-medium text-slate-900">{a.fullName}</div>
-                              <div className="text-xs text-slate-500">CGPA {a.currentCgpa ?? "—"}</div>
-                            </td>
-                            <td className="px-4 py-2.5 text-slate-700">{a.current_stage_name ?? "Registered"}</td>
-                            <td className="px-4 py-2.5">
-                              <Badge tone={a.status === "selected" ? "success" : "info"}>{formatLabel(a.status)}</Badge>
-                            </td>
+                  <div className="space-y-3">
+                    <div className="flex justify-end px-4 pt-2">
+                      <Button
+                        variant="secondary"
+                        onClick={() =>
+                          downloadCsv(
+                            "scoped-drive-applicants.csv",
+                            [
+                              "Roll No",
+                              "Name",
+                              "Email",
+                              "Dept",
+                              "Batch",
+                              "CGPA",
+                              "Stage",
+                              "Status",
+                              "External Confirmed",
+                              ...driveFormFields.map((f) => f.label),
+                            ],
+                            driveApplicants.map((a) => [
+                              a.rollNumber,
+                              a.fullName,
+                              a.email,
+                              a.departmentCode ?? "",
+                              a.batchLabel ?? "",
+                              a.currentCgpa ?? "",
+                              a.current_stage_name ?? "Registered",
+                              a.status,
+                              a.externalConfirmedAt ? "Yes" : "No",
+                              ...driveFormFields.map((f) => String(a.customAnswers?.[f.key] ?? "")),
+                            ])
+                          )
+                        }
+                      >
+                        Download My Dept CSV ({driveApplicants.length})
+                      </Button>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-sm">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                          <tr>
+                            <th className="px-4 py-2.5 font-medium">Roll No</th>
+                            <th className="px-4 py-2.5 font-medium">Candidate</th>
+                            <th className="px-4 py-2.5 font-medium">Form Answers &amp; Company Link</th>
+                            <th className="px-4 py-2.5 font-medium">Stage</th>
+                            <th className="px-4 py-2.5 font-medium">Status</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {driveApplicants.map((a) => (
+                            <tr key={a.applicationId}>
+                              <td className="px-4 py-2.5 font-mono text-xs">{a.rollNumber}</td>
+                              <td className="px-4 py-2.5">
+                                <div className="font-medium text-slate-900">{a.fullName}</div>
+                                <div className="text-xs text-slate-500">CGPA {a.currentCgpa ?? "—"}</div>
+                              </td>
+                              <td className="px-4 py-2.5 text-xs text-slate-600">
+                                {a.externalConfirmedAt && <Badge tone="success">External Confirmed</Badge>}
+                                {driveFormFields.map((f) => (
+                                  <div key={f.key}>
+                                    <span className="font-medium text-slate-700">{f.label}:</span>{" "}
+                                    {String(a.customAnswers?.[f.key] ?? "—")}
+                                  </div>
+                                ))}
+                              </td>
+                              <td className="px-4 py-2.5 text-slate-700">{a.current_stage_name ?? "Registered"}</td>
+                              <td className="px-4 py-2.5">
+                                <Badge tone={a.status === "selected" ? "success" : "info"}>{formatLabel(a.status)}</Badge>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 ))}
 

@@ -1,6 +1,8 @@
 import {
   applicationStageHistory,
   applications,
+  batches,
+  departments,
   driveEligibilityRules,
   driveStages,
   drives,
@@ -14,6 +16,8 @@ import {
 } from "@campusbridge/db";
 import {
   API_ERROR_CODES,
+  ApplyToDriveSchema,
+  ConfirmExternalFormSchema,
   StageAdvanceSchema,
   evaluateStudentEligibility,
   hasPermission,
@@ -33,6 +37,12 @@ applicationsRouter.use("/*", requireAuth);
 
 applicationsRouter.post("/drives/:driveId/apply", requirePermission("applications:create_own"), async (c) => {
   const driveId = c.req.param("driveId");
+  const rawBody = await c.req.json().catch(() => ({}));
+  const parsedBody = ApplyToDriveSchema.safeParse(rawBody ?? {});
+  if (!parsedBody.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid application form answers.", parsedBody.error.flatten());
+  }
+  const bodyInput = parsedBody.data;
   const actor = c.get("actor")!;
   const db = c.get("db");
 
@@ -131,6 +141,28 @@ applicationsRouter.post("/drives/:driveId/apply", requirePermission("application
       return { error: "ineligible" as const, reasons: evalRes.unmetReasons };
     }
 
+    const schemaFields = drive.formSchema ?? [];
+    const sanitizedAnswers: Record<string, string | number | boolean> = {};
+    const missingRequired: string[] = [];
+
+    for (const field of schemaFields) {
+      const val = bodyInput.custom_answers[field.key];
+      const isEmpty =
+        val === undefined ||
+        val === null ||
+        (typeof val === "string" && val.trim() === "") ||
+        (field.type === "checkbox" && field.required && val !== true);
+      if (field.required && isEmpty) {
+        missingRequired.push(field.label);
+      } else if (val !== undefined && val !== null) {
+        sanitizedAnswers[field.key] = typeof val === "string" ? val.trim() : val;
+      }
+    }
+
+    if (missingRequired.length > 0) {
+      return { error: "missing_answers" as const, fields: missingRequired };
+    }
+
     const [firstStage] = await tx
       .select()
       .from(driveStages)
@@ -147,6 +179,9 @@ applicationsRouter.post("/drives/:driveId/apply", requirePermission("application
         resumeFileId: studentRow.profile.primaryResumeFileId,
         status: "submitted",
         currentStageId: firstStage?.id ?? null,
+        customAnswers: sanitizedAnswers,
+        externalConfirmedAt: bodyInput.external_confirmed ? new Date() : null,
+        externalConfirmationRef: bodyInput.external_confirmation_ref?.trim() || null,
         eligibilitySnapshot: {
           current_cgpa: cgpa,
           active_backlogs: backlogs,
@@ -198,8 +233,72 @@ applicationsRouter.post("/drives/:driveId/apply", requirePermission("application
       unmet_reasons: result.reasons,
     });
   }
+  if (result.error === "missing_answers") {
+    return jsonError(
+      c,
+      422,
+      API_ERROR_CODES.VALIDATION_ERROR,
+      `Please complete required form question(s): ${result.fields.join(", ")}`
+    );
+  }
 
   return c.json({ data: result.application }, 201);
+});
+
+applicationsRouter.post("/:id/confirm-external", requirePermission("applications:create_own"), async (c) => {
+  const applicationId = c.req.param("id");
+  const raw = await c.req.json().catch(() => ({}));
+  const parsed = ConfirmExternalFormSchema.safeParse(raw ?? {});
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid confirmation payload.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const result = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [row] = await tx
+      .select({
+        app: applications,
+        studentUserId: studentProfiles.userId,
+      })
+      .from(applications)
+      .innerJoin(studentProfiles, eq(applications.studentId, studentProfiles.id))
+      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.id, applicationId)))
+      .limit(1);
+
+    if (!row) return { error: "not_found" as const };
+    if (row.studentUserId !== actor.userId) return { error: "forbidden" as const };
+
+    const [updated] = await tx
+      .update(applications)
+      .set({
+        externalConfirmedAt: new Date(),
+        externalConfirmationRef: parsed.data.confirmation_ref?.trim() || row.app.externalConfirmationRef || null,
+      })
+      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.id, applicationId)))
+      .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "application.external_form_confirmed",
+      resourceType: "application",
+      resourceId: applicationId,
+      newState: {
+        externalConfirmedAt: updated!.externalConfirmedAt,
+        hasRef: Boolean(updated!.externalConfirmationRef),
+      },
+      requestId: c.get("requestId"),
+    });
+
+    return { error: null, application: updated! };
+  });
+
+  if (result.error === "not_found") return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Application not found.");
+  if (result.error === "forbidden") return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not your application.");
+
+  return c.json({ data: result.application });
 });
 
 applicationsRouter.post("/:id/withdraw", requirePermission("applications:create_own"), async (c) => {
@@ -285,6 +384,18 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
       if (!assign) return { error: "forbidden" as const };
     }
 
+    const [driveRow] = await tx
+      .select({
+        id: drives.id,
+        title: drives.title,
+        formSchema: drives.formSchema,
+        externalFormUrl: drives.externalFormUrl,
+        requiresExternalConfirmation: drives.requiresExternalConfirmation,
+      })
+      .from(drives)
+      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+      .limit(1);
+
     const stages = await tx
       .select()
       .from(driveStages)
@@ -301,11 +412,17 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
         resumeFileId: applications.resumeFileId,
         appliedAt: applications.appliedAt,
         eligibilitySnapshot: applications.eligibilitySnapshot,
+        customAnswers: applications.customAnswers,
+        externalConfirmedAt: applications.externalConfirmedAt,
+        externalConfirmationRef: applications.externalConfirmationRef,
         studentId: studentProfiles.id,
         rollNumber: studentProfiles.rollNumber,
         departmentId: studentProfiles.departmentId,
+        departmentCode: departments.code,
+        departmentName: departments.name,
         branchId: studentProfiles.branchId,
         batchId: studentProfiles.batchId,
+        batchLabel: batches.label,
         classSection: studentProfiles.classSection,
         fullName: users.fullName,
         email: users.email,
@@ -316,6 +433,8 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
       .innerJoin(studentProfiles, eq(applications.studentId, studentProfiles.id))
       .innerJoin(users, eq(studentProfiles.userId, users.id))
       .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+      .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
+      .leftJoin(batches, eq(studentProfiles.batchId, batches.id))
       .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.driveId, driveId)))
       .orderBy(desc(applications.appliedAt));
 
@@ -394,6 +513,7 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
 
     return {
       error: null,
+      drive: driveRow ?? null,
       stages,
       applicants,
       not_registered: notRegistered,
@@ -407,6 +527,7 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
 
   return c.json({
     data: {
+      drive: result.drive,
       stages: result.stages,
       applicants: result.applicants,
       ...(actor.role === "recruiter"

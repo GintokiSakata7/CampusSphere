@@ -8,6 +8,7 @@ import {
   companies,
   departments,
   driveEligibilityRules,
+  driveGoogleFormLinks,
   driveSchedules,
   driveStages,
   drives,
@@ -69,7 +70,13 @@ dashboardsRouter.get("/tpo", requirePermission("students:read_all"), async (c) =
     const [pendingInvites] = await tx
       .select({ value: count() })
       .from(invitations)
-      .where(and(eq(invitations.tenantId, actor.tenantId!), isNull(invitations.acceptedAt)));
+      .where(
+        and(
+          eq(invitations.tenantId, actor.tenantId!),
+          inArray(invitations.role, ["tpo", "coordinator", "student", "recruiter"]),
+          isNull(invitations.acceptedAt)
+        )
+      );
     const [companyCount] = await tx
       .select({ value: count() })
       .from(companies)
@@ -219,8 +226,12 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
         deptName: departments.name,
         batchLabel: batches.label,
         graduationYear: batches.graduationYear,
+        phone: users.phone,
+        fullName: users.fullName,
+        email: users.email,
       })
       .from(studentProfiles)
+      .innerJoin(users, eq(studentProfiles.userId, users.id))
       .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
       .leftJoin(branches, eq(studentProfiles.branchId, branches.id))
       .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
@@ -333,6 +344,21 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       .where(and(eq(offers.tenantId, actor.tenantId!), eq(offers.studentId, profile.student.id)))
       .orderBy(desc(offers.createdAt));
 
+    const formLinks = await tx
+      .select({
+        driveId: driveGoogleFormLinks.driveId,
+        responderUri: driveGoogleFormLinks.responderUri,
+      })
+      .from(driveGoogleFormLinks)
+      .where(and(eq(driveGoogleFormLinks.tenantId, actor.tenantId!), eq(driveGoogleFormLinks.syncStatus, "active")))
+      .orderBy(desc(driveGoogleFormLinks.updatedAt));
+    const formUrlMap = new Map<string, string>();
+    for (const fl of formLinks) {
+      if (fl.responderUri && !formUrlMap.has(fl.driveId)) {
+        formUrlMap.set(fl.driveId, fl.responderUri);
+      }
+    }
+
     const cgpa = Number(profile.academics?.currentCgpa ?? 0);
     const backlogs = profile.academics?.activeBacklogs ?? 0;
 
@@ -387,6 +413,7 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
         registration_end_at: drive.registrationEndAt,
         form_schema: drive.formSchema ?? [],
         external_form_url: drive.externalFormUrl,
+        google_form_url: formUrlMap.get(drive.id) ?? null,
         requires_external_confirmation: drive.requiresExternalConfirmation,
         is_eligible: evalRes.isEligible,
         unmet_reasons: evalRes.unmetReasons,
@@ -400,10 +427,32 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       };
     });
 
+    const profileAttrs =
+      profile.student.customAttributes && typeof profile.student.customAttributes === "object"
+        ? (profile.student.customAttributes as Record<string, unknown>)
+        : {};
+
+    const tenantDepartments = await tx
+      .select({ id: departments.id, code: departments.code, name: departments.name })
+      .from(departments)
+      .where(eq(departments.tenantId, actor.tenantId!))
+      .orderBy(asc(departments.code));
+    const tenantBatches = await tx
+      .select({ id: batches.id, label: batches.label, graduationYear: batches.graduationYear })
+      .from(batches)
+      .where(eq(batches.tenantId, actor.tenantId!))
+      .orderBy(desc(batches.graduationYear));
+
     return {
       profile: {
         id: profile.student.id,
         roll_number: profile.student.rollNumber,
+        full_name: profile.fullName,
+        email: profile.email,
+        phone: profile.phone ?? null,
+        department_id: profile.student.departmentId,
+        batch_id: profile.student.batchId,
+        class_section: profile.student.classSection ?? null,
         department: profile.deptName,
         branch: profile.branchName,
         branch_code: profile.branchCode,
@@ -411,8 +460,20 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
         graduation_year: profile.graduationYear,
         placement_status: profile.student.placementStatus,
         primary_resume_file_id: profile.student.primaryResumeFileId,
+        photo_file_id: typeof profileAttrs.photo_file_id === "string" ? profileAttrs.photo_file_id : null,
         current_cgpa: profile.academics?.currentCgpa ?? "0.00",
         active_backlogs: profile.academics?.activeBacklogs ?? 0,
+        tenth_pct: profile.academics?.tenthPct ?? null,
+        twelfth_pct: profile.academics?.twelfthPct ?? null,
+        diploma_pct: profile.academics?.diplomaPct ?? null,
+        linkedin_url: profile.student.linkedinUrl ?? null,
+        github_url: profile.student.githubUrl ?? null,
+        portfolio_url: profile.student.portfolioUrl ?? null,
+        profile_completeness_pct: profile.student.profileCompletenessPct ?? 0,
+      },
+      org_options: {
+        departments: tenantDepartments,
+        batches: tenantBatches,
       },
       radar,
       applications: myApps,

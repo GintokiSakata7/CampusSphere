@@ -21,6 +21,7 @@ import { TPO_NAV } from "./TpoDashboard.js";
 interface GoogleStatusData {
   oauth_configured: boolean;
   callback_url: string;
+  can_generate_forms?: boolean;
   connection: {
     id: string;
     googleEmail: string;
@@ -251,8 +252,9 @@ export function IntegrationsPage() {
                 <div>
                   <h2 className="text-base font-semibold text-slate-900">College Google OAuth Connection</h2>
                   <p className="text-xs text-slate-500 mt-1">
-                    Least-privilege scopes (<span className="font-mono">drive.file</span>,{" "}
+                    OAuth scopes (<span className="font-mono">drive.file</span>,{" "}
                     <span className="font-mono">spreadsheets.readonly</span>,{" "}
+                    <span className="font-mono">forms.body</span>,{" "}
                     <span className="font-mono">forms.responses.readonly</span>). Tokens are AES-GCM encrypted and strictly isolated per college.
                   </p>
                 </div>
@@ -269,21 +271,28 @@ export function IntegrationsPage() {
               )}
 
               {statusData?.connection ? (
-                <div className="p-4 rounded-md bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-sm">
-                  <div>
-                    <div className="font-medium text-slate-900">{statusData.connection.googleEmail}</div>
-                    <div className="text-xs text-slate-500">
-                      Status: {formatLabel(statusData.connection.status)} &bull; Updated {formatDateTime(statusData.connection.updatedAt)}
+                <div className="space-y-3">
+                  <div className="p-4 rounded-md bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-sm">
+                    <div>
+                      <div className="font-medium text-slate-900">{statusData.connection.googleEmail}</div>
+                      <div className="text-xs text-slate-500">
+                        Status: {formatLabel(statusData.connection.status)} &bull; Updated {formatDateTime(statusData.connection.updatedAt)}
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      <Button variant="secondary" disabled={busy !== null || !statusData.oauth_configured} onClick={handleConnectGoogle}>
+                        Reconnect
+                      </Button>
+                      <Button variant="danger" disabled={busy !== null} onClick={handleDisconnectGoogle}>
+                        Disconnect
+                      </Button>
                     </div>
                   </div>
-                  <div className="flex gap-2">
-                    <Button variant="secondary" disabled={busy !== null || !statusData.oauth_configured} onClick={handleConnectGoogle}>
-                      Reconnect
-                    </Button>
-                    <Button variant="danger" disabled={busy !== null} onClick={handleDisconnectGoogle}>
-                      Disconnect
-                    </Button>
-                  </div>
+                  {statusData.can_generate_forms === false && (
+                    <Alert tone="info">
+                      Click <span className="font-semibold">Reconnect</span> to grant Google Form creation permission (<code className="font-mono text-xs">forms.body</code>) so new drives automatically generate a shareable Google Form URL.
+                    </Alert>
+                  )}
                 </div>
               ) : (
                 <Button disabled={busy !== null || !statusData?.oauth_configured} onClick={handleConnectGoogle}>

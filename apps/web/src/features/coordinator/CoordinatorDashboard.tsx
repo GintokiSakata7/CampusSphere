@@ -126,6 +126,13 @@ export function CoordinatorDashboard() {
   const [deptId, setDeptId] = useState("");
   const [batchId, setBatchId] = useState("");
   const [studentEmail, setStudentEmail] = useState("");
+  const [initialPasswordInput, setInitialPasswordInput] = useState("");
+  const [createdCredentials, setCreatedCredentials] = useState<{
+    roll_number: string;
+    full_name: string;
+    email: string;
+    initial_password: string;
+  } | null>(null);
   const studentEmailCheck = useEmailAvailability(studentEmail, tab === "add");
 
   const [editStudent, setEditStudent] = useState<{ id: string; name: string; cgpa: string; backlogs: string } | null>(null);
@@ -192,30 +199,34 @@ export function CoordinatorDashboard() {
     const fd = new FormData(form);
     try {
       const res = await apiRequest<{
-        data: { activation_path: string | null; email_delivery: { status: string } | null };
+        data: {
+          initial_credentials: {
+            roll_number: string;
+            full_name: string;
+            email: string;
+            initial_password: string;
+          };
+        };
       }>("/api/v1/students", {
         method: "POST",
         body: JSON.stringify({
-          roll_number: String(fd.get("roll_number")),
+          roll_number: String(fd.get("roll_number") || "").trim() || undefined,
           full_name: String(fd.get("full_name")),
           email: String(fd.get("email")),
-          department_id: deptId,
-          batch_id: batchId,
-          current_cgpa: Number(fd.get("current_cgpa")),
-          active_backlogs: Number(fd.get("active_backlogs")),
+          initial_password: initialPasswordInput.trim() || undefined,
+          department_id: deptId || undefined,
+          batch_id: batchId || undefined,
+          current_cgpa: Number(fd.get("current_cgpa") || 0),
+          active_backlogs: Number(fd.get("active_backlogs") || 0),
         }),
       });
-      const mailNote =
-        res.data.email_delivery?.status === "sent"
-          ? "Activation email sent to student."
-          : `Email ${res.data.email_delivery?.status ?? "skipped"}.`;
+      setCreatedCredentials(res.data.initial_credentials);
       showNotice(
-        res.data.activation_path
-          ? `Student added. ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`
-          : "Student added."
+        `Student created: ${res.data.initial_credentials.email} · Initial Password: ${res.data.initial_credentials.initial_password}`
       );
       form.reset();
       setStudentEmail("");
+      setInitialPasswordInput("");
       load();
       setTab("students");
     } catch (err) {
@@ -486,36 +497,60 @@ export function CoordinatorDashboard() {
         <Card className="p-6 max-w-xl">
           <h2 className="text-base font-semibold text-slate-900 mb-1">Add Student (Within Assigned Scope)</h2>
           <p className="text-sm text-slate-500 mb-4">
-            Adds a verified student in your Department or Batch scope and sends an activation email.
+            Provision a student immediately in your Department or Batch scope with initial login credentials (no activation email sent).
           </p>
+          {createdCredentials && (
+            <div className="mb-4 p-3 rounded border border-emerald-200 bg-emerald-50 text-xs space-y-1">
+              <div className="font-semibold text-emerald-950">
+                Created: {createdCredentials.full_name} ({createdCredentials.roll_number})
+              </div>
+              <div className="font-mono text-emerald-900">
+                Email: {createdCredentials.email} · Initial Password: {createdCredentials.initial_password}
+              </div>
+            </div>
+          )}
           <form onSubmit={handleAddStudent} autoComplete="off" className="space-y-3.5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <FieldLabel>Roll Number</FieldLabel>
-                <Input name="roll_number" required autoComplete="off" placeholder="23CSE042" />
-              </div>
-              <div>
-                <FieldLabel>Full Name</FieldLabel>
+                <FieldLabel>Full Name *</FieldLabel>
                 <Input name="full_name" required autoComplete="off" placeholder="Diya Verma" />
               </div>
+              <div>
+                <FieldLabel>Roll Number (optional)</FieldLabel>
+                <Input name="roll_number" autoComplete="off" placeholder="23CSE042 or auto-assign" />
+              </div>
             </div>
-            <div>
-              <FieldLabel>Institutional Email</FieldLabel>
-              <Input
-                name="email"
-                type="email"
-                required
-                autoComplete="off"
-                value={studentEmail}
-                onChange={(e) => setStudentEmail(e.target.value)}
-                placeholder="diya@college.edu.in"
-              />
-              {studentEmailCheck.checking && (
-                <p className="text-xs text-slate-500 mt-1">Checking email availability...</p>
-              )}
-              {studentEmailCheck.conflictMessage && (
-                <p className="text-xs text-rose-700 font-medium mt-1">{studentEmailCheck.conflictMessage}</p>
-              )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Institutional Email *</FieldLabel>
+                <Input
+                  name="email"
+                  type="email"
+                  required
+                  autoComplete="off"
+                  value={studentEmail}
+                  onChange={(e) => setStudentEmail(e.target.value)}
+                  placeholder="diya@college.edu.in"
+                />
+                {studentEmailCheck.checking && (
+                  <p className="text-xs text-slate-500 mt-1">Checking email availability...</p>
+                )}
+                {studentEmailCheck.conflictMessage && (
+                  <p className="text-xs text-rose-700 font-medium mt-1">{studentEmailCheck.conflictMessage}</p>
+                )}
+              </div>
+              <div>
+                <FieldLabel>Initial Password (auto if blank)</FieldLabel>
+                <Input
+                  name="initial_password"
+                  type="text"
+                  minLength={8}
+                  autoComplete="off"
+                  value={initialPasswordInput}
+                  onChange={(e) => setInitialPasswordInput(e.target.value)}
+                  placeholder="Auto-generated on save"
+                />
+              </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -554,16 +589,16 @@ export function CoordinatorDashboard() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <FieldLabel>CGPA</FieldLabel>
-                <Input name="current_cgpa" type="number" step="0.01" min="0" max="10" defaultValue="8.00" />
+                <FieldLabel>Initial CGPA (optional)</FieldLabel>
+                <Input name="current_cgpa" type="number" step="0.01" min="0" max="10" defaultValue="0.00" />
               </div>
               <div>
-                <FieldLabel>Active Backlogs</FieldLabel>
+                <FieldLabel>Active Backlogs (optional)</FieldLabel>
                 <Input name="active_backlogs" type="number" min="0" max="20" defaultValue="0" />
               </div>
             </div>
             <Button type="submit" disabled={busy !== null || studentEmailCheck.isBlocked}>
-              {busy === "add-student" ? "Adding & Sending Email..." : "Add & Email Invite"}
+              {busy === "add-student" ? "Creating Account..." : "Create Student Account"}
             </Button>
           </form>
         </Card>

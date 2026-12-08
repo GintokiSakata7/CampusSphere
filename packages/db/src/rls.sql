@@ -38,7 +38,10 @@ DECLARE
     'audit_logs',
     'google_oauth_connections',
     'drive_google_form_links',
-    'google_sync_logs'
+    'google_sync_logs',
+    'google_workspace_workbooks',
+    'drive_google_sheet_destinations',
+    'google_form_response_receipts'
   ];
 BEGIN
   FOREACH tbl IN ARRAY tenant_tables LOOP

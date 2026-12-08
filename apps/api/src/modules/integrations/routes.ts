@@ -7,12 +7,15 @@ import {
   departments,
   driveEligibilityRules,
   driveGoogleFormLinks,
+  driveGoogleSheetDestinations,
   driveStages,
   driveStudentEligibility,
   drives,
   eligibilityOverrides,
   googleOauthConnections,
   googleSyncLogs,
+  googleWorkspaceWorkbooks,
+  googleFormResponseReceipts,
   studentAcademicRecords,
   studentProfiles,
   tenantMemberships,
@@ -31,6 +34,7 @@ import {
 } from "@campusbridge/shared";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
+import { generateInitialPassword, hashPassword } from "../../lib/crypto.js";
 import { findGlobalEmailConflict } from "../../lib/email-uniqueness.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -39,8 +43,11 @@ import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
 import { combineSheetRows, reconcileDriveWithCompanySheet, type DriveReconcileCandidate, type RosterEnrichmentRecord } from "./combine.js";
 import { encryptTenantSecret, signOAuthState, verifyOAuthState } from "./crypto.js";
+import { ensureDriveGoogleForm } from "./form-generator.js";
 import {
+  GOOGLE_FORM_WRITE_SCOPE,
   buildGoogleOAuthUrl,
+  addSpreadsheetTab,
   createAndPopulateSpreadsheet,
   exchangeGoogleAuthCode,
   fetchGoogleFormResponses,
@@ -52,6 +59,7 @@ import {
   getValidGoogleAccessToken,
   parseGoogleFormId,
   parseGoogleSpreadsheetId,
+  replaceSpreadsheetTab,
 } from "./google-client.js";
 
 export const integrationsRouter = new Hono<AppEnv>();
@@ -69,6 +77,22 @@ function resolveReturnOrigin(c: { req: { header: (k: string) => string | undefin
 function buildCallbackUrl(c: { req: { url: string } }): string {
   const u = new URL(c.req.url);
   return `${u.origin}/api/v1/integrations/google/callback`;
+}
+
+export function safeDriveTabName(companyName: string, driveTitle: string, requestedName?: string): string {
+  const raw = requestedName && requestedName !== "Applicants" ? requestedName : `${companyName} - ${driveTitle}`;
+  const cleaned = raw.replace(/[\\/?*[\]:]/g, " ").replace(/\s+/g, " ").trim();
+  return (cleaned || "Drive Applicants").slice(0, 95);
+}
+
+export function uniqueDriveTabName(baseName: string, existingNames: string[]): string {
+  const names = new Set(existingNames.map((name) => name.toLocaleLowerCase()));
+  if (!names.has(baseName.toLocaleLowerCase())) return baseName;
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const candidate = `${baseName.slice(0, 90)} (${suffix})`;
+    if (!names.has(candidate.toLocaleLowerCase())) return candidate;
+  }
+  throw new Error("Unable to allocate a unique Google Sheet tab name.");
 }
 
 // Public browser OAuth callback from Google (authenticated via HMAC-signed state, never unverified header)
@@ -193,6 +217,282 @@ integrationsRouter.get("/google/callback", async (c) => {
 // All remaining integration endpoints require verified TPO session & `google:manage` permission
 integrationsRouter.use("/*", requireAuth, requirePermission("google:manage"));
 
+integrationsRouter.get("/drives/:driveId/sheet-destination", async (c) => {
+  const actor = c.get("actor")!;
+  const driveId = c.req.param("driveId");
+  const db = c.get("db");
+  const result = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [destination] = await tx
+      .select()
+      .from(driveGoogleSheetDestinations)
+      .where(and(
+        eq(driveGoogleSheetDestinations.tenantId, actor.tenantId!),
+        eq(driveGoogleSheetDestinations.driveId, driveId)
+      ))
+      .limit(1);
+    if (!destination) return null;
+    const [workbook] = await tx
+      .select()
+      .from(googleWorkspaceWorkbooks)
+      .where(and(
+        eq(googleWorkspaceWorkbooks.tenantId, actor.tenantId!),
+        eq(googleWorkspaceWorkbooks.id, destination.workbookId)
+      ))
+      .limit(1);
+    if (!workbook) return null;
+    return {
+      spreadsheet_id: workbook.spreadsheetId,
+      spreadsheet_url: workbook.spreadsheetUrl,
+      workbook_title: workbook.title,
+      tab_name: destination.tabName,
+      last_exported_at: destination.lastExportedAt,
+      last_exported_row_count: destination.lastExportedRowCount,
+    };
+  });
+  return c.json({ data: result });
+});
+
+integrationsRouter.post("/drives/:driveId/generate-google-form", async (c) => {
+  const driveId = c.req.param("driveId");
+  const raw = await c.req.json().catch(() => ({}));
+  const forceRegenerate = Boolean(
+    raw && typeof raw === "object" && "force_regenerate" in raw && (raw as { force_regenerate?: unknown }).force_regenerate === true
+  );
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const result = await ensureDriveGoogleForm(db, {
+    env: c.env,
+    tenantId: actor.tenantId!,
+    actor,
+    driveId,
+    requestId: c.get("requestId"),
+    forceRegenerate,
+  });
+
+  if (!result.generated) {
+    const status =
+      result.reason === "not_found"
+        ? 404
+        : result.reason === "google_not_connected" || result.reason === "missing_forms_write_scope"
+          ? 409
+          : 400;
+    const code =
+      result.reason === "not_found"
+        ? API_ERROR_CODES.NOT_FOUND
+        : result.reason === "google_not_connected" || result.reason === "missing_forms_write_scope"
+          ? API_ERROR_CODES.CONFLICT
+          : API_ERROR_CODES.VALIDATION_ERROR;
+    return jsonError(c, status, code, result.message ?? "Unable to generate Google Form.");
+  }
+
+  return c.json({ data: result }, result.already_existed ? 200 : 201);
+});
+
+integrationsRouter.get("/drives/:driveId/form-responses", async (c) => {
+  const driveId = c.req.param("driveId");
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const prep = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const links = await tx
+      .select()
+      .from(driveGoogleFormLinks)
+      .where(
+        and(
+          eq(driveGoogleFormLinks.tenantId, actor.tenantId!),
+          eq(driveGoogleFormLinks.driveId, driveId),
+          eq(driveGoogleFormLinks.syncStatus, "active")
+        )
+      )
+      .orderBy(desc(driveGoogleFormLinks.updatedAt));
+
+    if (links.length === 0) {
+      return { links: [], accessToken: null, receipts: [], roster: [], apps: [] };
+    }
+
+    let accessToken: string | null = null;
+    try {
+      const tokenRes = await getValidGoogleAccessToken(tx, c.env, actor.tenantId!);
+      accessToken = tokenRes.accessToken;
+    } catch {
+      accessToken = null;
+    }
+
+    const linkIds = links.map((l) => l.id);
+    const receipts = await tx
+      .select()
+      .from(googleFormResponseReceipts)
+      .where(
+        and(
+          eq(googleFormResponseReceipts.tenantId, actor.tenantId!),
+          inArray(googleFormResponseReceipts.formLinkId, linkIds)
+        )
+      );
+
+    const roster = await tx
+      .select({
+        profile: studentProfiles,
+        academics: studentAcademicRecords,
+        email: users.email,
+        fullName: users.fullName,
+        phone: users.phone,
+        departmentCode: departments.code,
+        branchCode: branches.code,
+        batchLabel: batches.label,
+      })
+      .from(studentProfiles)
+      .innerJoin(users, eq(studentProfiles.userId, users.id))
+      .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+      .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
+      .leftJoin(branches, eq(studentProfiles.branchId, branches.id))
+      .leftJoin(batches, eq(studentProfiles.batchId, batches.id))
+      .where(eq(studentProfiles.tenantId, actor.tenantId!));
+
+    const apps = await tx
+      .select({
+        id: applications.id,
+        studentId: applications.studentId,
+        status: applications.status,
+      })
+      .from(applications)
+      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.driveId, driveId)));
+
+    return { links, accessToken, receipts, roster, apps };
+  });
+
+  if (prep.links.length === 0) {
+    return c.json({ data: { links: [], responses: [], live_error: null } });
+  }
+
+  const byEmail = new Map(prep.roster.map((r) => [r.email.toLowerCase(), r]));
+  const byRoll = new Map(prep.roster.map((r) => [r.profile.rollNumber.toUpperCase(), r]));
+  const appByStudentId = new Map(prep.apps.map((a) => [a.studentId, a]));
+  const receiptByKey = new Map(prep.receipts.map((r) => [`${r.formLinkId}:${r.responseId}`, r]));
+
+  interface FormResponseView {
+    response_id: string;
+    form_link_id: string;
+    form_title: string;
+    submitted_at: string;
+    respondent_email: string | null;
+    identity_value: string | null;
+    roll_number: string;
+    full_name: string;
+    department: string;
+    cgpa: string;
+    phone: string;
+    resume_url: string | null;
+    photo_url: string | null;
+    processing_status: string;
+    application_id: string | null;
+    application_status: string | null;
+    student_id: string | null;
+    answers: Record<string, string>;
+  }
+
+  const responses: FormResponseView[] = [];
+  let liveError: string | null = null;
+
+  if (prep.accessToken) {
+    for (const link of prep.links) {
+      try {
+        const [schema, rawResponses] = (await Promise.all([
+          fetchGoogleFormSchema(prep.accessToken, link.formId).catch(() => null),
+          fetchGoogleFormResponses(prep.accessToken, link.formId, null),
+        ])) as [
+          Awaited<ReturnType<typeof fetchGoogleFormSchema>> | null,
+          Awaited<ReturnType<typeof fetchGoogleFormResponses>>,
+        ];
+        const titleByQuestionId = new Map<string, string>();
+        for (const q of schema?.questions ?? []) {
+          titleByQuestionId.set(q.question_id, q.title);
+        }
+        for (const m of link.questionMappings) {
+          if (!titleByQuestionId.has(m.questionId)) titleByQuestionId.set(m.questionId, m.label);
+        }
+
+        for (const resp of rawResponses) {
+          const rawKey = link.identityQuestionId
+            ? resp.answers_by_question_id[link.identityQuestionId]
+            : resp.respondent_email;
+          const normalized =
+            link.matchKey === "roll_number"
+              ? (rawKey ?? "").trim().toUpperCase()
+              : (rawKey ?? resp.respondent_email ?? "").trim().toLowerCase();
+          const matchedStudent =
+            link.matchKey === "roll_number" ? byRoll.get(normalized) : byEmail.get(normalized);
+          const matchedApp = matchedStudent ? appByStudentId.get(matchedStudent.profile.id) ?? null : null;
+          const receipt = receiptByKey.get(`${link.id}:${resp.response_id}`) ?? null;
+
+          const labeledAnswers: Record<string, string> = {};
+          let parsedRoll = "";
+          let parsedName = "";
+          let parsedDept = "";
+          let parsedCgpa = "";
+          let parsedPhone = "";
+          let parsedResumeUrl = "";
+          let parsedPhotoUrl = "";
+
+          for (const [qId, val] of Object.entries(resp.answers_by_question_id)) {
+            const label = titleByQuestionId.get(qId) ?? qId;
+            labeledAnswers[label] = val;
+            if (!parsedRoll && /roll/i.test(label)) parsedRoll = val;
+            else if (!parsedName && /\bfull name\b|\bname\b/i.test(label) && !/company/i.test(label)) parsedName = val;
+            else if (!parsedDept && /dept|department|branch/i.test(label)) parsedDept = val;
+            else if (!parsedCgpa && /cgpa|gpa|percentage/i.test(label)) parsedCgpa = val;
+            else if (!parsedPhone && /phone|mobile|contact/i.test(label)) parsedPhone = val;
+            else if (!parsedResumeUrl && /resume|cv/i.test(label)) parsedResumeUrl = val;
+            else if (!parsedPhotoUrl && /photo|picture|image|avatar/i.test(label)) parsedPhotoUrl = val;
+          }
+
+          responses.push({
+            response_id: resp.response_id,
+            form_link_id: link.id,
+            form_title: link.formTitle,
+            submitted_at: resp.last_submitted_time,
+            respondent_email: resp.respondent_email ?? null,
+            identity_value: rawKey ?? resp.respondent_email ?? null,
+            roll_number: matchedStudent?.profile.rollNumber ?? (parsedRoll || "—"),
+            full_name: matchedStudent?.fullName ?? (parsedName || resp.respondent_email || "Google Form Respondent"),
+            department: matchedStudent?.departmentCode ?? matchedStudent?.branchCode ?? (parsedDept || "—"),
+            cgpa: matchedStudent?.academics?.currentCgpa ?? (parsedCgpa || ""),
+            phone: matchedStudent?.phone ?? (parsedPhone || ""),
+            resume_url: parsedResumeUrl || null,
+            photo_url: parsedPhotoUrl || null,
+            processing_status:
+              receipt?.processingStatus ?? (matchedApp ? "processed" : matchedStudent ? "pending_sync" : "unmatched"),
+            application_id: receipt?.applicationId ?? matchedApp?.id ?? null,
+            application_status: matchedApp?.status ?? null,
+            student_id: matchedStudent?.profile.id ?? null,
+            answers: labeledAnswers,
+          });
+        }
+      } catch (err) {
+        liveError = err instanceof Error ? err.message : "Unable to load live Google Form responses.";
+      }
+    }
+  } else {
+    liveError = "Connect Google Workspace to view live Google Form responses.";
+  }
+
+  responses.sort((a, b) => Date.parse(b.submitted_at) - Date.parse(a.submitted_at));
+
+  return c.json({
+    data: {
+      links: prep.links.map((l) => ({
+        id: l.id,
+        formId: l.formId,
+        formTitle: l.formTitle,
+        responderUri: l.responderUri,
+        lastSyncedAt: l.lastSyncedAt,
+      })),
+      responses,
+      live_error: liveError,
+    },
+  });
+});
+
 integrationsRouter.get("/google/status", async (c) => {
   const actor = c.get("actor")!;
   const db = c.get("db");
@@ -227,7 +527,7 @@ integrationsRouter.get("/google/status", async (c) => {
       })
       .from(driveGoogleFormLinks)
       .innerJoin(drives, eq(driveGoogleFormLinks.driveId, drives.id))
-      .where(eq(driveGoogleFormLinks.tenantId, actor.tenantId!))
+      .where(and(eq(driveGoogleFormLinks.tenantId, actor.tenantId!), eq(driveGoogleFormLinks.syncStatus, "active")))
       .orderBy(desc(driveGoogleFormLinks.updatedAt));
 
     const logs = await tx
@@ -237,10 +537,18 @@ integrationsRouter.get("/google/status", async (c) => {
       .orderBy(desc(googleSyncLogs.createdAt))
       .limit(15);
 
+    const activeConnection = conn && conn.status !== "disconnected" ? conn : null;
+    const canGenerateForms = Boolean(
+      activeConnection &&
+        activeConnection.status === "active" &&
+        activeConnection.scopes.includes(GOOGLE_FORM_WRITE_SCOPE)
+    );
+
     return {
       oauth_configured: oauthConfigured,
       callback_url: buildCallbackUrl(c),
-      connection: conn && conn.status !== "disconnected" ? conn : null,
+      can_generate_forms: canGenerateForms,
+      connection: activeConnection,
       form_links: formLinks,
       recent_logs: logs,
     };
@@ -484,7 +792,14 @@ integrationsRouter.post("/sheets/import-students", async (c) => {
       const batchByYear = new Map(batchRows.map((b) => [b.graduationYear, b.id]));
 
       const seenEmails = new Set<string>();
-      const results: Array<{ roll_number: string; email: string; status: "valid" | "created" | "skipped"; reason?: string }> = [];
+      const results: Array<{
+        roll_number: string;
+        full_name?: string;
+        email: string;
+        initial_password?: string;
+        status: "valid" | "created" | "skipped";
+        reason?: string;
+      }> = [];
 
       for (const r of rawRows) {
         const roll = (r[mapping.roll_number] ?? "").trim();
@@ -545,7 +860,12 @@ integrationsRouter.post("/sheets/import-students", async (c) => {
           branchByDept.set(dept.id, branchId);
         }
 
-        const [newUser] = await tx.insert(users).values({ email, fullName }).returning({ id: users.id });
+        const rowInitialPassword = generateInitialPassword();
+        const rowPasswordHash = await hashPassword(rowInitialPassword);
+        const [newUser] = await tx
+          .insert(users)
+          .values({ email, passwordHash: rowPasswordHash, fullName, status: "active" })
+          .returning({ id: users.id });
         await tx.insert(tenantMemberships).values({ tenantId: actor.tenantId!, userId: newUser!.id, role: "student", isPrimaryOwner: false });
         const [profile] = await tx
           .insert(studentProfiles)
@@ -566,7 +886,13 @@ integrationsRouter.post("/sheets/import-students", async (c) => {
           totalBacklogs: Math.max(0, backlogs),
           verifiedBy: actor.userId,
         });
-        results.push({ roll_number: roll, email, status: "created" });
+        results.push({
+          roll_number: roll,
+          full_name: fullName,
+          email,
+          initial_password: rowInitialPassword,
+          status: "created",
+        });
       }
 
       const validOrCreated = results.filter((x) => x.status === "created" || x.status === "valid").length;
@@ -915,7 +1241,7 @@ integrationsRouter.post("/drives/:driveId/export-sheet", async (c) => {
         .from(driveStages)
         .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId)))
         .orderBy(asc(driveStages.sequenceOrder));
-      const stageMap = new Map(stages.map((s) => [s.id, s.stageName]));
+      const stageMap = new Map(stages.map((stage) => [stage.id, stage.stageName]));
 
       const apps = await tx
         .select({
@@ -939,6 +1265,7 @@ integrationsRouter.post("/drives/:driveId/export-sheet", async (c) => {
 
       const formFields = driveRow.drive.formSchema ?? [];
       const headers = [
+        "Application ID",
         "Roll Number",
         "Student Name",
         "Email",
@@ -951,45 +1278,132 @@ integrationsRouter.post("/drives/:driveId/export-sheet", async (c) => {
         "External Form Confirmed",
         "External Confirmation Ref",
         "Applied At",
-        ...formFields.map((f) => f.label),
+        ...formFields.map((field) => field.label),
       ];
 
-      const rows = apps.map((r) => [
-        r.rollNumber,
-        r.fullName,
-        r.email,
-        r.deptCode ?? "",
-        r.batchLabel ?? "",
-        r.cgpa ?? "0.00",
-        String(r.backlogs ?? 0),
-        r.app.status,
-        r.app.currentStageId ? (stageMap.get(r.app.currentStageId) ?? "") : "",
-        r.app.externalConfirmedAt ? "Yes" : "No",
-        r.app.externalConfirmationRef ?? "",
-        r.app.appliedAt.toISOString(),
-        ...formFields.map((f) => String(r.app.customAnswers?.[f.key] ?? "")),
+      const rows = apps.map((row) => [
+        row.app.id,
+        row.rollNumber,
+        row.fullName,
+        row.email,
+        row.deptCode ?? "",
+        row.batchLabel ?? "",
+        row.cgpa ?? "0.00",
+        String(row.backlogs ?? 0),
+        row.app.status,
+        row.app.currentStageId ? (stageMap.get(row.app.currentStageId) ?? "") : "",
+        row.app.externalConfirmedAt ? "Yes" : "No",
+        row.app.externalConfirmationRef ?? "",
+        row.app.appliedAt.toISOString(),
+        ...formFields.map((field) => String(row.app.customAnswers?.[field.key] ?? "")),
       ]);
 
-      const title =
-        parsed.data.spreadsheet_title ?? `${driveRow.companyName} - ${driveRow.drive.title} (CampusSphere)`;
-      const sheet = await createAndPopulateSpreadsheet({
-        accessToken,
-        title,
-        tabName: parsed.data.tab_name,
-        headers,
-        rows,
-      });
+      const [existingWorkbook] = await tx
+        .select()
+        .from(googleWorkspaceWorkbooks)
+        .where(eq(googleWorkspaceWorkbooks.tenantId, actor.tenantId!))
+        .limit(1);
+      const [existingDestination] = await tx
+        .select()
+        .from(driveGoogleSheetDestinations)
+        .where(and(
+          eq(driveGoogleSheetDestinations.tenantId, actor.tenantId!),
+          eq(driveGoogleSheetDestinations.driveId, driveId)
+        ))
+        .limit(1);
+
+      let workbook = existingWorkbook;
+      let tabName = existingDestination?.tabName ?? safeDriveTabName(
+        driveRow.companyName,
+        driveRow.drive.title,
+        parsed.data.tab_name
+      );
+      let spreadsheetUrl: string;
+      let spreadsheetId: string;
+
+      if (!workbook) {
+        const workbookTitle = parsed.data.spreadsheet_title ?? "CampusSphere - College Placement Workbook";
+        const createdSheet = await createAndPopulateSpreadsheet({
+          accessToken,
+          title: workbookTitle,
+          tabName,
+          headers,
+          rows,
+        });
+        const [savedWorkbook] = await tx.insert(googleWorkspaceWorkbooks).values({
+          tenantId: actor.tenantId!,
+          spreadsheetId: createdSheet.spreadsheet_id,
+          spreadsheetUrl: createdSheet.spreadsheet_url,
+          title: workbookTitle,
+          createdByUserId: actor.userId,
+        }).returning();
+        workbook = savedWorkbook!;
+        spreadsheetId = createdSheet.spreadsheet_id;
+        spreadsheetUrl = createdSheet.spreadsheet_url;
+      } else {
+        spreadsheetId = workbook.spreadsheetId;
+        spreadsheetUrl = workbook.spreadsheetUrl;
+        const sheetInfo = await fetchSpreadsheetInfo(accessToken, spreadsheetId);
+        if (!existingDestination || !sheetInfo.tabs.some((name) => name === tabName)) {
+          tabName = uniqueDriveTabName(tabName, sheetInfo.tabs);
+          await addSpreadsheetTab(accessToken, spreadsheetId, tabName);
+        }
+        await replaceSpreadsheetTab({
+          accessToken,
+          spreadsheetIdOrUrl: spreadsheetId,
+          tabName,
+          headers,
+          rows,
+        });
+      }
+
+      const now = new Date();
+      if (existingDestination) {
+        await tx.update(driveGoogleSheetDestinations).set({
+          tabName,
+          lastExportedAt: now,
+          lastExportedRowCount: rows.length,
+          updatedAt: now,
+        }).where(eq(driveGoogleSheetDestinations.id, existingDestination.id));
+      } else {
+        await tx.insert(driveGoogleSheetDestinations).values({
+          tenantId: actor.tenantId!,
+          driveId,
+          workbookId: workbook!.id,
+          tabName,
+          lastExportedAt: now,
+          lastExportedRowCount: rows.length,
+        });
+      }
 
       await tx.insert(googleSyncLogs).values({
         tenantId: actor.tenantId!,
         driveId,
-        operationType: "sheet_export_drive",
-        targetRef: sheet.spreadsheet_url,
+        operationType: existingDestination ? "sheet_refresh_drive" : "sheet_export_drive",
+        targetRef: spreadsheetUrl,
         createdCount: rows.length,
         actorUserId: actor.userId,
+        summary: { tab_name: tabName, workbook_id: workbook!.id },
       });
 
-      return { error: null, ...sheet, exported_rows: rows.length };
+      await recordTenantAudit(tx, {
+        tenantId: actor.tenantId!,
+        actor,
+        action: "integrations.drive_sheet_exported",
+        resourceType: "drive",
+        resourceId: driveId,
+        newState: { spreadsheet_id: spreadsheetId, tab_name: tabName, exported_rows: rows.length },
+        requestId: c.get("requestId"),
+      });
+
+      return {
+        error: null,
+        spreadsheet_id: spreadsheetId,
+        spreadsheet_url: spreadsheetUrl,
+        tab_name: tabName,
+        exported_rows: rows.length,
+        updated_existing_destination: Boolean(existingDestination),
+      };
     });
 
     if ("error" in outcome && outcome.error === "not_found") {
@@ -1141,7 +1555,9 @@ integrationsRouter.post("/google/forms/links/:linkId/sync", async (c) => {
       const responses = await fetchGoogleFormResponses(
         accessToken,
         link.formId,
-        link.lastSyncedAt?.toISOString() ?? null
+        link.lastSyncedAt
+          ? new Date(link.lastSyncedAt.getTime() - 5 * 60 * 1000).toISOString()
+          : null
       );
 
       const roster = await tx
@@ -1161,8 +1577,32 @@ integrationsRouter.post("/google/forms/links/:linkId/sync", async (c) => {
       let matched = 0;
       let created = 0;
       let skipped = 0;
+      let sawUnmatchedResponse = false;
 
       for (const resp of responses) {
+        if (!resp.response_id) {
+          skipped += 1;
+          continue;
+        }
+        const submittedAt = new Date(resp.last_submitted_time);
+        const safeSubmittedAt = Number.isNaN(submittedAt.getTime()) ? new Date() : submittedAt;
+        const [receipt] = await tx
+          .select()
+          .from(googleFormResponseReceipts)
+          .where(and(
+            eq(googleFormResponseReceipts.tenantId, actor.tenantId!),
+            eq(googleFormResponseReceipts.formLinkId, link.id),
+            eq(googleFormResponseReceipts.responseId, resp.response_id)
+          ))
+          .limit(1);
+        if (
+          receipt &&
+          (receipt.processingStatus === "processed" || receipt.processingStatus === "skipped") &&
+          receipt.lastSubmittedAt.getTime() >= safeSubmittedAt.getTime()
+        ) {
+          continue;
+        }
+
         const rawKey = link.identityQuestionId
           ? resp.answers_by_question_id[link.identityQuestionId]
           : resp.respondent_email;
@@ -1174,6 +1614,25 @@ integrationsRouter.post("/google/forms/links/:linkId/sync", async (c) => {
 
         if (!student) {
           skipped += 1;
+          sawUnmatchedResponse = true;
+          const receiptValues = {
+            lastSubmittedAt: safeSubmittedAt,
+            applicationId: null,
+            processingStatus: "unmatched",
+            processedAt: null,
+            updatedAt: new Date(),
+          };
+          if (receipt) {
+            await tx.update(googleFormResponseReceipts).set(receiptValues)
+              .where(eq(googleFormResponseReceipts.id, receipt.id));
+          } else {
+            await tx.insert(googleFormResponseReceipts).values({
+              tenantId: actor.tenantId!,
+              formLinkId: link.id,
+              responseId: resp.response_id,
+              ...receiptValues,
+            });
+          }
           continue;
         }
         matched += 1;
@@ -1196,6 +1655,8 @@ integrationsRouter.post("/google/forms/links/:linkId/sync", async (c) => {
           )
           .limit(1);
 
+        let resultingApplicationId: string | null = existingApp?.id ?? null;
+        let responseProcessed = false;
         if (existingApp) {
           await tx
             .update(applications)
@@ -1204,6 +1665,7 @@ integrationsRouter.post("/google/forms/links/:linkId/sync", async (c) => {
               externalConfirmedAt: link.autoConfirmExternal ? new Date() : existingApp.externalConfirmedAt,
             })
             .where(eq(applications.id, existingApp.id));
+          responseProcessed = true;
         } else if (driveRow.status === "registration_open") {
           const [ov] = await tx
             .select()
@@ -1247,10 +1709,25 @@ integrationsRouter.post("/google/forms/links/:linkId/sync", async (c) => {
 
           if (!evalRes.isEligible) {
             skipped += 1;
+            const receiptValues = {
+              lastSubmittedAt: safeSubmittedAt,
+              applicationId: null,
+              processingStatus: "skipped",
+              processedAt: new Date(),
+              updatedAt: new Date(),
+            };
+            if (receipt) {
+              await tx.update(googleFormResponseReceipts).set(receiptValues)
+                .where(eq(googleFormResponseReceipts.id, receipt.id));
+            } else {
+              await tx.insert(googleFormResponseReceipts).values({
+                tenantId: actor.tenantId!, formLinkId: link.id, responseId: resp.response_id, ...receiptValues,
+              });
+            }
             continue;
           }
 
-          await tx.insert(applications).values({
+          const [createdApplication] = await tx.insert(applications).values({
             tenantId: actor.tenantId!,
             driveId: link.driveId,
             studentId: student.profile.id,
@@ -1268,17 +1745,55 @@ integrationsRouter.post("/google/forms/links/:linkId/sync", async (c) => {
               override_reason: evalRes.overrideReason,
               evaluated_at: new Date().toISOString(),
             },
-          });
-          created += 1;
+          }).returning({ id: applications.id });
+          resultingApplicationId = createdApplication?.id ?? null;
+          if (resultingApplicationId && firstStage) {
+            await tx.insert(applicationStageHistory).values({
+              tenantId: actor.tenantId!,
+              applicationId: resultingApplicationId,
+              driveStageId: firstStage.id,
+              outcome: "pending",
+              remarks: "Imported from linked Google Form",
+              updatedByUserId: actor.userId,
+              updatedByRole: actor.role,
+            });
+          }
+          responseProcessed = Boolean(resultingApplicationId);
+          if (responseProcessed) created += 1;
         } else {
           skipped += 1;
+        }
+
+        const receiptValues = {
+          lastSubmittedAt: safeSubmittedAt,
+          applicationId: resultingApplicationId,
+          processingStatus: responseProcessed ? "processed" : "skipped",
+          processedAt: responseProcessed ? new Date() : null,
+          updatedAt: new Date(),
+        };
+        if (receipt) {
+          await tx.update(googleFormResponseReceipts).set(receiptValues)
+            .where(eq(googleFormResponseReceipts.id, receipt.id));
+        } else {
+          await tx.insert(googleFormResponseReceipts).values({
+            tenantId: actor.tenantId!,
+            formLinkId: link.id,
+            responseId: resp.response_id,
+            ...receiptValues,
+          });
         }
       }
 
       const now = new Date();
       await tx
         .update(driveGoogleFormLinks)
-        .set({ lastSyncedAt: now, lastSyncError: null, updatedAt: now })
+        .set({
+          // Keep the cursor parked while unmatched rows exist so the next manual sync can retry them
+          // after the TPO has corrected/imported the student roster. Processed response IDs are deduped.
+          lastSyncedAt: sawUnmatchedResponse ? link.lastSyncedAt : now,
+          lastSyncError: null,
+          updatedAt: now,
+        })
         .where(eq(driveGoogleFormLinks.id, link.id));
 
       await tx.insert(googleSyncLogs).values({

@@ -69,7 +69,7 @@ export interface DriveFormField {
   id: string;
   key: string;
   label: string;
-  type: "text" | "textarea" | "number" | "select" | "checkbox" | "url";
+  type: "text" | "textarea" | "number" | "url" | "date" | "radio" | "select" | "checkbox" | "file";
   required: boolean;
   options?: string[];
   placeholder?: string;

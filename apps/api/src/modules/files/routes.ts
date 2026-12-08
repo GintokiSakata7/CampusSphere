@@ -153,24 +153,28 @@ filesRouter.get("/:id/download-url", async (c) => {
         .limit(1);
       if (!rec) return { status: "forbidden" as const, reason: "Recruiter profile not found." };
 
-      // Verify this file is attached to an application in a drive assigned to this recruiter
+      // Verify this file belongs to an applicant in a drive assigned to this recruiter (resume or profile photo)
       const matching = await tx
         .select({ appId: applications.id })
         .from(applications)
         .innerJoin(recruiterDriveAssignments, eq(applications.driveId, recruiterDriveAssignments.driveId))
+        .innerJoin(studentProfiles, eq(applications.studentId, studentProfiles.id))
         .where(
           and(
             eq(applications.tenantId, actor.tenantId!),
             eq(recruiterDriveAssignments.recruiterId, rec.id),
-            eq(applications.resumeFileId, meta.id)
+            eq(studentProfiles.userId, meta.ownerUserId)
           )
         )
         .limit(1);
 
-      if (matching.length === 0) {
+      const isAllowedCategory =
+        matching.length > 0 && (meta.category === "resume" || meta.category === "photo");
+
+      if (!isAllowedCategory) {
         return {
           status: "forbidden" as const,
-          reason: "Recruiters can only access resumes of applicants on assigned drives.",
+          reason: "Recruiters can only access resumes and photos of applicants on assigned drives.",
         };
       }
     }

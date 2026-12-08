@@ -1,25 +1,34 @@
 import { describe, expect, it } from "vitest";
 import {
   AnnouncementCreateSchema,
+  ApplicationUpdateSchema,
   AssignRecruiterDriveSchema,
+  CompanyUpdateSchema,
   ConfirmOffersSchema,
   CsvStudentImportSchema,
   DriveCreateSchema,
   DriveScheduleCreateSchema,
   DriveScheduleUpdateSchema,
+  DriveUpdateSchema,
   EligibilityOverrideSchema,
+  FileUploadIntentSchema,
   InviteRecruiterSchema,
   InviteStaffSchema,
   LoginSchema,
   MockTestCreateSchema,
   OwnershipTransferAcceptSchema,
   OwnershipTransferInitiateSchema,
+  StudentContactUpdateSchema,
   StudentCreateSchema,
+  StudentOtpRequestSchema,
+  StudentOtpVerifyPasswordSchema,
+  StudentSelfProfileUpdateSchema,
   UpdateStudentAcademicsSchema,
   hasPermission,
   type ActorContext,
 } from "@campusbridge/shared";
-import { hashPassword, verifyPassword } from "./lib/crypto.js";
+import { app } from "./app.js";
+import { generateInitialPassword, generateNumericOtp, hashPassword, verifyPassword } from "./lib/crypto.js";
 import { getPostgresErrorCode, isValidUuid } from "./lib/http.js";
 import { isStudentInCoordinatorScopes } from "./middleware/rbac.js";
 import { matchesExpectedMagicBytes } from "./modules/files/storage.js";
@@ -30,6 +39,7 @@ import {
   buildRecruiterInviteEmail,
   buildStaffInviteEmail,
   buildStudentInviteEmail,
+  buildStudentPasswordOtpEmail,
 } from "./modules/notifications/templates.js";
 import {
   encodeRfc2047Header,
@@ -488,5 +498,106 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
     ).toBe(true);
 
     expect(AssignRecruiterDriveSchema.safeParse({ can_update_stages: true }).success).toBe(false);
+
+    expect(
+      DriveUpdateSchema.safeParse({
+        title: "Senior SDE Intern",
+        ctc_max: 1600000,
+        min_cgpa: 7.5,
+      }).success
+    ).toBe(true);
+
+    expect(
+      CompanyUpdateSchema.safeParse({
+        name: "Acme Cloud Systems",
+        tier: "Product",
+        website: "",
+      }).success
+    ).toBe(true);
+
+    expect(
+      ApplicationUpdateSchema.safeParse({
+        custom_answers: { location: "Bengaluru" },
+        external_confirmed: true,
+        external_confirmation_ref: "REF-101",
+      }).success
+    ).toBe(true);
+  });
+
+  it("blocks unauthenticated candidate data & drive round edits", async () => {
+    const appPatchRes = await app.request(
+      "/api/v1/applications/00000000-0000-4000-8000-000000000001",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ external_confirmed: true }),
+      },
+      { APP_ENV: "test" }
+    );
+    expect(appPatchRes.status).toBe(401);
+
+    const stagePatchRes = await app.request(
+      "/api/v1/drives/00000000-0000-4000-8000-000000000001/stages/00000000-0000-4000-8000-000000000002",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stage_name: "System Design" }),
+      },
+      { APP_ENV: "test" }
+    );
+    expect(stagePatchRes.status).toBe(401);
+
+    expect(
+      FileUploadIntentSchema.safeParse({
+        category: "photo",
+        filename: "passport.jpg",
+        mime_type: "image/jpeg",
+        size_bytes: 120_000,
+      }).success
+    ).toBe(true);
+    expect(StudentContactUpdateSchema.safeParse({ phone: "+919876543210" }).success).toBe(true);
+
+    // Direct student provisioning requires only Name + Email (roll_number, dept, batch, initial_password optional)
+    expect(
+      StudentCreateSchema.safeParse({
+        full_name: "Initial Student",
+        email: "initial@college.edu.in",
+      }).success
+    ).toBe(true);
+
+    expect(
+      StudentSelfProfileUpdateSchema.safeParse({
+        roll_number: "23CSE099",
+        phone: "9876543210",
+        tenth_pct: 91.5,
+        twelfth_pct: 88.2,
+        linkedin_url: "https://linkedin.com/in/student",
+      }).success
+    ).toBe(true);
+
+    expect(StudentOtpRequestSchema.safeParse({ email: "student@college.edu.in" }).success).toBe(true);
+    expect(
+      StudentOtpVerifyPasswordSchema.safeParse({
+        otp: "123456",
+        new_password: "NewStrongPassword!1",
+      }).success
+    ).toBe(true);
+    expect(
+      StudentOtpVerifyPasswordSchema.safeParse({
+        otp: "123",
+        new_password: "NewStrongPassword!1",
+      }).success
+    ).toBe(false);
+
+    const generatedPass = generateInitialPassword();
+    expect(generatedPass.length).toBe(10);
+    const otpCode = generateNumericOtp(6);
+    expect(otpCode).toMatch(/^\d{6}$/);
+    const otpMail = buildStudentPasswordOtpEmail({
+      collegeName: "Alpha Tech",
+      studentName: "Asha Rao",
+      otp: otpCode,
+    });
+    expect(otpMail.text).toContain(otpCode);
   });
 });

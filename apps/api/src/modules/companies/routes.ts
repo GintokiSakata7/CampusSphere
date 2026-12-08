@@ -10,6 +10,7 @@ import {
 import {
   API_ERROR_CODES,
   CompanyCreateSchema,
+  CompanyUpdateSchema,
   InviteRecruiterSchema,
   hasPermission,
 } from "@campusbridge/shared";
@@ -92,6 +93,59 @@ companiesRouter.post("/", requirePermission("companies:manage"), async (c) => {
   });
 
   return c.json({ data: created }, 201);
+});
+
+companiesRouter.patch("/:id", requirePermission("companies:manage"), async (c) => {
+  const companyId = c.req.param("id");
+  const raw = await c.req.json().catch(() => null);
+  const parsed = CompanyUpdateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid company update.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const input = parsed.data;
+
+  const updated = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(companies)
+      .where(and(eq(companies.tenantId, actor.tenantId!), eq(companies.id, companyId)))
+      .limit(1);
+    if (!existing) return null;
+
+    const [row] = await tx
+      .update(companies)
+      .set({
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.sector !== undefined ? { sector: input.sector || null } : {}),
+        ...(input.tier !== undefined ? { tier: input.tier } : {}),
+        ...(input.website !== undefined ? { website: input.website || null } : {}),
+        ...(input.notes !== undefined ? { notes: input.notes || null } : {}),
+      })
+      .where(and(eq(companies.tenantId, actor.tenantId!), eq(companies.id, companyId)))
+      .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "company.updated",
+      resourceType: "company",
+      resourceId: companyId,
+      prevState: { name: existing.name, sector: existing.sector, tier: existing.tier },
+      newState: { name: row!.name, sector: row!.sector, tier: row!.tier },
+      requestId: c.get("requestId"),
+    });
+
+    return row!;
+  });
+
+  if (!updated) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Company not found in this institution.");
+  }
+
+  return c.json({ data: updated });
 });
 
 companiesRouter.get("/recruiters", requirePermission("recruiters:authorize"), async (c) => {

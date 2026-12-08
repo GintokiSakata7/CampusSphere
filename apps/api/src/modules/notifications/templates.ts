@@ -316,3 +316,37 @@ export function buildOwnershipTransferEmail(input: {
   });
   return { subject, ...content };
 }
+
+export function buildStudentPasswordOtpEmail(input: {
+  collegeName: string;
+  studentName: string;
+  otp: string;
+}) {
+  const subject = `${input.otp} is your CampusSphere password change OTP (${input.collegeName})`;
+  const safeCollege = escapeHtml(input.collegeName);
+  const safeName = escapeHtml(input.studentName);
+  const safeOtp = escapeHtml(input.otp);
+  const html = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>${escapeHtml(subject)}</title></head>
+<body style="margin:0;padding:24px;background:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
+    <tr>
+      <td style="padding:22px 26px;border-bottom:1px solid #f1f5f9;">
+        <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#1e3a8a;">${safeCollege} &bull; Security Verification</div>
+        <h1 style="margin:8px 0 0;font-size:19px;font-weight:600;color:#0f172a;">Password Update Verification Code</h1>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:22px 26px;">
+        <p style="margin:0 0 16px;font-size:14px;line-height:1.55;color:#334155;">Hello ${safeName}, enter the one-time password below to update your CampusSphere student account password:</p>
+        <div style="margin:12px 0 18px;padding:14px 18px;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;text-align:center;font-family:monospace;font-size:28px;font-weight:700;letter-spacing:0.22em;color:#0f172a;">${safeOtp}</div>
+        <p style="margin:0;font-size:12px;color:#64748b;">This OTP expires in 10 minutes and can only be used once. If you did not request a password change, ignore this email.</p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+  const text = `${input.collegeName} - CampusSphere Password OTP\n\nHello ${input.studentName},\n\nYour 6-digit OTP to change your password is: ${input.otp}\n\nThis OTP expires in 10 minutes.`;
+  return { subject, html, text };
+}

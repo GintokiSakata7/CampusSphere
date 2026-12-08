@@ -3,6 +3,13 @@ import { describe, expect, it } from "vitest";
 import { app } from "./app.js";
 import { combineSheetRows, reconcileDriveWithCompanySheet } from "./modules/integrations/combine.js";
 import { decryptTenantSecret, encryptTenantSecret, signOAuthState, verifyOAuthState } from "./modules/integrations/crypto.js";
+import {
+  GOOGLE_FORM_WRITE_SCOPE,
+  GOOGLE_INTEGRATION_SCOPES,
+  createAndPopulateGoogleForm,
+  fetchGoogleFormResponses,
+} from "./modules/integrations/google-client.js";
+import { safeDriveTabName, uniqueDriveTabName } from "./modules/integrations/routes.js";
 
 describe("Google integration security & sheet combiner", () => {
   it("binds AES-GCM encrypted OAuth tokens strictly to tenant_id AAD", async () => {
@@ -208,5 +215,231 @@ describe("Google integration security & sheet combiner", () => {
       { APP_ENV: "test" }
     );
     expect(res.status).toBe(401);
+
+    const destRes = await app.request(
+      "/api/v1/integrations/drives/00000000-0000-4000-8000-000000000001/sheet-destination",
+      { method: "GET" },
+      { APP_ENV: "test" }
+    );
+    expect(destRes.status).toBe(401);
+
+    const genRes = await app.request(
+      "/api/v1/integrations/drives/00000000-0000-4000-8000-000000000001/generate-google-form",
+      { method: "POST" },
+      { APP_ENV: "test" }
+    );
+    expect(genRes.status).toBe(401);
+
+    const formRespRes = await app.request(
+      "/api/v1/integrations/drives/00000000-0000-4000-8000-000000000001/form-responses",
+      { method: "GET" },
+      { APP_ENV: "test" }
+    );
+    expect(formRespRes.status).toBe(401);
+  });
+
+  it("requests forms.body write scope and generates populated Google Forms with responderUri", async () => {
+    expect(GOOGLE_INTEGRATION_SCOPES).toContain(GOOGLE_FORM_WRITE_SCOPE);
+
+    const originalFetch = globalThis.fetch;
+    const requestsSeen: Array<{ url: string; body: unknown }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : null;
+      requestsSeen.push({ url, body: parsedBody });
+      if (url === "https://forms.googleapis.com/v1/forms") {
+        return new Response(
+          JSON.stringify({
+            formId: "form-abc-123",
+            responderUri: "https://docs.google.com/forms/d/e/resp-xyz/viewform",
+            info: { title: "Acme — SDE" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url === "https://forms.googleapis.com/v1/forms/form-abc-123:batchUpdate") {
+        return new Response(
+          JSON.stringify({
+            form: {
+              formId: "form-abc-123",
+              responderUri: "https://docs.google.com/forms/d/e/resp-xyz/viewform",
+              info: { title: "Acme — SDE" },
+              items: [
+                { questionItem: { question: { questionId: "q-name" } } },
+                { questionItem: { question: { questionId: "q-roll" } } },
+                { questionItem: { question: { questionId: "q-email" } } },
+                { questionItem: { question: { questionId: "q-phone" } } },
+                { questionItem: { question: { questionId: "q-dept" } } },
+                { questionItem: { question: { questionId: "q-cgpa" } } },
+                { questionItem: { question: { questionId: "q-resume" } } },
+              { questionItem: { question: { questionId: "q-photo" } } },
+              { questionItem: { question: { questionId: "q-city" } } },
+              { questionItem: { question: { questionId: "q-relocate" } } },
+              { questionItem: { question: { questionId: "q-tracks" } } },
+              { questionItem: { question: { questionId: "q-avail" } } },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const result = await createAndPopulateGoogleForm({
+      accessToken: "mock-token",
+      title: "Acme — SDE",
+      description: "Test form",
+      allowedDepartments: ["CSE", "ECE"],
+      requireResume: false,
+      customFields: [
+        {
+          key: "preferred_city",
+          label: "Preferred City",
+          type: "select",
+          required: true,
+          options: ["Bengaluru", "Hyderabad"],
+        },
+        {
+          key: "willing_to_relocate",
+          label: "Are you willing to relocate?",
+          type: "radio",
+          required: true,
+          options: ["Yes", "No"],
+        },
+        {
+          key: "preferred_tracks",
+          label: "Preferred Tracks",
+          type: "checkbox",
+          required: false,
+          options: ["Backend", "Frontend", "ML"],
+        },
+        {
+          key: "available_from",
+          label: "Available From",
+          type: "date",
+          required: false,
+        },
+      ],
+    });
+
+    expect(requestsSeen).toHaveLength(2);
+    const batchPayload = requestsSeen[1]!.body as {
+      requests: Array<{
+        createItem?: {
+          item?: {
+            title?: string;
+            questionItem?: {
+              question?: {
+                required?: boolean;
+                choiceQuestion?: { type?: string; options?: Array<{ value: string }> };
+                dateQuestion?: { includeYear?: boolean };
+              };
+            };
+          };
+        };
+      }>;
+    };
+    const deptRequest = batchPayload.requests.find((r) => r.createItem?.item?.title === "Department / Branch");
+    expect(deptRequest?.createItem?.item?.questionItem?.question?.choiceQuestion?.options).toEqual([
+      { value: "CSE" },
+      { value: "ECE" },
+    ]);
+    const resumeRequest = batchPayload.requests.find((r) => r.createItem?.item?.title?.includes("Resume / CV"));
+    expect(resumeRequest?.createItem?.item?.questionItem?.question?.required).toBe(false);
+
+    const radioRequest = batchPayload.requests.find(
+      (r) => r.createItem?.item?.title === "Are you willing to relocate?"
+    );
+    expect(radioRequest?.createItem?.item?.questionItem?.question?.choiceQuestion).toEqual({
+      type: "RADIO",
+      options: [{ value: "Yes" }, { value: "No" }],
+    });
+
+    const checkboxRequest = batchPayload.requests.find((r) => r.createItem?.item?.title === "Preferred Tracks");
+    expect(checkboxRequest?.createItem?.item?.questionItem?.question?.choiceQuestion).toEqual({
+      type: "CHECKBOX",
+      options: [{ value: "Backend" }, { value: "Frontend" }, { value: "ML" }],
+    });
+
+    const dateRequest = batchPayload.requests.find((r) => r.createItem?.item?.title === "Available From");
+    expect(dateRequest?.createItem?.item?.questionItem?.question?.dateQuestion).toEqual({
+      includeYear: true,
+    });
+
+      expect(result.form_id).toBe("form-abc-123");
+      expect(result.responder_uri).toBe("https://docs.google.com/forms/d/e/resp-xyz/viewform");
+      expect(result.identity_question_id).toBe("q-email");
+      expect(result.question_mappings).toEqual(
+        expect.arrayContaining([
+          { questionId: "q-roll", targetKey: "roll_number", label: "Roll Number" },
+          { questionId: "q-phone", targetKey: "phone", label: "Phone Number" },
+          {
+            questionId: "q-photo",
+            targetKey: "photo_url",
+            label: "Passport Photo (Upload via CampusSphere link above or paste Drive Image link)",
+          },
+          { questionId: "q-city", targetKey: "preferred_city", label: "Preferred City" },
+        ])
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("extracts Google Form fileUploadAnswers into Drive links alongside textAnswers", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          responses: [
+            {
+              responseId: "resp-1",
+              respondentEmail: "stu@college.edu",
+              lastSubmittedTime: "2026-12-08T10:00:00.000Z",
+              answers: {
+                "q-city": { textAnswers: { answers: [{ value: "Bengaluru" }] } },
+                "q-resume": {
+                  fileUploadAnswers: {
+                    answers: [{ fileId: "drive-file-123", fileName: "resume.pdf", mimeType: "application/pdf" }],
+                  },
+                },
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as typeof fetch;
+
+    try {
+      const responses = await fetchGoogleFormResponses("mock-token", "form-abc-123");
+      expect(responses).toEqual([
+        {
+          response_id: "resp-1",
+          respondent_email: "stu@college.edu",
+          last_submitted_time: "2026-12-08T10:00:00.000Z",
+          answers_by_question_id: {
+            "q-city": "Bengaluru",
+            "q-resume": "https://drive.google.com/file/d/drive-file-123/view",
+          },
+        },
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("sanitizes and deduplicates Google Sheet tab names within Sheets API constraints", () => {
+    expect(safeDriveTabName("Acme: Corp?", "SDE [2027]/Intern*", "Applicants")).toBe(
+      "Acme Corp - SDE 2027 Intern"
+    );
+    expect(safeDriveTabName("Acme", "SDE", "Custom / Tab : 1")).toBe("Custom Tab 1");
+
+    const unique1 = uniqueDriveTabName("Acme - SDE", ["acme - sde", "Beta - Analyst"]);
+    expect(unique1).toBe("Acme - SDE (2)");
+
+    const unique2 = uniqueDriveTabName("Acme - SDE", ["Acme - SDE", "Acme - SDE (2)"]);
+    expect(unique2).toBe("Acme - SDE (3)");
   });
 });

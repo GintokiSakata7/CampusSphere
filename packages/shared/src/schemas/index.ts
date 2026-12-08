@@ -97,18 +97,44 @@ export const InviteCoordinatorSchema = z.object({
 });
 
 export const StudentCreateSchema = z.object({
-  roll_number: z.string().trim().min(2).max(40),
+  roll_number: z.string().trim().min(2).max(40).optional().or(z.literal("")),
   full_name: z.string().trim().min(2).max(120),
   email: z.string().trim().email().toLowerCase(),
+  initial_password: z.string().min(8).max(128).optional().or(z.literal("")),
   phone: z.string().trim().min(8).max(20).optional(),
-  department_id: z.string().uuid(),
+  department_id: z.string().uuid().optional().or(z.literal("")),
   branch_id: z.string().uuid().optional(),
-  batch_id: z.string().uuid(),
+  batch_id: z.string().uuid().optional().or(z.literal("")),
   class_section: z.string().trim().max(20).optional(),
   current_cgpa: z.number().min(0).max(10).default(0),
   active_backlogs: z.number().int().min(0).max(50).default(0),
   total_backlogs: z.number().int().min(0).max(100).default(0),
   custom_attributes: z.record(z.unknown()).default({}),
+});
+
+export const StudentSelfProfileUpdateSchema = z.object({
+  full_name: z.string().trim().min(2).max(120).optional(),
+  roll_number: z.string().trim().min(2).max(40).optional(),
+  phone: z.string().trim().min(8).max(20).optional().or(z.literal("")),
+  department_id: z.string().uuid().optional(),
+  batch_id: z.string().uuid().optional(),
+  class_section: z.string().trim().max(20).optional().or(z.literal("")),
+  tenth_pct: z.number().min(0).max(100).nullable().optional(),
+  twelfth_pct: z.number().min(0).max(100).nullable().optional(),
+  diploma_pct: z.number().min(0).max(100).nullable().optional(),
+  linkedin_url: z.string().trim().url().optional().or(z.literal("")),
+  github_url: z.string().trim().url().optional().or(z.literal("")),
+  portfolio_url: z.string().trim().url().optional().or(z.literal("")),
+});
+
+export const StudentOtpRequestSchema = z.object({
+  email: z.string().trim().email().toLowerCase().optional(),
+});
+
+export const StudentOtpVerifyPasswordSchema = z.object({
+  email: z.string().trim().email().toLowerCase().optional(),
+  otp: z.string().trim().regex(/^\d{6}$/, "OTP must be a 6-digit code."),
+  new_password: z.string().min(8, "Password must be at least 8 characters").max(128),
 });
 
 export const UpdateStudentAcademicsSchema = z.object({
@@ -125,6 +151,7 @@ export const CsvStudentRowSchema = z.object({
   graduation_year: z.coerce.number().int().min(2020).max(2040),
   current_cgpa: z.coerce.number().min(0).max(10).default(0),
   active_backlogs: z.coerce.number().int().min(0).max(50).default(0),
+  initial_password: z.string().trim().min(8).max(128).optional().or(z.literal("")),
 });
 
 export const CsvStudentImportSchema = z.object({
@@ -137,6 +164,14 @@ export const CompanyCreateSchema = z.object({
   tier: z.enum(["Core", "IT Services", "Product", "Startup", "PSU", "Analytics"]).default("Product"),
   website: z.string().trim().url().optional().or(z.literal("")),
   notes: z.string().trim().max(2000).optional(),
+});
+
+export const CompanyUpdateSchema = z.object({
+  name: z.string().trim().min(2).max(160).optional(),
+  sector: z.string().trim().max(60).optional().or(z.literal("")),
+  tier: z.enum(["Core", "IT Services", "Product", "Startup", "PSU", "Analytics"]).optional(),
+  website: z.string().trim().url().optional().or(z.literal("")),
+  notes: z.string().trim().max(2000).optional().or(z.literal("")),
 });
 
 export const InlineRecruiterInviteSchema = z.object({
@@ -204,11 +239,23 @@ export const JOB_TYPES = [
   "part_time",
 ] as const;
 
+export const DRIVE_FORM_FIELD_TYPES = [
+  "text",
+  "textarea",
+  "number",
+  "url",
+  "date",
+  "radio",
+  "select",
+  "checkbox",
+  "file",
+] as const;
+
 export const DriveFormFieldSchema = z.object({
   id: z.string().trim().min(1).max(60),
   key: z.string().trim().min(1).max(60),
   label: z.string().trim().min(1).max(160),
-  type: z.enum(["text", "textarea", "number", "select", "checkbox", "url"]).default("text"),
+  type: z.enum(DRIVE_FORM_FIELD_TYPES).default("text"),
   required: z.boolean().default(false),
   options: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
   placeholder: z.string().trim().max(160).optional(),
@@ -259,6 +306,29 @@ export const DriveCreateSchema = z
     path: ["company_name"],
   });
 
+export const DriveUpdateSchema = z.object({
+  title: z.string().trim().min(2).max(180).optional(),
+  job_type: z.enum(JOB_TYPES).optional(),
+  ctc_min: z.number().min(0).nullable().optional(),
+  ctc_max: z.number().min(0).nullable().optional(),
+  stipend_monthly: z.number().min(0).nullable().optional(),
+  work_mode: z.enum(["onsite", "hybrid", "remote"]).optional(),
+  location: z.string().trim().max(120).nullable().optional(),
+  vacancy_count: z.number().int().min(1).max(10000).nullable().optional(),
+  jd_markdown: z.string().trim().max(10000).nullable().optional(),
+  required_skills: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+  compensation_details: z.string().trim().max(2000).nullable().optional(),
+  drive_date: z.string().nullable().optional(),
+  registration_end_at: z.string().nullable().optional(),
+  allow_withdrawal: z.boolean().optional(),
+  allowed_branch_ids: z.array(z.string().uuid()).optional(),
+  allowed_batch_ids: z.array(z.string().uuid()).optional(),
+  min_cgpa: z.number().min(0).max(10).optional(),
+  max_active_backlogs: z.number().int().min(0).max(20).optional(),
+  placed_student_policy: z.enum(["allow_all", "unplaced_only"]).optional(),
+  require_resume: z.boolean().optional(),
+});
+
 export const DriveStageReorderSchema = z.object({
   stage_ids: z.array(z.string().uuid()).min(1).max(30),
 });
@@ -267,6 +337,12 @@ export const EligibilityOverrideSchema = z.object({
   student_id: z.string().uuid(),
   override_type: z.enum(["force_eligible", "force_ineligible"]),
   reason: z.string().trim().min(5, "Audit reason must be at least 5 characters").max(1000),
+});
+
+export const ApplicationUpdateSchema = z.object({
+  custom_answers: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
+  external_confirmed: z.boolean().optional(),
+  external_confirmation_ref: z.string().trim().max(120).nullable().optional(),
 });
 
 export const StageAdvanceSchema = z.object({
@@ -331,10 +407,14 @@ export const OwnershipTransferAcceptSchema = z.object({
 });
 
 export const FileUploadIntentSchema = z.object({
-  category: z.enum(["resume", "certificate", "offer_letter", "jd_pdf", "auth_doc", "report_export"]),
+  category: z.enum(["resume", "photo", "certificate", "offer_letter", "jd_pdf", "auth_doc", "report_export"]),
   filename: z.string().trim().min(1).max(180),
   mime_type: z.enum(["application/pdf", "image/png", "image/jpeg", "text/csv"]),
   size_bytes: z.number().int().min(1).max(10 * 1024 * 1024),
+});
+
+export const StudentContactUpdateSchema = z.object({
+  phone: z.string().trim().min(8).max(20).optional().or(z.literal("")),
 });
 
 export const ANNOUNCEMENT_CATEGORIES = ["general", "drive", "mock_test", "deadline", "result"] as const;
@@ -379,6 +459,7 @@ export const MockTestAttemptSubmitSchema = z.object({
 });
 
 export const ApplyToDriveSchema = z.object({
+  phone: z.string().trim().min(8).max(20).optional(),
   custom_answers: z
     .record(z.union([z.string().max(1000), z.number(), z.boolean()]))
     .default({}),

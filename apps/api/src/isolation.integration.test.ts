@@ -366,7 +366,9 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
     expect(actCoord.status).toBe(200);
     coordAToken = actCoord.body.data.token;
 
-    const s1 = await apiJson<{ data: { profile: { id: string }; activation_path: string } }>(
+    const s1 = await apiJson<{
+      data: { profile: { id: string }; initial_credentials: { email: string; initial_password: string } };
+    }>(
       "/api/v1/students",
       {
         method: "POST",
@@ -374,6 +376,7 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
           roll_number: "23CS01",
           full_name: "Eligible Alice",
           email: `${TEST_RUN_ID}_s1@alpha.edu.in`,
+          initial_password: PASS,
           department_id: deptCseId,
           batch_id: batchAId,
           current_cgpa: 8.75,
@@ -384,16 +387,20 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
     );
     expect(s1.status).toBe(201);
     studentA1Id = s1.body.data.profile.id;
-    const actS1 = await apiJson<{ data: { token: string } }>("/api/v1/auth/invitations/accept", {
+    const actS1 = await apiJson<{ data: { token: string } }>("/api/v1/auth/login", {
       method: "POST",
       body: JSON.stringify({
-        token: new URL(`http://x${s1.body.data.activation_path}`).searchParams.get("token"),
-        password: PASS,
+        email: s1.body.data.initial_credentials.email,
+        password: s1.body.data.initial_credentials.initial_password,
+        portal: "student",
       }),
     });
+    expect(actS1.status).toBe(200);
     studentA1Token = actS1.body.data.token;
 
-    const s2 = await apiJson<{ data: { profile: { id: string }; activation_path: string } }>(
+    const s2 = await apiJson<{
+      data: { profile: { id: string }; initial_credentials: { email: string; initial_password: string } };
+    }>(
       "/api/v1/students",
       {
         method: "POST",
@@ -411,13 +418,15 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
     );
     expect(s2.status).toBe(201);
     studentA2Id = s2.body.data.profile.id;
-    const actS2 = await apiJson<{ data: { token: string } }>("/api/v1/auth/invitations/accept", {
+    const actS2 = await apiJson<{ data: { token: string } }>("/api/v1/auth/login", {
       method: "POST",
       body: JSON.stringify({
-        token: new URL(`http://x${s2.body.data.activation_path}`).searchParams.get("token"),
-        password: PASS,
+        email: s2.body.data.initial_credentials.email,
+        password: s2.body.data.initial_credentials.initial_password,
+        portal: "student",
       }),
     });
+    expect(actS2.status).toBe(200);
     studentA2Token = actS2.body.data.token;
 
     // Seed an active resume metadata record directly for Student A1
@@ -470,7 +479,7 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
       },
       tpoBToken
     );
-    const sB = await apiJson<{ data: { activation_path: string } }>(
+    const sB = await apiJson<{ data: { initial_credentials: { email: string; initial_password: string } } }>(
       "/api/v1/students",
       {
         method: "POST",
@@ -485,13 +494,15 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
       },
       tpoBToken
     );
-    const actSB = await apiJson<{ data: { token: string } }>("/api/v1/auth/invitations/accept", {
+    const actSB = await apiJson<{ data: { token: string } }>("/api/v1/auth/login", {
       method: "POST",
       body: JSON.stringify({
-        token: new URL(`http://x${sB.body.data.activation_path}`).searchParams.get("token"),
-        password: PASS,
+        email: sB.body.data.initial_credentials.email,
+        password: sB.body.data.initial_credentials.initial_password,
+        portal: "student",
       }),
     });
+    expect(actSB.status).toBe(200);
     studentB1Token = actSB.body.data.token;
 
     // Company A & Recruiter A

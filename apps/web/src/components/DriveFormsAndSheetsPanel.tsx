@@ -1,17 +1,16 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link } from "react-router-dom";
+import {
+  createEmptyFormFieldDraft,
+  DriveFormFieldBuilder,
+  serializeFormFieldDrafts,
+  toFormFieldDrafts,
+  type DriveFormField,
+  type DriveFormFieldDraft,
+} from "./DriveFormFieldBuilder.js";
 import { Alert, Badge, Button, Card, EmptyState, FieldLabel, Input } from "./ui/primitives.js";
 import { apiRequest } from "../lib/api.js";
 import { downloadCsv, formatDateTime, parseCsvRecords } from "../lib/format.js";
-
-export interface DriveFormFieldDraft {
-  id: string;
-  key: string;
-  label: string;
-  type: "text" | "textarea" | "number" | "select" | "checkbox" | "url";
-  required: boolean;
-  optionsText: string;
-}
 
 export interface GoogleFormLinkRow {
   id: string;
@@ -53,22 +52,17 @@ interface PanelDriveInfo {
   company_name: string;
   applicants_count: number;
   eligible_count: number;
-  formSchema?: Array<{
-    id: string;
-    key: string;
-    label: string;
-    type: "text" | "textarea" | "number" | "select" | "checkbox" | "url";
-    required: boolean;
-    options?: string[];
-  }>;
+  formSchema?: DriveFormField[];
   externalFormUrl?: string | null;
+  google_form_url?: string | null;
   requiresExternalConfirmation?: boolean;
   stages: DriveStageOption[];
 }
 
 interface GoogleIntegrationStatus {
   oauth_configured: boolean;
-  connection: { googleEmail: string; status: string } | null;
+  can_generate_forms?: boolean;
+  connection: { googleEmail: string; status: string; scopes?: string[] } | null;
   form_links: GoogleFormLinkRow[];
 }
 
@@ -88,6 +82,9 @@ export function DriveFormsAndSheetsPanel({
   onReloadDrive: () => Promise<void>;
 }) {
   const [googleStatus, setGoogleStatus] = useState<GoogleIntegrationStatus | null>(null);
+  const [activePanelSection, setActivePanelSection] = useState<"registration" | "reconcile" | "external">("registration");
+  const [lastSheetUrl, setLastSheetUrl] = useState<string | null>(null);
+  const [lastSheetTab, setLastSheetTab] = useState<string | null>(null);
 
   // 1. Registration Form Builder & External Company Link
   const [showBuilder, setShowBuilder] = useState(false);
@@ -105,11 +102,14 @@ export function DriveFormsAndSheetsPanel({
   const [autoConfirmExternal, setAutoConfirmExternal] = useState(false);
 
   // 3. Company Sheet Reconciliation (Drive Live Roster + Company HR CSV/Google Sheet)
+  const [sheetSource, setSheetSource] = useState<"csv" | "gsheet">("csv");
   const [driveScope, setDriveScope] = useState<"applicants" | "eligible_and_applicants">("applicants");
   const [companyLabel, setCompanyLabel] = useState(`${drive.company_name} HR Sheet`);
   const [companyRows, setCompanyRows] = useState<Array<Record<string, string>>>([]);
   const [companyFileName, setCompanyFileName] = useState("");
   const [companySheetUrl, setCompanySheetUrl] = useState("");
+  const [sheetTabs, setSheetTabs] = useState<string[]>([]);
+  const [selectedSheetTab, setSelectedSheetTab] = useState("");
   const [companyRange, setCompanyRange] = useState("Form Responses 1!A1:Z2000");
   const [companyCols, setCompanyCols] = useState<string[]>([]);
   const [matchOn, setMatchOn] = useState<"email" | "roll_number">("email");
@@ -123,20 +123,12 @@ export function DriveFormsAndSheetsPanel({
   const [reconcileResult, setReconcileResult] = useState<ReconcileResult | null>(null);
 
   useEffect(() => {
-    setFormFieldsDraft(
-      (drive.formSchema ?? []).map((f) => ({
-        id: f.id,
-        key: f.key,
-        label: f.label,
-        type: f.type,
-        required: f.required,
-        optionsText: (f.options ?? []).join(", "),
-      }))
-    );
+    setFormFieldsDraft(toFormFieldDrafts(drive.formSchema));
     setExtUrlDraft(drive.externalFormUrl ?? "");
     setReqExtConfirmDraft(Boolean(drive.requiresExternalConfirmation));
     setCompanyLabel(`${drive.company_name} HR Sheet`);
     setReconcileResult(null);
+    setActivePanelSection("registration");
   }, [drive]);
 
   function loadGoogleStatus() {
@@ -147,11 +139,26 @@ export function DriveFormsAndSheetsPanel({
 
   useEffect(() => {
     loadGoogleStatus();
+    apiRequest<{
+      data: { spreadsheet_url: string; tab_name: string } | null;
+    }>(`/api/v1/integrations/drives/${drive.id}/sheet-destination`)
+      .then((res) => {
+        setLastSheetUrl(res.data?.spreadsheet_url ?? null);
+        setLastSheetTab(res.data?.tab_name ?? null);
+      })
+      .catch(() => {
+        setLastSheetUrl(null);
+        setLastSheetTab(null);
+      });
   }, [drive.id]);
 
   const isGoogleConnected = googleStatus?.connection?.status === "active";
-  const driveFormLinks = (googleStatus?.form_links ?? []).filter((l) => l.driveId === drive.id);
-  const shareUrl = `${window.location.origin}/apply/${drive.id}`;
+  const canGenerateForms = Boolean(googleStatus?.can_generate_forms);
+  const driveFormLinks = (googleStatus?.form_links ?? []).filter(
+    (l) => l.driveId === drive.id && l.syncStatus === "active"
+  );
+  const activeFormLink = driveFormLinks[0] ?? null;
+  const googleFormUrl = activeFormLink?.responderUri || drive.google_form_url || null;
 
   async function handleSaveFormConfig(e: FormEvent) {
     e.preventDefault();
@@ -159,29 +166,7 @@ export function DriveFormsAndSheetsPanel({
     setBusy("form-config");
     try {
       const payload = {
-        form_schema: formFieldsDraft
-          .filter((f) => f.label.trim().length > 0)
-          .map((f, idx) => ({
-            id: f.id || `q_${idx + 1}`,
-            key:
-              f.key ||
-              f.label
-                .trim()
-                .toLowerCase()
-                .replace(/[^a-z0-9]+/g, "_")
-                .slice(0, 48) ||
-              `q_${idx + 1}`,
-            label: f.label.trim(),
-            type: f.type,
-            required: f.required,
-            options:
-              f.type === "select"
-                ? f.optionsText
-                    .split(",")
-                    .map((o) => o.trim())
-                    .filter(Boolean)
-                : undefined,
-          })),
+        form_schema: serializeFormFieldDrafts(formFieldsDraft),
         external_form_url: extUrlDraft.trim() || "",
         requires_external_confirmation: reqExtConfirmDraft,
       };
@@ -203,11 +188,17 @@ export function DriveFormsAndSheetsPanel({
     if (busy) return;
     setBusy("export-gsheet");
     try {
-      const res = await apiRequest<{ data: { spreadsheet_url: string; exported_rows: number } }>(
-        `/api/v1/integrations/drives/${drive.id}/export-sheet`,
-        { method: "POST", body: JSON.stringify({}) }
+      const res = await apiRequest<{
+        data: { spreadsheet_url: string; exported_rows: number; tab_name?: string; updated_existing_destination?: boolean };
+      }>(`/api/v1/integrations/drives/${drive.id}/export-sheet`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      setLastSheetUrl(res.data.spreadsheet_url);
+      setLastSheetTab(res.data.tab_name ?? null);
+      onSuccess(
+        `${res.data.updated_existing_destination ? "Updated" : "Created"} the placement workbook with ${res.data.exported_rows} applicant row(s).`
       );
-      onSuccess(`Exported ${res.data.exported_rows} applicant row(s) to Google Sheets: ${res.data.spreadsheet_url}`);
     } catch (err) {
       onError(err, "Connect Google Workspace first to push directly to Google Sheets.");
     } finally {
@@ -310,20 +301,55 @@ export function DriveFormsAndSheetsPanel({
     reader.readAsText(file);
   }
 
+  async function handleInspectCompanyGoogleSheet() {
+    if (busy || !companySheetUrl.trim()) return;
+    setBusy("inspect-company-sheet");
+    try {
+      const res = await apiRequest<{
+        data: { tabs: string[]; sample_rows: Array<Record<string, string>> };
+      }>(`/api/v1/integrations/google/spreadsheets/${encodeURIComponent(companySheetUrl.trim())}`);
+      setSheetTabs(res.data.tabs);
+      const firstTab = res.data.tabs[0] ?? "Sheet1";
+      setSelectedSheetTab(firstTab);
+      setCompanyRange(`${firstTab}!A1:Z2000`);
+      const cols = res.data.sample_rows[0] ? Object.keys(res.data.sample_rows[0]) : [];
+      setCompanyCols(cols);
+      const detected = cols.find((c) => /email|roll/i.test(c)) ?? cols[0] ?? "Email";
+      setCompanyKeyCol(detected);
+      if (/roll/i.test(detected)) setMatchOn("roll_number");
+      else if (/email/i.test(detected)) setMatchOn("email");
+      onSuccess(`Loaded ${res.data.tabs.length} tab(s) from Google Sheet.`);
+    } catch (err) {
+      onError(err, "Unable to inspect Google Sheet.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function handleReconcileCompanySheet(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
+    const useGoogleSheet = sheetSource === "gsheet" && companySheetUrl.trim().length > 0;
+    if (!useGoogleSheet && companyRows.length === 0) {
+      onError(
+        new Error("Upload a CSV file or switch to Google Sheet and enter a sheet URL first."),
+        "Upload a company CSV or select a Google Sheet first."
+      );
+      return;
+    }
     setBusy("reconcile");
     try {
       const hasActions = confirmExternalAction || Boolean(advanceStageId);
+      const rangeToUse =
+        companyRange.trim() || `${selectedSheetTab || "Form Responses 1"}!A1:Z2000`;
       const res = await apiRequest<{ data: ReconcileResult }>(`/api/v1/integrations/drives/${drive.id}/reconcile`, {
         method: "POST",
         body: JSON.stringify({
           drive_scope: driveScope,
           company_label: companyLabel.trim() || `${drive.company_name} HR Sheet`,
-          company_rows: companySheetUrl.trim() ? undefined : companyRows,
-          company_google_sheet: companySheetUrl.trim()
-            ? { spreadsheet_id: companySheetUrl.trim(), range: companyRange.trim() || "Form Responses 1!A1:Z2000" }
+          company_rows: useGoogleSheet ? undefined : companyRows,
+          company_google_sheet: useGoogleSheet
+            ? { spreadsheet_id: companySheetUrl.trim(), range: rangeToUse }
             : undefined,
           match_on: matchOn,
           company_key_column: companyKeyCol.trim() || "Email",
@@ -363,556 +389,764 @@ export function DriveFormsAndSheetsPanel({
     }
   }
 
+  async function handleGenerateGoogleForm(forceRegenerate = false) {
+    if (busy) return;
+    setBusy(forceRegenerate ? "regen-gform" : "gen-gform");
+    try {
+      const res = await apiRequest<{
+        data: { responder_uri: string | null; already_existed?: boolean };
+      }>(`/api/v1/integrations/drives/${drive.id}/generate-google-form`, {
+        method: "POST",
+        body: JSON.stringify({ force_regenerate: forceRegenerate }),
+      });
+      onSuccess(
+        forceRegenerate
+          ? `Generated updated Google Form: ${res.data.responder_uri ?? ""}`
+          : res.data.already_existed
+            ? "Google Form link is already ready."
+            : `Google Form generated: ${res.data.responder_uri ?? ""}`
+      );
+      loadGoogleStatus();
+      await onReloadDrive();
+    } catch (err) {
+      onError(err, "Unable to generate Google Form.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleConnectGoogleOAuth() {
+    if (busy) return;
+    setBusy("connect-google");
+    try {
+      const res = await apiRequest<{ data: { auth_url: string } }>("/api/v1/integrations/google/connect-url");
+      window.location.href = res.data.auth_url;
+    } catch (err) {
+      onError(err, "Unable to start Google Workspace OAuth.");
+      setBusy(null);
+    }
+  }
+
+  async function handleShareLink(url: string, label: string) {
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: `${drive.company_name} — ${drive.title}`, url });
+        return;
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        onSuccess(`${label} copied.`);
+        return;
+      }
+      window.prompt(`Copy ${label}`, url);
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+      onError(err, `Unable to share ${label}.`);
+    }
+  }
+
   return (
     <div className="space-y-5">
-      {/* 1. Native Shareable Registration Form & Live Sheet Export */}
-      <Card className="p-5 space-y-4 bg-slate-50/60">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">Registration Link &amp; Instant Export</h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Share CampusSphere&apos;s native form link (students&apos; verified academic profile &amp; resume attach automatically) or export registered applicants to Google Sheets.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                void navigator.clipboard?.writeText(shareUrl).catch(() => undefined);
-                onSuccess(`Shareable form link copied: ${shareUrl}`);
-              }}
-            >
-              Copy Share Link
-            </Button>
-            <Button type="button" variant="secondary" onClick={() => setShowBuilder((v) => !v)}>
-              {showBuilder ? "Close Form Builder" : `Configure Questions (${drive.formSchema?.length ?? 0})`}
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={busy !== null || !isGoogleConnected}
-              onClick={handlePushDriveToGoogleSheet}
-              title={isGoogleConnected ? "Create a formatted Google Sheet with all drive applicants" : "Connect Google Workspace first"}
-            >
-              {busy === "export-gsheet" ? "Exporting..." : "Push Applicants to Google Sheet"}
-            </Button>
-          </div>
-        </div>
+      <div
+        className="flex flex-wrap gap-2 border-b border-slate-200 pb-3"
+        role="tablist"
+        aria-label="Drive registration and Google integrations"
+      >
+        {(
+          [
+            ["registration", "Registration & sharing"],
+            ["reconcile", "Company reconciliation"],
+            ["external", `External Google Forms (${driveFormLinks.length})`],
+          ] as const
+        ).map(([section, label]) => (
+          <button
+            key={section}
+            type="button"
+            role="tab"
+            aria-selected={activePanelSection === section}
+            onClick={() => setActivePanelSection(section)}
+            className={`rounded-lg px-3 py-2 text-sm font-medium transition cursor-pointer ${
+              activePanelSection === section
+                ? "bg-slate-900 text-white shadow-sm"
+                : "bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 bg-white border border-slate-200 rounded-md px-3 py-2">
-          <span className="font-medium text-slate-800">Student Apply URL:</span>
-          <code className="font-mono text-blue-900 break-all">{shareUrl}</code>
-          {drive.externalFormUrl && (
-            <Badge tone="info">External Company Link Attached</Badge>
-          )}
-          {drive.requiresExternalConfirmation && (
-            <Badge tone="warn">External Confirmation Tracked</Badge>
-          )}
-        </div>
-
-        {showBuilder && (
-          <form onSubmit={handleSaveFormConfig} className="p-4 rounded-md bg-white border border-slate-200 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-sm font-semibold text-slate-900">Extra Drive Questions &amp; External Portal URL</div>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() =>
-                  setFormFieldsDraft((prev) => [
-                    ...prev,
-                    {
-                      id: `q_${Date.now()}_${prev.length}`,
-                      key: "",
-                      label: "",
-                      type: "text",
-                      required: false,
-                      optionsText: "",
-                    },
-                  ])
-                }
-              >
-                + Add Question
-              </Button>
-            </div>
-            {formFieldsDraft.map((f, idx) => (
-              <div key={f.id} className="p-3 bg-slate-50 border border-slate-200 rounded-md grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
-                <div className="sm:col-span-2">
-                  <FieldLabel>Question Label</FieldLabel>
-                  <Input
-                    required
-                    value={f.label}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setFormFieldsDraft((prev) => prev.map((x, i) => (i === idx ? { ...x, label: v } : x)));
-                    }}
-                    placeholder="e.g. Preferred Work Location or GitHub URL"
-                  />
+      {activePanelSection === "registration" && (
+        <div className="space-y-4">
+          {/* 1A. Real Shareable Google Form (auto-generated on Drive creation/publish or on-demand) */}
+          <Card className="p-5 space-y-4 bg-white">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900">Shareable Google Form Link</h3>
+                  {googleFormUrl ? (
+                    <Badge tone="success">Google Form Ready</Badge>
+                  ) : (
+                    <Badge tone="warn">Google Form Not Generated Yet</Badge>
+                  )}
                 </div>
-                <div>
-                  <FieldLabel>Field Type</FieldLabel>
-                  <select
-                    value={f.type}
-                    onChange={(e) => {
-                      const v = e.target.value as DriveFormFieldDraft["type"];
-                      setFormFieldsDraft((prev) => prev.map((x, i) => (i === idx ? { ...x, type: v } : x)));
-                    }}
-                    className="w-full px-2.5 py-2 border border-slate-300 rounded-md text-xs bg-white"
-                  >
-                    <option value="text">Short Text</option>
-                    <option value="textarea">Long Text</option>
-                    <option value="number">Number</option>
-                    <option value="url">URL</option>
-                    <option value="select">Dropdown</option>
-                    <option value="checkbox">Checkbox</option>
-                  </select>
-                </div>
-                <div className="flex items-center justify-between gap-2 pb-1.5">
-                  <label className="flex items-center gap-1.5 text-xs text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={f.required}
-                      onChange={(e) => {
-                        const c = e.target.checked;
-                        setFormFieldsDraft((prev) => prev.map((x, i) => (i === idx ? { ...x, required: c } : x)));
-                      }}
-                    />
-                    Required
-                  </label>
-                  <button
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Send this normal Google Form link to students to fill or update manually, OR let verified students use 1-Click Auto-Apply inside CampusSphere using their stored college profile.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {googleFormUrl ? (
+                  <>
+                    <Button
+                      type="button"
+                      onClick={() => handleShareLink(googleFormUrl, "Google Form link")}
+                    >
+                      Share Google Form Link
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => window.open(googleFormUrl, "_blank", "noopener,noreferrer")}
+                    >
+                      Open Google Form
+                    </Button>
+                    {activeFormLink && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() =>
+                          window.open(
+                            `https://docs.google.com/forms/d/${encodeURIComponent(activeFormLink.formId)}/edit`,
+                            "_blank",
+                            "noopener,noreferrer"
+                          )
+                        }
+                      >
+                        Edit in Google Forms (Enable File Upload)
+                      </Button>
+                    )}
+                    {activeFormLink && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={busy !== null || !isGoogleConnected}
+                        onClick={() => handleSyncExistingLink(activeFormLink.id)}
+                      >
+                        {busy === `sync-${activeFormLink.id}` ? "Syncing..." : "Sync Responses"}
+                      </Button>
+                    )}
+                    {canGenerateForms && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={busy !== null}
+                        onClick={() => handleGenerateGoogleForm(true)}
+                      >
+                        {busy === "regen-gform" ? "Regenerating..." : "Regenerate Google Form"}
+                      </Button>
+                    )}
+                  </>
+                ) : !isGoogleConnected ? (
+                  <Button
                     type="button"
-                    onClick={() => setFormFieldsDraft((prev) => prev.filter((_, i) => i !== idx))}
-                    className="text-xs text-rose-700 hover:underline cursor-pointer"
+                    disabled={busy !== null || !googleStatus?.oauth_configured}
+                    onClick={handleConnectGoogleOAuth}
                   >
-                    Remove
-                  </button>
-                </div>
-                {f.type === "select" && (
-                  <div className="sm:col-span-4">
-                    <FieldLabel>Dropdown Options (comma-separated)</FieldLabel>
-                    <Input
-                      value={f.optionsText}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        setFormFieldsDraft((prev) => prev.map((x, i) => (i === idx ? { ...x, optionsText: v } : x)));
-                      }}
-                      placeholder="Bengaluru, Hyderabad, Pune"
-                    />
-                  </div>
+                    {busy === "connect-google" ? "Redirecting..." : "Connect Google Workspace"}
+                  </Button>
+                ) : !canGenerateForms ? (
+                  <Button type="button" disabled={busy !== null} onClick={handleConnectGoogleOAuth}>
+                    {busy === "connect-google" ? "Redirecting..." : "Reconnect Google to Auto-Generate Form"}
+                  </Button>
+                ) : (
+                  <Button type="button" disabled={busy !== null} onClick={() => handleGenerateGoogleForm(false)}>
+                    {busy === "gen-gform" ? "Generating..." : "Generate Google Form"}
+                  </Button>
                 )}
-              </div>
-            ))}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200">
-              <div>
-                <FieldLabel>External Company Form URL (Workday / Superset / Google Form)</FieldLabel>
-                <Input
-                  type="url"
-                  value={extUrlDraft}
-                  onChange={(e) => setExtUrlDraft(e.target.value)}
-                  placeholder="https://company.wd1.myworkdayjobs.com/..."
-                />
-              </div>
-              <label className="flex items-center gap-2 text-xs text-slate-800 pt-5">
-                <input
-                  type="checkbox"
-                  checked={reqExtConfirmDraft}
-                  onChange={(e) => setReqExtConfirmDraft(e.target.checked)}
-                />
-                Require students to confirm External Company Form inside CampusSphere
-              </label>
-            </div>
-            <div className="flex gap-2">
-              <Button type="submit" disabled={busy !== null}>
-                {busy === "form-config" ? "Saving..." : "Save Form Settings"}
-              </Button>
-              <Button type="button" variant="secondary" onClick={() => setShowBuilder(false)}>
-                Cancel
-              </Button>
-            </div>
-          </form>
-        )}
-      </Card>
-
-      {/* 2. Company HR Sheet Reconciliation (Replaces Floating Sheet Combiner!) */}
-      <Card className="p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              Company Sheet Reconciliation &amp; Bulk Stage Sync
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Compare {drive.company_name}&apos;s HR shortlist or external form export directly against{" "}
-              <span className="font-medium text-slate-700">{drive.title}</span>&apos;s verified college data—no manual CampusSphere export needed.
-            </p>
-          </div>
-          <Badge tone="info">
-            Base: {drive.applicants_count} Applied / {drive.eligible_count} Eligible
-          </Badge>
-        </div>
-
-        <form onSubmit={handleReconcileCompanySheet} className="space-y-4">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="p-4 rounded-md bg-slate-50 border border-slate-200 space-y-2.5">
-              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600">
-                1. CampusSphere Drive Cohort (Auto-Loaded)
-              </div>
-              <FieldLabel>Which Drive Cohort to Include</FieldLabel>
-              <select
-                value={driveScope}
-                onChange={(e) => setDriveScope(e.target.value as "applicants" | "eligible_and_applicants")}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-              >
-                <option value="applicants">Registered Drive Applicants Only ({drive.applicants_count})</option>
-                <option value="eligible_and_applicants">
-                  Registered + All Eligible Students ({drive.eligible_count} eligible)
-                </option>
-              </select>
-              <p className="text-xs text-slate-500">
-                Verified Roll No, Name, Email, Department, Batch, CGPA, Backlogs, Resume status, and Custom Form answers are attached automatically from PostgreSQL.
-              </p>
-            </div>
-
-            <div className="p-4 rounded-md bg-slate-50 border border-slate-200 space-y-2.5">
-              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600">
-                2. {drive.company_name} Sheet (CSV or Google Sheet)
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div>
-                  <FieldLabel>Sheet Label</FieldLabel>
-                  <Input value={companyLabel} onChange={(e) => setCompanyLabel(e.target.value)} />
-                </div>
-                <div>
-                  <FieldLabel>Match Column in Sheet</FieldLabel>
-                  <Input
-                    value={companyKeyCol}
-                    onChange={(e) => setCompanyKeyCol(e.target.value)}
-                    list="reconcile-cols"
-                    placeholder="Email or Roll Number"
-                  />
-                  <datalist id="reconcile-cols">
-                    {companyCols.map((c) => (
-                      <option key={c} value={c} />
-                    ))}
-                  </datalist>
-                </div>
-              </div>
-              <div>
-                <FieldLabel>Upload Company CSV (Zero OAuth)</FieldLabel>
-                <input type="file" accept=".csv,text/csv" onChange={handleCompanyCsvUpload} className="text-xs" />
-                {companyFileName && (
-                  <div className="text-xs text-emerald-700 mt-0.5">
-                    Loaded {companyRows.length} row(s) from {companyFileName}
-                  </div>
-                )}
-              </div>
-              {isGoogleConnected && (
-                <div className="pt-2 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <div className="sm:col-span-2">
-                    <FieldLabel>Or Google Sheet URL / ID</FieldLabel>
-                    <Input
-                      value={companySheetUrl}
-                      onChange={(e) => setCompanySheetUrl(e.target.value)}
-                      placeholder="https://docs.google.com/spreadsheets/d/..."
-                    />
-                  </div>
-                  <div>
-                    <FieldLabel>Range</FieldLabel>
-                    <Input value={companyRange} onChange={(e) => setCompanyRange(e.target.value)} />
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-md bg-white border border-slate-200 items-end">
-            <div>
-              <FieldLabel>Match By</FieldLabel>
-              <select
-                value={matchOn}
-                onChange={(e) => setMatchOn(e.target.value as "email" | "roll_number")}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-              >
-                <option value="email">Student Email</option>
-                <option value="roll_number">Roll Number</option>
-              </select>
-            </div>
-            <div>
-              <FieldLabel>Reconcile View</FieldLabel>
-              <select
-                value={joinType}
-                onChange={(e) => setJoinType(e.target.value as "outer" | "inner" | "left")}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-              >
-                <option value="outer">All Rows (Spot Missing &amp; Unregistered)</option>
-                <option value="inner">Matched Candidates Only</option>
-                <option value="left">All Drive Students + Company Columns</option>
-              </select>
-            </div>
-            {isGoogleConnected && (
-              <div>
-                <FieldLabel>Push Result to New Google Sheet (optional)</FieldLabel>
-                <Input
-                  value={pushGoogleTitle}
-                  onChange={(e) => setPushGoogleTitle(e.target.value)}
-                  placeholder={`${drive.company_name} - ${drive.title} Shortlist`}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 space-y-2.5">
-            <div className="text-xs font-semibold text-slate-800">
-              Optional 1-Click Actions on Matched Drive Applicants
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-              <label className="flex items-center gap-2 text-xs text-slate-800 pb-2">
-                <input
-                  type="checkbox"
-                  checked={confirmExternalAction}
-                  onChange={(e) => setConfirmExternalAction(e.target.checked)}
-                />
-                Mark Matched as External Confirmed
-              </label>
-              <div>
-                <FieldLabel>Advance Matched Candidates to Stage</FieldLabel>
-                <select
-                  value={advanceStageId}
-                  onChange={(e) => setAdvanceStageId(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-xs bg-white"
-                >
-                  <option value="">Preview Only (no stage change)</option>
-                  {drive.stages.map((st) => (
-                    <option key={st.id} value={st.id}>
-                      {st.sequenceOrder}. {st.stageName}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {advanceStageId ? (
-                <div>
-                  <FieldLabel>Stage Outcome</FieldLabel>
-                  <select
-                    value={stageOutcome}
-                    onChange={(e) => setStageOutcome(e.target.value as "passed" | "failed" | "on_hold")}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-xs bg-white"
-                  >
-                    <option value="passed">Passed / Shortlisted</option>
-                    <option value="on_hold">On Hold</option>
-                    <option value="failed">Rejected</option>
-                  </select>
-                </div>
-              ) : confirmExternalAction ? (
-                <div>
-                  <FieldLabel>Confirmation Ref Note (optional)</FieldLabel>
-                  <Input
-                    value={confirmRefNote}
-                    onChange={(e) => setConfirmRefNote(e.target.value)}
-                    placeholder="e.g. Company HR Sheet 08 Dec"
-                  />
-                </div>
-              ) : null}
-            </div>
-          </div>
-
-          <Button type="submit" disabled={busy !== null}>
-            {busy === "reconcile"
-              ? "Reconciling..."
-              : advanceStageId || confirmExternalAction
-                ? "Reconcile & Apply to Drive"
-                : "Reconcile & Preview Matches"}
-          </Button>
-        </form>
-
-        {reconcileResult && (
-          <div className="pt-3 border-t border-slate-200 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <Badge tone="success">{reconcileResult.stats.matched_count} Matched</Badge>
-                <Badge tone="warn">{reconcileResult.stats.company_only_count} Only in Company Sheet</Badge>
-                <Badge tone="neutral">{reconcileResult.stats.drive_only_count} Only in Drive</Badge>
-              </div>
-              <div className="flex gap-2">
-                {reconcileResult.pushed_sheet && (
-                  <a
-                    href={reconcileResult.pushed_sheet.spreadsheet_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-xs font-medium text-blue-900 underline self-center mr-2"
-                  >
-                    Open in Google Sheets &rarr;
-                  </a>
-                )}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() =>
-                    downloadCsv(
-                      `${drive.company_name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-reconciled.csv`,
-                      reconcileResult.headers,
-                      reconcileResult.rows.map((r) => reconcileResult.headers.map((h) => r[h] ?? ""))
-                    )
-                  }
-                >
-                  Download Reconciled CSV
+                <Button type="button" variant="secondary" onClick={() => setShowBuilder((v) => !v)}>
+                  {showBuilder ? "Close Form Builder" : `Configure Questions (${drive.formSchema?.length ?? 0})`}
                 </Button>
-              </div>
-            </div>
-
-            {reconcileResult.rows.length === 0 ? (
-              <EmptyState title="No rows matched the chosen view" />
-            ) : (
-              <div className="overflow-x-auto max-h-80 border border-slate-200 rounded-md">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
-                    <tr>
-                      {reconcileResult.headers.slice(0, 12).map((h) => (
-                        <th key={h} className="px-3 py-2 font-medium whitespace-nowrap">
-                          {h}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {reconcileResult.rows.slice(0, 60).map((row, idx) => (
-                      <tr key={idx}>
-                        {reconcileResult.headers.slice(0, 12).map((h) => (
-                          <td key={h} className="px-3 py-2 whitespace-nowrap text-slate-700">
-                            {h === "_reconciliation_status" ? (
-                              <Badge
-                                tone={
-                                  row[h]?.startsWith("Matched")
-                                    ? "success"
-                                    : row[h]?.startsWith("Company Only")
-                                      ? "warn"
-                                      : "neutral"
-                                }
-                              >
-                                {row[h]}
-                              </Badge>
-                            ) : (
-                              row[h] || "—"
-                            )}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-      </Card>
-
-      {/* 3. Linked Google Forms for This Drive */}
-      <Card className="p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">Google Form Auto-Sync for {drive.title}</h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Pull responses from an existing college Google Form directly into this drive&apos;s verified applicant list.
-            </p>
-          </div>
-          {!isGoogleConnected && (
-            <Link to="/tpo/integrations" className="text-xs font-medium text-blue-900 hover:underline">
-              Connect Google Workspace &rarr;
-            </Link>
-          )}
-        </div>
-
-        {driveFormLinks.length > 0 && (
-          <div className="divide-y divide-slate-100 border border-slate-200 rounded-md px-3 bg-slate-50/60 text-xs">
-            {driveFormLinks.map((l) => (
-              <div key={l.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="font-medium text-slate-900">{l.formTitle}</div>
-                  <div className="text-slate-500">
-                    Match by {l.matchKey} &bull; Last synced: {l.lastSyncedAt ? formatDateTime(l.lastSyncedAt) : "Never"}
-                  </div>
-                </div>
                 <Button
                   type="button"
                   variant="secondary"
                   disabled={busy !== null || !isGoogleConnected}
-                  onClick={() => handleSyncExistingLink(l.id)}
+                  onClick={handlePushDriveToGoogleSheet}
+                  title={
+                    isGoogleConnected
+                      ? "Create or refresh this drive's tab in the college placement workbook"
+                      : "Connect Google Workspace first"
+                  }
                 >
-                  {busy === `sync-${l.id}` ? "Syncing..." : "Sync Now"}
+                  {busy === "export-gsheet" ? "Syncing..." : "Sync placement workbook"}
                 </Button>
               </div>
-            ))}
-          </div>
-        )}
-
-        {!isGoogleConnected ? (
-          <Alert tone="info">
-            Connect your TPO Google Account in{" "}
-            <Link to="/tpo/integrations" className="underline font-medium">
-              Google Workspace
-            </Link>{" "}
-            to link and sync live Google Forms into this drive. (CSV Reconciliation above and Native Share Link work without OAuth.)
-          </Alert>
-        ) : (
-          <form onSubmit={handleLinkAndSyncForm} className="space-y-3">
-            <div className="flex gap-2 items-end">
-              <div className="flex-1">
-                <FieldLabel>Google Form Edit URL or Form ID</FieldLabel>
-                <Input
-                  value={formUrl}
-                  onChange={(e) => setFormUrl(e.target.value)}
-                  placeholder="https://docs.google.com/forms/d/..."
-                />
-              </div>
-              <Button type="button" variant="secondary" disabled={busy !== null || !formUrl.trim()} onClick={handleInspectForm}>
-                {busy === "inspect-form" ? "Loading..." : "Inspect Questions"}
-              </Button>
             </div>
 
-            {formQuestions.length > 0 && (
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <FieldLabel>Match Students By</FieldLabel>
-                    <select
-                      value={formMatchKey}
-                      onChange={(e) => setFormMatchKey(e.target.value as "email" | "roll_number")}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                    >
-                      <option value="email">Email Address</option>
-                      <option value="roll_number">Roll Number</option>
-                    </select>
+            {googleFormUrl ? (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
+                  <span className="font-medium text-slate-900">Google Form URL:</span>
+                  <a
+                    href={googleFormUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono text-blue-900 underline break-all"
+                  >
+                    {googleFormUrl}
+                  </a>
+                  {drive.externalFormUrl && <Badge tone="info">External Company Link Attached</Badge>}
+                  {drive.requiresExternalConfirmation && (
+                    <Badge tone="warn">External Confirmation Tracked</Badge>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Google&apos;s Forms API restricts creating native File Upload questions programmatically. CampusSphere gives students direct PDF/Photo upload buttons natively, and if you want native Google Drive upload widgets inside this Google Form, click <span className="font-medium text-slate-700">Edit in Google Forms</span> to flip Resume/Photo to File Upload (CampusSphere syncs those uploaded Drive files automatically).
+                </p>
+              </div>
+            ) : !isGoogleConnected ? (
+              <Alert tone="info">
+                Connect your TPO Google Workspace account so every new drive automatically generates a real Google Form URL (
+                <code className="font-mono">https://docs.google.com/forms/...</code>).
+              </Alert>
+            ) : !canGenerateForms ? (
+              <Alert tone="info">
+                Your existing Google Workspace session has read-only Forms permission. Click{" "}
+                <span className="font-semibold">Reconnect Google to Auto-Generate Form</span> once to grant Google Form creation access (<code className="font-mono">forms.body</code>).
+              </Alert>
+            ) : (
+              <Alert tone="info">
+                Click <span className="font-semibold">Generate Google Form</span> to create a shareable Google Form for this drive with standard Roll No/Email/CGPA + any custom drive questions.
+              </Alert>
+            )}
+            {lastSheetUrl && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs">
+                <span className="font-medium text-emerald-900">
+                  Placement workbook synced{lastSheetTab ? ` · ${lastSheetTab}` : ""}
+                </span>
+                <a
+                  href={lastSheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-emerald-800 underline"
+                >
+                  Open Google Sheet
+                </a>
+              </div>
+            )}
+
+            {showBuilder && (
+              <form onSubmit={handleSaveFormConfig} className="p-4 rounded-md bg-white border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-sm font-semibold text-slate-900">
+                    Extra Drive Questions &amp; External Portal URL
                   </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() =>
+                      setFormFieldsDraft((prev) => [...prev, createEmptyFormFieldDraft(prev.length)])
+                    }
+                  >
+                    + Add Question
+                  </Button>
+                </div>
+                <DriveFormFieldBuilder
+                  fields={formFieldsDraft}
+                  onChange={setFormFieldsDraft}
+                  variant="muted"
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200">
                   <div>
-                    <FieldLabel>Identity Question</FieldLabel>
+                    <FieldLabel>External Company Form URL (Workday / Superset / Google Form)</FieldLabel>
+                    <Input
+                      type="url"
+                      value={extUrlDraft}
+                      onChange={(e) => setExtUrlDraft(e.target.value)}
+                      placeholder="https://company.wd1.myworkdayjobs.com/..."
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-slate-800 pt-5">
+                    <input
+                      type="checkbox"
+                      checked={reqExtConfirmDraft}
+                      onChange={(e) => setReqExtConfirmDraft(e.target.checked)}
+                    />
+                    Require students to confirm External Company Form inside CampusSphere
+                  </label>
+                </div>
+                <div className="flex gap-2">
+                  <Button type="submit" disabled={busy !== null}>
+                    {busy === "form-config" ? "Saving..." : "Save Form Settings"}
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={() => setShowBuilder(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {activePanelSection === "reconcile" && (
+        <div className="space-y-4">
+          {/* 2. Company HR Sheet Reconciliation */}
+          <Card className="p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Company Sheet Reconciliation &amp; Bulk Stage Sync
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Compare {drive.company_name}&apos;s HR shortlist or external form export directly against{" "}
+                  <span className="font-medium text-slate-700">{drive.title}</span>&apos;s verified college data—no manual CampusSphere export needed.
+                </p>
+              </div>
+              <Badge tone="info">
+                Base: {drive.applicants_count} Applied / {drive.eligible_count} Eligible
+              </Badge>
+            </div>
+
+            <form onSubmit={handleReconcileCompanySheet} className="space-y-4">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="p-4 rounded-md bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    1. CampusSphere Drive Cohort (Auto-Loaded)
+                  </div>
+                  <FieldLabel>Which Drive Cohort to Include</FieldLabel>
+                  <select
+                    value={driveScope}
+                    onChange={(e) => setDriveScope(e.target.value as "applicants" | "eligible_and_applicants")}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                  >
+                    <option value="applicants">Registered Drive Applicants Only ({drive.applicants_count})</option>
+                    <option value="eligible_and_applicants">
+                      Registered + All Eligible Students ({drive.eligible_count} eligible)
+                    </option>
+                  </select>
+                  <p className="text-xs text-slate-500">
+                    Verified Roll No, Name, Email, Department, Batch, CGPA, Backlogs, Resume status, and Custom Form answers are attached automatically from PostgreSQL.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-md bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                      2. {drive.company_name} Sheet
+                    </div>
+                    <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setSheetSource("csv")}
+                        className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
+                          sheetSource === "csv" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        Upload CSV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSheetSource("gsheet")}
+                        className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
+                          sheetSource === "gsheet" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        Google Sheet
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <FieldLabel>Sheet Label</FieldLabel>
+                      <Input value={companyLabel} onChange={(e) => setCompanyLabel(e.target.value)} />
+                    </div>
+                    <div>
+                      <FieldLabel>Match Column in Sheet</FieldLabel>
+                      <Input
+                        value={companyKeyCol}
+                        onChange={(e) => setCompanyKeyCol(e.target.value)}
+                        list="reconcile-cols"
+                        placeholder="Email or Roll Number"
+                      />
+                      <datalist id="reconcile-cols">
+                        {companyCols.map((c) => (
+                          <option key={c} value={c} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+
+                  {sheetSource === "csv" ? (
+                    <div>
+                      <FieldLabel>Upload Company CSV (Zero OAuth)</FieldLabel>
+                      <input type="file" accept=".csv,text/csv" onChange={handleCompanyCsvUpload} className="text-xs block" />
+                      {companyFileName && (
+                        <div className="text-xs text-emerald-700 mt-1">
+                          Loaded {companyRows.length} row(s) from {companyFileName}
+                        </div>
+                      )}
+                    </div>
+                  ) : !isGoogleConnected ? (
+                    <Alert tone="info">
+                      Connect your Google account in{" "}
+                      <Link to="/tpo/integrations" className="underline font-medium">
+                        Google Workspace
+                      </Link>{" "}
+                      to inspect live Google Sheets, or switch to Upload CSV.
+                    </Alert>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex gap-2 items-end">
+                        <div className="flex-1">
+                          <FieldLabel>Google Sheet URL or ID</FieldLabel>
+                          <Input
+                            value={companySheetUrl}
+                            onChange={(e) => setCompanySheetUrl(e.target.value)}
+                            placeholder="https://docs.google.com/spreadsheets/d/..."
+                          />
+                        </div>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={busy !== null || !companySheetUrl.trim()}
+                          onClick={handleInspectCompanyGoogleSheet}
+                        >
+                          {busy === "inspect-company-sheet" ? "Loading..." : "Load Tabs"}
+                        </Button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {sheetTabs.length > 0 && (
+                          <div>
+                            <FieldLabel>Select Tab</FieldLabel>
+                            <select
+                              value={selectedSheetTab}
+                              onChange={(e) => {
+                                const tab = e.target.value;
+                                setSelectedSheetTab(tab);
+                                setCompanyRange(`${tab}!A1:Z2000`);
+                              }}
+                              className="w-full px-3 py-2 border border-slate-300 rounded-md text-xs bg-white"
+                            >
+                              {sheetTabs.map((t) => (
+                                <option key={t} value={t}>
+                                  {t}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                        <div className={sheetTabs.length > 0 ? "" : "sm:col-span-2"}>
+                          <FieldLabel>Range</FieldLabel>
+                          <Input value={companyRange} onChange={(e) => setCompanyRange(e.target.value)} />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-md bg-white border border-slate-200 items-end">
+                <div>
+                  <FieldLabel>Match By</FieldLabel>
+                  <select
+                    value={matchOn}
+                    onChange={(e) => setMatchOn(e.target.value as "email" | "roll_number")}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                  >
+                    <option value="email">Student Email</option>
+                    <option value="roll_number">Roll Number</option>
+                  </select>
+                </div>
+                <div>
+                  <FieldLabel>Reconcile View</FieldLabel>
+                  <select
+                    value={joinType}
+                    onChange={(e) => setJoinType(e.target.value as "outer" | "inner" | "left")}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                  >
+                    <option value="outer">All Rows (Spot Missing &amp; Unregistered)</option>
+                    <option value="inner">Matched Candidates Only</option>
+                    <option value="left">All Drive Students + Company Columns</option>
+                  </select>
+                </div>
+                {isGoogleConnected && (
+                  <div>
+                    <FieldLabel>Push Result to New Google Sheet (optional)</FieldLabel>
+                    <Input
+                      value={pushGoogleTitle}
+                      onChange={(e) => setPushGoogleTitle(e.target.value)}
+                      placeholder={`${drive.company_name} - ${drive.title} Shortlist`}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 space-y-2.5">
+                <div className="text-xs font-semibold text-slate-800">
+                  Optional 1-Click Actions on Matched Drive Applicants
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                  <label className="flex items-center gap-2 text-xs text-slate-800 pb-2">
+                    <input
+                      type="checkbox"
+                      checked={confirmExternalAction}
+                      onChange={(e) => setConfirmExternalAction(e.target.checked)}
+                    />
+                    Mark Matched as External Confirmed
+                  </label>
+                  <div>
+                    <FieldLabel>Advance Matched Candidates to Stage</FieldLabel>
                     <select
-                      value={identityQuestionId}
-                      onChange={(e) => setIdentityQuestionId(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                      value={advanceStageId}
+                      onChange={(e) => setAdvanceStageId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-xs bg-white"
                     >
-                      <option value="">Use Google Form respondent email</option>
-                      {formQuestions.map((q) => (
-                        <option key={q.question_id} value={q.question_id}>
-                          {q.title}
+                      <option value="">Preview Only (no stage change)</option>
+                      {drive.stages.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.sequenceOrder}. {st.stageName}
                         </option>
                       ))}
                     </select>
                   </div>
+                  {advanceStageId ? (
+                    <div>
+                      <FieldLabel>Stage Outcome</FieldLabel>
+                      <select
+                        value={stageOutcome}
+                        onChange={(e) => setStageOutcome(e.target.value as "passed" | "failed" | "on_hold")}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-xs bg-white"
+                      >
+                        <option value="passed">Passed / Shortlisted</option>
+                        <option value="on_hold">On Hold</option>
+                        <option value="failed">Rejected</option>
+                      </select>
+                    </div>
+                  ) : confirmExternalAction ? (
+                    <div>
+                      <FieldLabel>Confirmation Ref Note (optional)</FieldLabel>
+                      <Input
+                        value={confirmRefNote}
+                        onChange={(e) => setConfirmRefNote(e.target.value)}
+                        placeholder="e.g. Company HR Sheet 08 Dec"
+                      />
+                    </div>
+                  ) : null}
                 </div>
-                <label className="flex items-center gap-2 text-xs text-slate-800">
-                  <input
-                    type="checkbox"
-                    checked={autoConfirmExternal}
-                    onChange={(e) => setAutoConfirmExternal(e.target.checked)}
-                  />
-                  Mark External Company Form Confirmed when response matches
-                </label>
-                <Button type="submit" disabled={busy !== null}>
-                  {busy === "link-form" ? "Linking & Syncing..." : "Link Form & Sync Responses"}
-                </Button>
+              </div>
+
+              <Button type="submit" disabled={busy !== null}>
+                {busy === "reconcile"
+                  ? "Reconciling..."
+                  : advanceStageId || confirmExternalAction
+                    ? "Reconcile & Apply to Drive"
+                    : "Reconcile & Preview Matches"}
+              </Button>
+            </form>
+
+            {reconcileResult && (
+              <div className="pt-3 border-t border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <Badge tone="success">{reconcileResult.stats.matched_count} Matched</Badge>
+                    <Badge tone="warn">{reconcileResult.stats.company_only_count} Only in Company Sheet</Badge>
+                    <Badge tone="neutral">{reconcileResult.stats.drive_only_count} Only in Drive</Badge>
+                  </div>
+                  <div className="flex gap-2">
+                    {reconcileResult.pushed_sheet && (
+                      <a
+                        href={reconcileResult.pushed_sheet.spreadsheet_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs font-medium text-blue-900 underline self-center mr-2"
+                      >
+                        Open in Google Sheets &rarr;
+                      </a>
+                    )}
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() =>
+                        downloadCsv(
+                          `${drive.company_name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-reconciled.csv`,
+                          reconcileResult.headers,
+                          reconcileResult.rows.map((r) => reconcileResult.headers.map((h) => r[h] ?? ""))
+                        )
+                      }
+                    >
+                      Download Reconciled CSV
+                    </Button>
+                  </div>
+                </div>
+
+                {reconcileResult.rows.length === 0 ? (
+                  <EmptyState title="No rows matched the chosen view" />
+                ) : (
+                  <div className="overflow-x-auto max-h-80 border border-slate-200 rounded-md">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
+                        <tr>
+                          {reconcileResult.headers.slice(0, 12).map((h) => (
+                            <th key={h} className="px-3 py-2 font-medium whitespace-nowrap">
+                              {h}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {reconcileResult.rows.slice(0, 60).map((row, idx) => (
+                          <tr key={idx}>
+                            {reconcileResult.headers.slice(0, 12).map((h) => (
+                              <td key={h} className="px-3 py-2 whitespace-nowrap text-slate-700">
+                                {h === "_reconciliation_status" ? (
+                                  <Badge
+                                    tone={
+                                      row[h]?.startsWith("Matched")
+                                        ? "success"
+                                        : row[h]?.startsWith("Company Only")
+                                          ? "warn"
+                                          : "neutral"
+                                    }
+                                  >
+                                    {row[h]}
+                                  </Badge>
+                                ) : (
+                                  row[h] || "—"
+                                )}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             )}
-          </form>
-        )}
-      </Card>
+          </Card>
+        </div>
+      )}
+
+      {activePanelSection === "external" && (
+        <div className="space-y-4">
+          {/* 3. Linked Google Forms for This Drive */}
+          <Card className="p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Google Form Auto-Sync for {drive.title}</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Pull responses from an existing college Google Form directly into this drive&apos;s verified applicant list.
+                </p>
+              </div>
+              {!isGoogleConnected && (
+                <Link to="/tpo/integrations" className="text-xs font-medium text-blue-900 hover:underline">
+                  Connect Google Workspace &rarr;
+                </Link>
+              )}
+            </div>
+
+            {driveFormLinks.length > 0 && (
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-md px-3 bg-slate-50/60 text-xs">
+                {driveFormLinks.map((l) => (
+                  <div key={l.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-medium text-slate-900">{l.formTitle}</div>
+                      <div className="text-slate-500">
+                        Match by {l.matchKey} &bull; Last synced:{" "}
+                        {l.lastSyncedAt ? formatDateTime(l.lastSyncedAt) : "Never"}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy !== null || !isGoogleConnected}
+                      onClick={() => handleSyncExistingLink(l.id)}
+                    >
+                      {busy === `sync-${l.id}` ? "Syncing..." : "Sync Now"}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!isGoogleConnected ? (
+              <Alert tone="info">
+                Connect your TPO Google Account in{" "}
+                <Link to="/tpo/integrations" className="underline font-medium">
+                  Google Workspace
+                </Link>{" "}
+                to link and sync live Google Forms into this drive. (CSV Reconciliation and Native Share Link work without OAuth.)
+              </Alert>
+            ) : (
+              <form onSubmit={handleLinkAndSyncForm} className="space-y-3">
+                <div className="flex gap-2 items-end">
+                  <div className="flex-1">
+                    <FieldLabel>Google Form Edit URL or Form ID</FieldLabel>
+                    <Input
+                      value={formUrl}
+                      onChange={(e) => setFormUrl(e.target.value)}
+                      placeholder="https://docs.google.com/forms/d/..."
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={busy !== null || !formUrl.trim()}
+                    onClick={handleInspectForm}
+                  >
+                    {busy === "inspect-form" ? "Loading..." : "Inspect Questions"}
+                  </Button>
+                </div>
+
+                {formQuestions.length > 0 && (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <FieldLabel>Match Students By</FieldLabel>
+                        <select
+                          value={formMatchKey}
+                          onChange={(e) => setFormMatchKey(e.target.value as "email" | "roll_number")}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                        >
+                          <option value="email">Email Address</option>
+                          <option value="roll_number">Roll Number</option>
+                        </select>
+                      </div>
+                      <div>
+                        <FieldLabel>Identity Question</FieldLabel>
+                        <select
+                          value={identityQuestionId}
+                          onChange={(e) => setIdentityQuestionId(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                        >
+                          <option value="">Use Google Form respondent email</option>
+                          {formQuestions.map((q) => (
+                            <option key={q.question_id} value={q.question_id}>
+                              {q.title}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={autoConfirmExternal}
+                        onChange={(e) => setAutoConfirmExternal(e.target.checked)}
+                      />
+                      Mark External Company Form Confirmed when response matches
+                    </label>
+                    <Button type="submit" disabled={busy !== null}>
+                      {busy === "link-form" ? "Linking & Syncing..." : "Link Form & Sync Responses"}
+                    </Button>
+                  </div>
+                )}
+              </form>
+            )}
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

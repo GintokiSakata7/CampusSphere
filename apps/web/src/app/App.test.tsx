@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiRequest, resolveApiBaseUrl, saveStoredSession, type StoredSession } from "../lib/api.js";
@@ -283,6 +283,193 @@ describe("CampusBridge authentication & portal boundaries", () => {
       expect(screen.getByRole("heading", { name: "Create Placement Drive" })).toBeInTheDocument();
       expect(screen.getByPlaceholderText(/Acme Cloud Systems/i)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /\+ Invite New HR/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /\+ Add Department/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /\+ Add Custom Question/i }));
+    const typeSelect = screen.getByLabelText("Custom question field type");
+    expect(typeSelect).toBeInTheDocument();
+    fireEvent.change(typeSelect, { target: { value: "radio" } });
+    expect(screen.getByRole("button", { name: "Yes / No" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /\+ Add Choice/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Yes / No" }));
+    expect(screen.getByLabelText("Choice 1")).toHaveValue("Yes");
+    expect(screen.getByLabelText("Choice 2")).toHaveValue("No");
+
+    fireEvent.change(typeSelect, { target: { value: "checkbox" } });
+    expect(screen.getByText(/Checkbox Choices \(Multi-Select\)/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /\+ Add Choice/i }));
+    expect(screen.getByLabelText("Choice 3")).toBeInTheDocument();
+
+    fireEvent.change(typeSelect, { target: { value: "file" } });
+    expect(screen.getByText(/Upload PDF \/ PNG \/ JPG/i)).toBeInTheDocument();
+  });
+
+  it("shows focused Placement Drives directory with Upcoming filter and opens Registered Students with Dept/CGPA filters on drive click", async () => {
+    const tpoSession: StoredSession = {
+      token: "tpo-token",
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      user: { id: "u1", email: "tpo@college.edu.in", full_name: "Primary TPO" },
+      role: "tpo",
+      membership: {
+        id: "m1",
+        tenant_id: "t1",
+        tenant_name: "Alpha Tech",
+        tenant_slug: "alpha-tech",
+        role: "tpo",
+        is_primary_owner: true,
+      },
+      coordinator_scopes: [],
+    };
+    saveStoredSession(tpoSession);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({ data: { actor: { userId: "u1", role: "tpo", isPrimaryOwner: true }, coordinator_scopes: [] } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.endsWith("/api/v1/drives")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "d1",
+                title: "SDE Intern",
+                company_name: "Acme",
+                jobType: "internship",
+                workMode: "onsite",
+                location: "Bengaluru",
+                status: "registration_open",
+                ctcMin: null,
+                ctcMax: null,
+                stipendMonthly: "50000",
+                compensationDetails: null,
+                jdMarkdown: null,
+                driveDate: new Date(Date.now() + 86_400_000).toISOString(),
+                registrationEndAt: null,
+                applicants_count: 1,
+                eligible_count: 2,
+                resultsSubmittedAt: null,
+                resultsConfirmedAt: null,
+                stages: [{ id: "st1", sequenceOrder: 1, stageName: "Application Verified", stageCategory: "registered" }],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/v1/applications/drives/d1")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              stages: [{ id: "st1", sequenceOrder: 1, stageName: "Application Verified", stageCategory: "registered" }],
+              applicants: [
+                {
+                  applicationId: "app1",
+                  studentId: "stu1",
+                  rollNumber: "23CS01",
+                  fullName: "Asha Rao",
+                  email: "asha@college.edu.in",
+                  departmentCode: "CSE",
+                  batchLabel: "2023-2027",
+                  status: "submitted",
+                  currentStageId: "st1",
+                  current_stage_name: "Application Verified",
+                  resumeFileId: null,
+                  currentCgpa: "8.90",
+                  activeBacklogs: 0,
+                  submission_source: "google_form",
+                },
+              ],
+              not_registered: [],
+              ineligible_students: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/v1/integrations/drives/d1/form-responses")) {
+        return new Response(JSON.stringify({ data: { links: [], responses: [], live_error: null } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    renderRoute("/tpo/drives");
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Placement Drives" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "+ New Drive" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Upcoming \(1\)/i })).toBeInTheDocument();
+      expect(screen.getByText(/Acme — SDE Intern/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/Acme — SDE Intern/i));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Filter by department")).toBeInTheDocument();
+      expect(screen.getByLabelText("Filter by minimum CGPA")).toBeInTheDocument();
+      expect(screen.getByText("Asha Rao")).toBeInTheDocument();
+      expect(screen.getByText("Google Form")).toBeInTheDocument();
+    });
+  });
+
+  it("provisions students directly with generated initial credentials (no activation email) and offers OTP password reset on login", async () => {
+    const loginView = renderRoute("/login");
+    expect(screen.getByRole("button", { name: /Change \/ Reset Password with OTP/i })).toBeInTheDocument();
+    loginView.unmount();
+
+    const tpoSession: StoredSession = {
+      token: "tpo-token",
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      user: { id: "u1", email: "tpo@college.edu.in", full_name: "Primary TPO" },
+      role: "tpo",
+      membership: {
+        id: "m1",
+        tenant_id: "t1",
+        tenant_name: "Alpha Tech",
+        tenant_slug: "alpha-tech",
+        role: "tpo",
+        is_primary_owner: true,
+      },
+      coordinator_scopes: [],
+    };
+    saveStoredSession(tpoSession);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({ data: { actor: { userId: "u1", role: "tpo", isPrimaryOwner: true }, coordinator_scopes: [] } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/v1/integrations/google/status")) {
+        return new Response(JSON.stringify({ data: { connection: null } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    renderRoute("/tpo/students");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add First Student" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Add First Student" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Create Student Account" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Generate" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Send Invite/i })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /\+ Quick-Add Department/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /\+ Quick-Add Batch/i })).toBeInTheDocument();
     });
   });
 });

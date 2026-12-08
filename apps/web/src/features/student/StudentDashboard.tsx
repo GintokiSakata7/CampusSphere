@@ -1,12 +1,14 @@
 import { Compass } from "lucide-react";
-import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
+  Alert,
   Badge,
   Button,
   Card,
   EmptyState,
   FeedbackBanners,
+  FieldLabel,
   Input,
   PageHeader,
   StatCard,
@@ -16,6 +18,7 @@ import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { formatDate, formatDateTime, formatInr, formatLabel } from "../../lib/format.js";
+import { openStudentAsset, uploadStudentAsset } from "../../lib/student-files.js";
 
 interface StudentOfferItem {
   offer: {
@@ -49,6 +52,7 @@ interface RadarDrive {
   registration_end_at: string | null;
   form_schema?: Array<{ id: string; key: string; label: string; type: string; required: boolean }>;
   external_form_url?: string | null;
+  google_form_url?: string | null;
   requires_external_confirmation?: boolean;
   is_eligible: boolean;
   unmet_reasons: string[];
@@ -136,6 +140,12 @@ interface StudentDashboardData {
   profile: {
     id: string;
     roll_number: string;
+    full_name?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    department_id?: string | null;
+    batch_id?: string | null;
+    class_section?: string | null;
     department: string | null;
     branch: string | null;
     branch_code: string | null;
@@ -143,9 +153,21 @@ interface StudentDashboardData {
     graduation_year: number | null;
     placement_status: string;
     primary_resume_file_id: string | null;
+    photo_file_id?: string | null;
     current_cgpa: string;
     active_backlogs: number;
+    tenth_pct?: string | null;
+    twelfth_pct?: string | null;
+    diploma_pct?: string | null;
+    linkedin_url?: string | null;
+    github_url?: string | null;
+    portfolio_url?: string | null;
+    profile_completeness_pct?: number;
   } | null;
+  org_options?: {
+    departments: Array<{ id: string; code: string; name: string }>;
+    batches: Array<{ id: string; label: string; graduationYear: number | null }>;
+  };
   radar: RadarDrive[];
   stage_history?: StageHistoryItem[];
   schedules?: ScheduleEntry[];
@@ -156,7 +178,7 @@ export function StudentDashboard() {
   const [data, setData] = useState<StudentDashboardData | null>(null);
   const [announcements, setAnnouncements] = useState<StudentAnnouncement[]>([]);
   const [mockTests, setMockTests] = useState<StudentMockTest[]>([]);
-  const [tab, setTab] = useState<"radar" | "applications" | "mock-tests" | "notices" | "offers">("radar");
+  const [tab, setTab] = useState<"radar" | "applications" | "mock-tests" | "notices" | "offers" | "profile">("radar");
   const [radarFilter, setRadarFilter] = useState<"all" | "eligible" | "applied">("all");
   const [expandedDriveId, setExpandedDriveId] = useState<string | null>(null);
   const [activeMockId, setActiveMockId] = useState<string | null>(null);
@@ -171,6 +193,28 @@ export function StudentDashboard() {
   } | null>(null);
   const [declineOfferId, setDeclineOfferId] = useState<string | null>(null);
   const [declineReason, setDeclineReason] = useState("");
+
+  // Student self-profile completion fields
+  const [profName, setProfName] = useState("");
+  const [profRoll, setProfRoll] = useState("");
+  const [profPhone, setProfPhone] = useState("");
+  const [profDeptId, setProfDeptId] = useState("");
+  const [profBatchId, setProfBatchId] = useState("");
+  const [profSection, setProfSection] = useState("");
+  const [profTenth, setProfTenth] = useState("");
+  const [profTwelfth, setProfTwelfth] = useState("");
+  const [profDiploma, setProfDiploma] = useState("");
+  const [profLinkedin, setProfLinkedin] = useState("");
+  const [profGithub, setProfGithub] = useState("");
+  const [profPortfolio, setProfPortfolio] = useState("");
+
+  // OTP password update state
+  const [otpRequested, setOtpRequested] = useState(false);
+  const [otpDevCode, setOtpDevCode] = useState<string | null>(null);
+  const [otpCode, setOtpCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
@@ -183,6 +227,21 @@ export function StudentDashboard() {
         setData(dash.data);
         setAnnouncements(ann.data);
         setMockTests(mt.data);
+        const prof = dash.data.profile;
+        if (prof) {
+          setProfName(prof.full_name ?? "");
+          setProfRoll(prof.roll_number ?? "");
+          setProfPhone(prof.phone ?? "");
+          setProfDeptId(prof.department_id ?? "");
+          setProfBatchId(prof.batch_id ?? "");
+          setProfSection(prof.class_section ?? "");
+          setProfTenth(prof.tenth_pct ?? "");
+          setProfTwelfth(prof.twelfth_pct ?? "");
+          setProfDiploma(prof.diploma_pct ?? "");
+          setProfLinkedin(prof.linkedin_url ?? "");
+          setProfGithub(prof.github_url ?? "");
+          setProfPortfolio(prof.portfolio_url ?? "");
+        }
       })
       .catch((err) => showError(err, "Failed to load student dashboard."));
   }, [showError]);
@@ -196,31 +255,7 @@ export function StudentDashboard() {
     if (!file || busy) return;
     setBusy("upload");
     try {
-      const intent = await apiRequest<{ data: { file: { id: string }; upload_url: string } }>("/api/v1/files/upload-url", {
-        method: "POST",
-        body: JSON.stringify({
-          category: "resume",
-          filename: file.name,
-          mime_type: "application/pdf",
-          size_bytes: file.size,
-        }),
-      });
-
-      const putRes = await fetch(intent.data.upload_url, {
-        method: "PUT",
-        headers: { "Content-Type": "application/pdf" },
-        body: file,
-      });
-      if (!putRes.ok) {
-        throw new Error(`Object storage upload failed (${putRes.status})`);
-      }
-
-      await apiRequest(`/api/v1/files/${intent.data.file.id}/confirm`, { method: "POST" });
-      await apiRequest("/api/v1/students/me/primary-resume", {
-        method: "POST",
-        body: JSON.stringify({ file_id: intent.data.file.id }),
-      });
-
+      await uploadStudentAsset({ file, category: "resume" });
       showNotice("Primary resume PDF uploaded and verified.");
       load();
     } catch (err) {
@@ -231,12 +266,27 @@ export function StudentDashboard() {
     }
   }
 
+  async function handlePhotoUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file || busy) return;
+    setBusy("upload-photo");
+    try {
+      await uploadStudentAsset({ file, category: "photo" });
+      showNotice("Passport photo uploaded and verified.");
+      load();
+    } catch (err) {
+      showError(err, "Passport photo upload failed.");
+    } finally {
+      setBusy(null);
+      e.target.value = "";
+    }
+  }
+
   async function handleViewResume(fileId: string) {
     try {
-      const res = await apiRequest<{ data: { download_url: string } }>(`/api/v1/files/${fileId}/download-url`);
-      window.open(res.data.download_url, "_blank", "noopener,noreferrer");
+      await openStudentAsset(fileId);
     } catch (err) {
-      showError(err, "Failed to open resume preview.");
+      showError(err, "Failed to open file preview.");
     }
   }
 
@@ -322,6 +372,86 @@ export function StudentDashboard() {
     }
   }
 
+  async function handleSaveSelfProfile(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy("save-profile");
+    try {
+      await apiRequest("/api/v1/students/me/profile", {
+        method: "PATCH",
+        body: JSON.stringify({
+          full_name: profName.trim() || undefined,
+          roll_number: profRoll.trim() || undefined,
+          phone: profPhone.trim(),
+          department_id: profDeptId || undefined,
+          batch_id: profBatchId || undefined,
+          class_section: profSection.trim(),
+          tenth_pct: profTenth.trim() ? Number(profTenth) : null,
+          twelfth_pct: profTwelfth.trim() ? Number(profTwelfth) : null,
+          diploma_pct: profDiploma.trim() ? Number(profDiploma) : null,
+          linkedin_url: profLinkedin.trim(),
+          github_url: profGithub.trim(),
+          portfolio_url: profPortfolio.trim(),
+        }),
+      });
+      showNotice("Profile details updated.");
+      load();
+    } catch (err) {
+      showError(err, "Failed to update profile details.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleRequestPasswordOtp() {
+    if (busy) return;
+    setBusy("req-otp");
+    try {
+      const res = await apiRequest<{
+        data: { sent: boolean; message: string; dev_otp?: string };
+      }>("/api/v1/auth/student/password-otp/request", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      setOtpRequested(true);
+      setOtpDevCode(res.data.dev_otp ?? null);
+      showNotice(res.data.message);
+    } catch (err) {
+      showError(err, "Failed to request OTP.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleVerifyPasswordOtp(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    if (newPassword !== confirmPassword) {
+      showError(new Error("Passwords do not match."), "Passwords do not match.");
+      return;
+    }
+    setBusy("verify-otp");
+    try {
+      await apiRequest("/api/v1/auth/student/password-otp/verify", {
+        method: "POST",
+        body: JSON.stringify({
+          otp: otpCode.trim(),
+          new_password: newPassword,
+        }),
+      });
+      setOtpRequested(false);
+      setOtpDevCode(null);
+      setOtpCode("");
+      setNewPassword("");
+      setConfirmPassword("");
+      showNotice("Your password has been updated successfully.");
+    } catch (err) {
+      showError(err, "OTP verification failed.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const p = data?.profile;
   const radar = data?.radar ?? [];
   const offers = data?.offers ?? [];
@@ -354,7 +484,22 @@ export function StudentDashboard() {
 
       <FeedbackBanners error={error} notice={notice} />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      {p && (p.roll_number.startsWith("STU-") || !p.phone || !p.primary_resume_file_id) && tab !== "profile" && (
+        <div className="mb-4">
+          <Alert tone="info">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Complete your remaining profile details (Roll Number, Phone, Academic Scores, Links &amp; Resume) and set a personal password via OTP.
+              </span>
+              <Button type="button" variant="secondary" onClick={() => setTab("profile")}>
+                Complete My Profile
+              </Button>
+            </div>
+          </Alert>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
         <StatCard label="Verified CGPA" value={p?.current_cgpa ?? "—"} hint={`${p?.active_backlogs ?? 0} active backlogs`} />
         <StatCard label="Eligible Open Drives" value={eligibleCount} />
         <StatCard label="Submitted Applications" value={appliedDrives.length} />
@@ -362,7 +507,7 @@ export function StudentDashboard() {
           <div className="text-sm font-medium text-slate-500">Primary Resume (PDF)</div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
             <Badge tone={p?.primary_resume_file_id ? "success" : "warn"}>
-              {p?.primary_resume_file_id ? "Ready" : "Required"}
+              {p?.primary_resume_file_id ? "Ready" : "Missing"}
             </Badge>
             <div className="flex items-center gap-3">
               {p?.primary_resume_file_id && (
@@ -387,6 +532,35 @@ export function StudentDashboard() {
             </div>
           </div>
         </Card>
+        <Card className="p-4">
+          <div className="text-sm font-medium text-slate-500">Passport Photo (JPG/PNG)</div>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <Badge tone={p?.photo_file_id ? "success" : "warn"}>
+              {p?.photo_file_id ? "Ready" : "Required"}
+            </Badge>
+            <div className="flex items-center gap-3">
+              {p?.photo_file_id && (
+                <button
+                  type="button"
+                  onClick={() => handleViewResume(p.photo_file_id!)}
+                  className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                >
+                  View
+                </button>
+              )}
+              <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                {busy === "upload-photo" ? "Uploading..." : p?.photo_file_id ? "Replace" : "Upload"}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg"
+                  disabled={busy !== null}
+                  onChange={handlePhotoUpload}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          </div>
+        </Card>
       </div>
 
       <Tabs
@@ -398,6 +572,7 @@ export function StudentDashboard() {
           { id: "mock-tests", label: "Mock Tests", count: mockTests.length },
           { id: "notices", label: "Announcements", count: announcements.length },
           { id: "offers", label: "Official Offers", count: offers.length },
+          { id: "profile", label: "Profile & Security" },
         ]}
       />
 
@@ -488,13 +663,21 @@ export function StudentDashboard() {
                           d.drive_status === "registration_open" &&
                           ((d.form_schema?.length ?? 0) > 0 || d.external_form_url || d.requires_external_confirmation ? (
                             <Link to={`/apply/${d.drive_id}`}>
-                              <Button type="button">Fill Form &amp; Apply</Button>
+                              <Button type="button">Auto-Apply (Pre-filled Profile)</Button>
                             </Link>
                           ) : (
                             <Button type="button" disabled={busy !== null} onClick={() => handleApply(d.drive_id)}>
-                              {busy === d.drive_id ? "Applying..." : "Apply"}
+                              {busy === d.drive_id ? "Auto-Applying..." : "1-Click Auto-Apply"}
                             </Button>
                           ))}
+
+                        {d.google_form_url && d.drive_status === "registration_open" && (
+                          <a href={d.google_form_url} target="_blank" rel="noopener noreferrer">
+                            <Button type="button" variant="secondary">
+                              Open Google Form (Manual)
+                            </Button>
+                          </a>
+                        )}
 
                         {d.application_id &&
                           d.application_status !== "withdrawn" &&
@@ -850,6 +1033,232 @@ export function StudentDashboard() {
             </div>
           )}
         </Card>
+      )}
+      {tab === "profile" && p && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <Card className="p-6 lg:col-span-2 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">Complete Your Student Profile</h2>
+                <p className="text-xs text-slate-500">
+                  Fill in your remaining contact, academic, and portfolio details so 1-Click Auto-Apply has everything ready.
+                </p>
+              </div>
+              <Badge tone="info">{p.profile_completeness_pct ?? 0}% Complete</Badge>
+            </div>
+
+            <form onSubmit={handleSaveSelfProfile} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <FieldLabel>Full Name *</FieldLabel>
+                  <Input required value={profName} onChange={(e) => setProfName(e.target.value)} />
+                </div>
+                <div>
+                  <FieldLabel>Roll Number *</FieldLabel>
+                  <Input
+                    required
+                    value={profRoll}
+                    onChange={(e) => setProfRoll(e.target.value)}
+                    placeholder="e.g. 23CSE001"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Phone Number</FieldLabel>
+                  <Input
+                    type="tel"
+                    minLength={8}
+                    value={profPhone}
+                    onChange={(e) => setProfPhone(e.target.value)}
+                    placeholder="10-digit mobile number"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Class / Section</FieldLabel>
+                  <Input
+                    value={profSection}
+                    onChange={(e) => setProfSection(e.target.value)}
+                    placeholder="e.g. CSE-A"
+                  />
+                </div>
+                {data?.org_options && data.org_options.departments.length > 0 && (
+                  <div>
+                    <FieldLabel>Department</FieldLabel>
+                    <select
+                      value={profDeptId}
+                      onChange={(e) => setProfDeptId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                    >
+                      {data.org_options.departments.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.code} — {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {data?.org_options && data.org_options.batches.length > 0 && (
+                  <div>
+                    <FieldLabel>Graduation Batch</FieldLabel>
+                    <select
+                      value={profBatchId}
+                      onChange={(e) => setProfBatchId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                    >
+                      {data.org_options.batches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+                <div>
+                  <FieldLabel>10th Percentage (%)</FieldLabel>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="100"
+                    value={profTenth}
+                    onChange={(e) => setProfTenth(e.target.value)}
+                    placeholder="e.g. 92.4"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>12th Percentage (%)</FieldLabel>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="100"
+                    value={profTwelfth}
+                    onChange={(e) => setProfTwelfth(e.target.value)}
+                    placeholder="e.g. 89.0"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Diploma % (if applicable)</FieldLabel>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="100"
+                    value={profDiploma}
+                    onChange={(e) => setProfDiploma(e.target.value)}
+                    placeholder="Optional"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+                <div>
+                  <FieldLabel>LinkedIn URL</FieldLabel>
+                  <Input
+                    type="url"
+                    value={profLinkedin}
+                    onChange={(e) => setProfLinkedin(e.target.value)}
+                    placeholder="https://linkedin.com/in/..."
+                  />
+                </div>
+                <div>
+                  <FieldLabel>GitHub URL</FieldLabel>
+                  <Input
+                    type="url"
+                    value={profGithub}
+                    onChange={(e) => setProfGithub(e.target.value)}
+                    placeholder="https://github.com/..."
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Portfolio URL</FieldLabel>
+                  <Input
+                    type="url"
+                    value={profPortfolio}
+                    onChange={(e) => setProfPortfolio(e.target.value)}
+                    placeholder="https://..."
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <span className="text-xs text-slate-500">
+                  Verified CGPA ({p.current_cgpa}) &amp; Active Backlogs ({p.active_backlogs}) are managed by your Placement Cell.
+                </span>
+                <Button type="submit" disabled={busy !== null}>
+                  {busy === "save-profile" ? "Saving..." : "Save Profile Details"}
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          <Card className="p-6 space-y-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Change Password via OTP</h2>
+              <p className="text-xs text-slate-500 mt-1">
+                Replace your initial password anytime by verifying a 6-digit OTP sent to{" "}
+                <span className="font-medium text-slate-700">{p.email ?? "your email"}</span>.
+              </p>
+            </div>
+
+            {!otpRequested ? (
+              <Button type="button" disabled={busy !== null} onClick={handleRequestPasswordOtp} className="w-full">
+                {busy === "req-otp" ? "Generating OTP..." : "Send 6-Digit OTP"}
+              </Button>
+            ) : (
+              <form onSubmit={handleVerifyPasswordOtp} className="space-y-3">
+                {otpDevCode && (
+                  <Alert tone="info">
+                    Dev Mode OTP (email skipped locally): <span className="font-mono font-bold">{otpDevCode}</span>
+                  </Alert>
+                )}
+                <div>
+                  <FieldLabel>6-Digit OTP</FieldLabel>
+                  <Input
+                    required
+                    minLength={6}
+                    maxLength={6}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value)}
+                    placeholder="123456"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>New Password (min 8 chars)</FieldLabel>
+                  <Input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Choose a strong password"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Confirm New Password</FieldLabel>
+                  <Input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter password"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <Button type="submit" disabled={busy !== null} className="flex-1">
+                    {busy === "verify-otp" ? "Updating..." : "Update Password"}
+                  </Button>
+                  <Button type="button" variant="secondary" disabled={busy !== null} onClick={handleRequestPasswordOtp}>
+                    Resend
+                  </Button>
+                </div>
+              </form>
+            )}
+          </Card>
+        </div>
       )}
     </WorkspaceLayout>
   );

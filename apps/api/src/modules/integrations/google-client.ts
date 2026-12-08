@@ -4,18 +4,21 @@ import type { Bindings } from "../../env.js";
 import { decryptTenantSecret, encryptTenantSecret } from "./crypto.js";
 
 /**
- * Least-privilege OAuth scopes:
+ * OAuth scopes:
  * - openid/email: displays which TPO Google account is linked
- * - drive.file: creates/updates ONLY spreadsheets created by CampusSphere (never scans unrelated Drive files)
+ * - drive.file: creates/updates ONLY spreadsheets & forms created by CampusSphere (never scans unrelated Drive files)
  * - spreadsheets.readonly: reads linked/pasted spreadsheets safely for import/combine
- * - forms.body.readonly + forms.responses.readonly: pulls linked Google Form questions and responses
+ * - forms.body: creates drive registration Google Forms and reads linked Google Form schemas
+ * - forms.responses.readonly: pulls linked Google Form responses
  */
+export const GOOGLE_FORM_WRITE_SCOPE = "https://www.googleapis.com/auth/forms.body";
+
 export const GOOGLE_INTEGRATION_SCOPES = [
   "openid",
   "email",
   "https://www.googleapis.com/auth/drive.file",
   "https://www.googleapis.com/auth/spreadsheets.readonly",
-  "https://www.googleapis.com/auth/forms.body.readonly",
+  GOOGLE_FORM_WRITE_SCOPE,
   "https://www.googleapis.com/auth/forms.responses.readonly",
 ] as const;
 
@@ -270,10 +273,336 @@ export async function createAndPopulateSpreadsheet(params: {
   return { spreadsheet_id: created.spreadsheetId, spreadsheet_url: created.spreadsheetUrl };
 }
 
+/** Create a tab in an app-managed spreadsheet. The spreadsheet must be one the TPO authorized. */
+export async function addSpreadsheetTab(
+  accessToken: string,
+  spreadsheetIdOrUrl: string,
+  tabName: string
+): Promise<void> {
+  const spreadsheetId = parseGoogleSpreadsheetId(spreadsheetIdOrUrl);
+  const res = await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ requests: [{ addSheet: { properties: { title: tabName } } }] }),
+    }
+  );
+  if (!res.ok) throw new Error(`Unable to add Google Sheet tab (${res.status}).`);
+}
+
+/** Replace only the designated drive tab; other tabs in the college workbook are untouched. */
+export async function replaceSpreadsheetTab(params: {
+  accessToken: string;
+  spreadsheetIdOrUrl: string;
+  tabName: string;
+  headers: string[];
+  rows: string[][];
+}): Promise<void> {
+  const spreadsheetId = parseGoogleSpreadsheetId(params.spreadsheetIdOrUrl);
+  const quotedTab = `'${params.tabName.replace(/'/g, "''")}'`;
+  const clearUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quotedTab}!A:ZZ`)}:clear`;
+  const clearRes = await googleFetch(clearUrl, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${params.accessToken}`, "Content-Type": "application/json" },
+    body: "{}",
+  });
+  if (!clearRes.ok) throw new Error(`Unable to clear the designated Google Sheet tab (${clearRes.status}).`);
+
+  const writeUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${quotedTab}!A1`)}?valueInputOption=RAW`;
+  const writeRes = await googleFetch(writeUrl, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${params.accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ values: [params.headers, ...params.rows] }),
+  });
+  if (!writeRes.ok) throw new Error(`Unable to update the designated Google Sheet tab (${writeRes.status}).`);
+}
+
+export interface GeneratedGoogleFormResult {
+  form_id: string;
+  form_title: string;
+  responder_uri: string;
+  identity_question_id: string | null;
+  question_mappings: Array<{ questionId: string; targetKey: string; label: string }>;
+}
+
+/**
+ * Create a Google Form in the connected TPO Google account containing standard verified-profile
+ * fallback fields plus any drive-specific questions, returning its shareable responder URL.
+ */
+export async function createAndPopulateGoogleForm(params: {
+  accessToken: string;
+  title: string;
+  description: string;
+  allowedDepartments?: string[];
+  requireResume?: boolean;
+  customFields?: Array<{
+    key: string;
+    label: string;
+    type: string;
+    required: boolean;
+    options?: string[];
+  }>;
+}): Promise<GeneratedGoogleFormResult> {
+  const safeTitle = params.title.trim().slice(0, 200) || "CampusSphere Drive Registration";
+  const createRes = await googleFetch("https://forms.googleapis.com/v1/forms", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${params.accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      info: {
+        title: safeTitle,
+        documentTitle: safeTitle,
+      },
+    }),
+  });
+  if (!createRes.ok) {
+    const errText = await createRes.text().catch(() => "");
+    throw new Error(`Unable to create Google Form (${createRes.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const created = (await createRes.json()) as {
+    formId: string;
+    responderUri?: string;
+    info?: { title?: string };
+  };
+
+  interface FieldSpec {
+    targetKey: string;
+    title: string;
+    description?: string;
+    isIdentity?: boolean;
+    required: boolean;
+    questionPayload: Record<string, unknown>;
+  }
+
+  const uniqueDepartments = Array.from(
+    new Set((params.allowedDepartments ?? []).map((d) => d.trim()).filter(Boolean))
+  );
+
+  const fieldSpecs: FieldSpec[] = [
+    {
+      targetKey: "full_name",
+      title: "Full Name",
+      required: true,
+      questionPayload: { textQuestion: { paragraph: false } },
+    },
+    {
+      targetKey: "roll_number",
+      title: "Roll Number",
+      required: true,
+      questionPayload: { textQuestion: { paragraph: false } },
+    },
+    {
+      targetKey: "student_email",
+      title: "Email Address (College / Registered)",
+      isIdentity: true,
+      required: true,
+      questionPayload: { textQuestion: { paragraph: false } },
+    },
+    {
+      targetKey: "phone",
+      title: "Phone Number",
+      required: true,
+      questionPayload: { textQuestion: { paragraph: false } },
+    },
+    uniqueDepartments.length > 0
+      ? {
+          targetKey: "department",
+          title: "Department / Branch",
+          required: true,
+          questionPayload: {
+            choiceQuestion: {
+              type: "DROP_DOWN",
+              options: uniqueDepartments.map((value) => ({ value })),
+            },
+          },
+        }
+      : {
+          targetKey: "department",
+          title: "Department / Branch",
+          required: true,
+          questionPayload: { textQuestion: { paragraph: false } },
+        },
+    {
+      targetKey: "current_cgpa",
+      title: "Current CGPA",
+      required: true,
+      questionPayload: { textQuestion: { paragraph: false } },
+    },
+    {
+      targetKey: "resume_url",
+      title:
+        params.requireResume === false
+          ? "Resume / CV (Optional — Upload via CampusSphere link above or paste Drive PDF link)"
+          : "Resume / CV (Upload via CampusSphere link above or paste Drive PDF link)",
+      description:
+        "Google Forms API blocks auto-creating native File Upload widgets; TPO can toggle this field to File Upload in Google Form Editor, or students can upload PDF directly on CampusSphere.",
+      required: params.requireResume !== false,
+      questionPayload: { textQuestion: { paragraph: false } },
+    },
+    {
+      targetKey: "photo_url",
+      title: "Passport Photo (Upload via CampusSphere link above or paste Drive Image link)",
+      description:
+        "Google Forms API blocks auto-creating native File Upload widgets; TPO can toggle this field to File Upload in Google Form Editor, or students can upload Photo directly on CampusSphere.",
+      required: true,
+      questionPayload: { textQuestion: { paragraph: false } },
+    },
+  ];
+
+  const seenKeys = new Set(fieldSpecs.map((s) => s.targetKey));
+  for (const field of params.customFields ?? []) {
+    const label = field.label.trim();
+    if (!label) continue;
+    const key = field.key.trim() || label.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 48);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    const uniqueOptions = Array.from(
+      new Set((field.options ?? []).map((o) => o.trim()).filter(Boolean))
+    );
+    let itemTitle = label;
+    let itemDescription: string | undefined;
+    let questionPayload: Record<string, unknown>;
+    if (field.type === "textarea") {
+      questionPayload = { textQuestion: { paragraph: true } };
+    } else if (field.type === "date") {
+      questionPayload = { dateQuestion: { includeYear: true } };
+    } else if (field.type === "file") {
+      itemTitle = `${label} (Upload via CampusSphere link above or paste Drive File link)`;
+      itemDescription =
+        "File upload question — students can upload directly on CampusSphere or TPO can toggle this field to File Upload in Google Form Editor.";
+      questionPayload = { textQuestion: { paragraph: false } };
+    } else if (field.type === "radio" && uniqueOptions.length > 0) {
+      questionPayload = {
+        choiceQuestion: {
+          type: "RADIO",
+          options: uniqueOptions.map((value) => ({ value })),
+        },
+      };
+    } else if (field.type === "select" && uniqueOptions.length > 0) {
+      questionPayload = {
+        choiceQuestion: {
+          type: "DROP_DOWN",
+          options: uniqueOptions.map((value) => ({ value })),
+        },
+      };
+    } else if (field.type === "checkbox") {
+      const checkboxOptions = uniqueOptions.length > 0 ? uniqueOptions : ["Yes"];
+      questionPayload = {
+        choiceQuestion: {
+          type: "CHECKBOX",
+          options: checkboxOptions.map((value) => ({ value })),
+        },
+      };
+    } else {
+      questionPayload = { textQuestion: { paragraph: false } };
+    }
+
+    fieldSpecs.push({
+      targetKey: key,
+      title: itemTitle,
+      description: itemDescription,
+      required: Boolean(field.required),
+      questionPayload,
+    });
+  }
+
+  const batchRequests: Array<Record<string, unknown>> = [
+    {
+      updateFormInfo: {
+        info: { description: params.description.slice(0, 4000) },
+        updateMask: "description",
+      },
+    },
+    ...fieldSpecs.map((spec, index) => ({
+      createItem: {
+        item: {
+          title: spec.title,
+          ...(spec.description ? { description: spec.description } : {}),
+          questionItem: {
+            question: {
+              required: spec.required,
+              ...spec.questionPayload,
+            },
+          },
+        },
+        location: { index },
+      },
+    })),
+  ];
+
+  const updateRes = await googleFetch(
+    `https://forms.googleapis.com/v1/forms/${encodeURIComponent(created.formId)}:batchUpdate`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        includeFormInResponse: true,
+        requests: batchRequests,
+      }),
+    }
+  );
+  if (!updateRes.ok) {
+    const errText = await updateRes.text().catch(() => "");
+    throw new Error(`Created Google Form but failed to add questions (${updateRes.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const updatedData = (await updateRes.json()) as {
+    form?: {
+      formId?: string;
+      responderUri?: string;
+      info?: { title?: string };
+      items?: Array<{
+        title?: string;
+        questionItem?: { question?: { questionId?: string } };
+      }>;
+    };
+  };
+
+  const formItems = updatedData.form?.items ?? [];
+  let identityQuestionId: string | null = null;
+  const questionMappings: Array<{ questionId: string; targetKey: string; label: string }> = [];
+
+  fieldSpecs.forEach((spec, idx) => {
+    const questionId = formItems[idx]?.questionItem?.question?.questionId;
+    if (!questionId) return;
+    if (spec.isIdentity) {
+      identityQuestionId = questionId;
+    } else {
+      questionMappings.push({
+        questionId,
+        targetKey: spec.targetKey,
+        label: spec.title,
+      });
+    }
+  });
+
+  const formId = updatedData.form?.formId ?? created.formId;
+  const responderUri =
+    updatedData.form?.responderUri ??
+    created.responderUri ??
+    `https://docs.google.com/forms/d/${encodeURIComponent(formId)}/viewform`;
+
+  return {
+    form_id: formId,
+    form_title: updatedData.form?.info?.title ?? created.info?.title ?? safeTitle,
+    responder_uri: responderUri,
+    identity_question_id: identityQuestionId,
+    question_mappings: questionMappings,
+  };
+}
+
 export interface ParsedGoogleFormQuestion {
   question_id: string;
   title: string;
-  type: "text" | "choice" | "other";
+  type: "text" | "choice" | "file_upload" | "other";
   required: boolean;
 }
 
@@ -298,6 +627,7 @@ export async function fetchGoogleFormSchema(accessToken: string, formIdOrUrl: st
           required?: boolean;
           textQuestion?: unknown;
           choiceQuestion?: unknown;
+          fileUploadQuestion?: unknown;
         };
       };
     }>;
@@ -310,7 +640,13 @@ export async function fetchGoogleFormSchema(accessToken: string, formIdOrUrl: st
     questions.push({
       question_id: q.questionId,
       title: item.title ?? "Untitled Question",
-      type: q.textQuestion ? "text" : q.choiceQuestion ? "choice" : "other",
+      type: q.textQuestion
+        ? "text"
+        : q.choiceQuestion
+          ? "choice"
+          : q.fileUploadQuestion
+            ? "file_upload"
+            : "other",
       required: Boolean(q.required),
     });
   }
@@ -336,37 +672,58 @@ export async function fetchGoogleFormResponses(
   sinceIso?: string | null
 ): Promise<ParsedGoogleFormResponse[]> {
   const formId = parseGoogleFormId(formIdOrUrl);
-  const baseUrl = new URL(`https://forms.googleapis.com/v1/forms/${encodeURIComponent(formId)}/responses`);
-  if (sinceIso) {
-    baseUrl.searchParams.set("filter", `timestamp >= ${sinceIso}`);
-  }
-  const res = await googleFetch(baseUrl.toString(), {
-    method: "GET",
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (!res.ok) {
-    throw new Error(`Unable to fetch Google Form responses (${res.status}).`);
-  }
-  const data = (await res.json()) as {
-    responses?: Array<{
-      responseId?: string;
-      respondentEmail?: string;
-      lastSubmittedTime?: string;
-      answers?: Record<string, { textAnswers?: { answers?: Array<{ value?: string }> } }>;
-    }>;
-  };
+  const responses: ParsedGoogleFormResponse[] = [];
+  let pageToken: string | undefined;
 
-  return (data.responses ?? []).map((r) => {
-    const map: Record<string, string> = {};
-    for (const [qId, ans] of Object.entries(r.answers ?? {})) {
-      const vals = (ans.textAnswers?.answers ?? []).map((a) => a.value ?? "").filter(Boolean);
-      if (vals.length > 0) map[qId] = vals.join(", ");
-    }
-    return {
-      response_id: r.responseId ?? "",
-      respondent_email: r.respondentEmail?.trim().toLowerCase() ?? null,
-      last_submitted_time: r.lastSubmittedTime ?? new Date().toISOString(),
-      answers_by_question_id: map,
+  do {
+    const pageUrl = new URL(`https://forms.googleapis.com/v1/forms/${encodeURIComponent(formId)}/responses`);
+    pageUrl.searchParams.set("pageSize", "500");
+    if (sinceIso) pageUrl.searchParams.set("filter", `timestamp >= ${sinceIso}`);
+    if (pageToken) pageUrl.searchParams.set("pageToken", pageToken);
+
+    const res = await googleFetch(pageUrl.toString(), {
+      method: "GET",
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) throw new Error(`Unable to fetch Google Form responses (${res.status}).`);
+
+    const data = (await res.json()) as {
+      nextPageToken?: string;
+      responses?: Array<{
+        responseId?: string;
+        respondentEmail?: string;
+        lastSubmittedTime?: string;
+        answers?: Record<
+          string,
+          {
+            textAnswers?: { answers?: Array<{ value?: string }> };
+            fileUploadAnswers?: {
+              answers?: Array<{ fileId?: string; fileName?: string; mimeType?: string }>;
+            };
+          }
+        >;
+      }>;
     };
-  });
+
+    for (const response of data.responses ?? []) {
+      const map: Record<string, string> = {};
+      for (const [questionId, answer] of Object.entries(response.answers ?? {})) {
+        const textValues = (answer.textAnswers?.answers ?? []).map((item) => item.value ?? "").filter(Boolean);
+        const fileValues = (answer.fileUploadAnswers?.answers ?? [])
+          .map((item) => (item.fileId ? `https://drive.google.com/file/d/${item.fileId}/view` : ""))
+          .filter(Boolean);
+        const combined = [...textValues, ...fileValues];
+        if (combined.length > 0) map[questionId] = combined.join(", ");
+      }
+      responses.push({
+        response_id: response.responseId ?? "",
+        respondent_email: response.respondentEmail?.trim().toLowerCase() ?? null,
+        last_submitted_time: response.lastSubmittedTime ?? new Date().toISOString(),
+        answers_by_question_id: map,
+      });
+    }
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+
+  return responses;
 }

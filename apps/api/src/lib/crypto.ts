@@ -26,6 +26,29 @@ export function generateOpaqueToken(): string {
   return toHex(bytes);
 }
 
+const INITIAL_PASS_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#";
+
+/**
+ * Generates an unambiguous initial password for staff-provisioned student accounts.
+ */
+export function generateInitialPassword(length = 10): string {
+  const random = crypto.getRandomValues(new Uint8Array(length));
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += INITIAL_PASS_ALPHABET[random[i]! % INITIAL_PASS_ALPHABET.length];
+  }
+  return out;
+}
+
+export function generateNumericOtp(digits = 6): string {
+  const random = crypto.getRandomValues(new Uint8Array(digits));
+  let code = "";
+  for (let i = 0; i < digits; i++) {
+    code += String(random[i]! % 10);
+  }
+  return code;
+}
+
 export async function hashPassword(password: string): Promise<string> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const keyMaterial = await crypto.subtle.importKey(

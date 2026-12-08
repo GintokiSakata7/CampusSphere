@@ -3,11 +3,9 @@ import {
   branches,
   departments,
   fileMetadata,
-  invitations,
   studentAcademicRecords,
   studentProfiles,
   tenantMemberships,
-  tenants,
   users,
   withTenantTx,
 } from "@campusbridge/db";
@@ -15,22 +13,22 @@ import {
   CsvStudentImportSchema,
   ERROR_CODES,
   PaginationQuerySchema,
+  StudentContactUpdateSchema,
   StudentCreateSchema,
+  StudentSelfProfileUpdateSchema,
   UpdateStudentAcademicsSchema,
   hasPermission,
 } from "@campusbridge/shared";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { generateOpaqueToken, sha256Hex } from "../../lib/crypto.js";
+import { generateInitialPassword, hashPassword } from "../../lib/crypto.js";
 import { findGlobalEmailConflict } from "../../lib/email-uniqueness.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { isStudentInCoordinatorScopes, requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
-import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
-import { buildStudentInviteEmail } from "../notifications/templates.js";
 
 export const studentsRouter = new Hono<AppEnv>();
 
@@ -142,36 +140,12 @@ studentsRouter.post("/", async (c) => {
   }
 
   const input = parsed.data;
-  if (!canWriteAll) {
-    const scopes = c.get("coordinatorScopes") ?? [];
-    const inScope = isStudentInCoordinatorScopes(
-      {
-        departmentId: input.department_id,
-        branchId: input.branch_id ?? "",
-        batchId: input.batch_id,
-        classSection: input.class_section ?? null,
-      },
-      scopes
-    );
-    if (!inScope) {
-      return jsonError(
-        c,
-        403,
-        ERROR_CODES.OUT_OF_SCOPE,
-        "Coordinators can only add students within their assigned department or batch scope."
-      );
-    }
-  }
-
   const db = c.get("db");
-  const rawToken = generateOpaqueToken();
-  const tokenHash = await sha256Hex(rawToken);
-  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  const initialPassword = input.initial_password?.trim() || generateInitialPassword();
+  const passwordHash = await hashPassword(initialPassword);
+  const resolvedRollInput = input.roll_number?.trim() || `STU-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
-    const [inviterRow] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
-
     const conflict = await findGlobalEmailConflict(tx, input.email);
     if (conflict) {
       return { error: "email_exists" as const, message: conflict.message };
@@ -180,48 +154,57 @@ studentsRouter.post("/", async (c) => {
     const [existingRoll] = await tx
       .select({ id: studentProfiles.id })
       .from(studentProfiles)
-      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.rollNumber, input.roll_number)))
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.rollNumber, resolvedRollInput)))
       .limit(1);
     if (existingRoll) {
       return { error: "duplicate_roll" as const };
     }
 
+    let resolvedDeptId = input.department_id?.trim() || "";
+    if (!resolvedDeptId) {
+      const [defaultDept] = await tx
+        .select({ id: departments.id })
+        .from(departments)
+        .where(eq(departments.tenantId, actor.tenantId!))
+        .limit(1);
+      if (!defaultDept) {
+        return { error: "org_incomplete" as const, message: "Create or select a Department before adding students." };
+      }
+      resolvedDeptId = defaultDept.id;
+    }
+
+    let resolvedBatchId = input.batch_id?.trim() || "";
+    if (!resolvedBatchId) {
+      const [defaultBatch] = await tx
+        .select({ id: batches.id })
+        .from(batches)
+        .where(eq(batches.tenantId, actor.tenantId!))
+        .orderBy(desc(batches.graduationYear))
+        .limit(1);
+      if (!defaultBatch) {
+        return {
+          error: "org_incomplete" as const,
+          message: "Create or select a Graduation Batch before adding students.",
+        };
+      }
+      resolvedBatchId = defaultBatch.id;
+    }
+
     const [batchRow] = await tx
       .select({ id: batches.id })
       .from(batches)
-      .where(and(eq(batches.tenantId, actor.tenantId!), eq(batches.id, input.batch_id)))
+      .where(and(eq(batches.tenantId, actor.tenantId!), eq(batches.id, resolvedBatchId)))
       .limit(1);
     if (!batchRow) {
       return { error: "batch_not_found" as const };
     }
-
-    const userId = (
-      await tx
-        .insert(users)
-        .values({
-          email: input.email,
-          fullName: input.full_name,
-          phone: input.phone ?? null,
-        })
-        .returning({ id: users.id })
-    )[0]!.id;
-
-    await tx
-      .insert(tenantMemberships)
-      .values({
-        tenantId: actor.tenantId!,
-        userId,
-        role: "student",
-        isPrimaryOwner: false,
-      })
-      .onConflictDoNothing();
 
     let resolvedBranchId = input.branch_id;
     if (!resolvedBranchId) {
       const [existingBranch] = await tx
         .select({ id: branches.id })
         .from(branches)
-        .where(and(eq(branches.tenantId, actor.tenantId!), eq(branches.departmentId, input.department_id)))
+        .where(and(eq(branches.tenantId, actor.tenantId!), eq(branches.departmentId, resolvedDeptId)))
         .limit(1);
 
       if (existingBranch) {
@@ -230,11 +213,11 @@ studentsRouter.post("/", async (c) => {
         const [deptRow] = await tx
           .select()
           .from(departments)
-          .where(and(eq(departments.tenantId, actor.tenantId!), eq(departments.id, input.department_id)))
+          .where(and(eq(departments.tenantId, actor.tenantId!), eq(departments.id, resolvedDeptId)))
           .limit(1);
 
         if (!deptRow) {
-          throw new Error("Selected department does not belong to this institution.");
+          return { error: "org_incomplete" as const, message: "Selected department does not belong to this institution." };
         }
 
         const [createdBranch] = await tx
@@ -252,15 +235,54 @@ studentsRouter.post("/", async (c) => {
       }
     }
 
+    if (!canWriteAll) {
+      const scopes = c.get("coordinatorScopes") ?? [];
+      const inScope = isStudentInCoordinatorScopes(
+        {
+          departmentId: resolvedDeptId,
+          branchId: resolvedBranchId,
+          batchId: resolvedBatchId,
+          classSection: input.class_section ?? null,
+        },
+        scopes
+      );
+      if (!inScope) {
+        return { error: "out_of_scope" as const };
+      }
+    }
+
+    const userId = (
+      await tx
+        .insert(users)
+        .values({
+          email: input.email,
+          passwordHash,
+          fullName: input.full_name,
+          phone: input.phone ?? null,
+          status: "active",
+        })
+        .returning({ id: users.id })
+    )[0]!.id;
+
+    await tx
+      .insert(tenantMemberships)
+      .values({
+        tenantId: actor.tenantId!,
+        userId,
+        role: "student",
+        isPrimaryOwner: false,
+      })
+      .onConflictDoNothing();
+
     const [profile] = await tx
       .insert(studentProfiles)
       .values({
         tenantId: actor.tenantId!,
         userId,
-        rollNumber: input.roll_number,
-        departmentId: input.department_id,
+        rollNumber: resolvedRollInput,
+        departmentId: resolvedDeptId,
         branchId: resolvedBranchId,
-        batchId: input.batch_id,
+        batchId: resolvedBatchId,
         classSection: input.class_section ?? null,
         customAttributes: input.custom_attributes,
       })
@@ -275,38 +297,33 @@ studentsRouter.post("/", async (c) => {
       verifiedBy: actor.userId,
     });
 
-    const needsActivation = true;
-    if (needsActivation) {
-      await tx.insert(invitations).values({
-        tenantId: actor.tenantId!,
-        email: input.email,
-        role: "student",
-        tokenHash,
-        metadata: { full_name: input.full_name },
-        expiresAt,
-        invitedBy: actor.userId,
-      });
-    }
-
     await recordTenantAudit(tx, {
       tenantId: actor.tenantId!,
       actor,
       action: "student.created",
       resourceType: "student_profile",
       resourceId: profile!.id,
-      newState: { rollNumber: input.roll_number, email: input.email },
+      newState: { rollNumber: resolvedRollInput, email: input.email },
       requestId: c.get("requestId"),
     });
 
     return {
       error: null,
       profile,
-      needsActivation,
-      collegeName: tenantRow?.name ?? "Your Institution",
-      inviterName: inviterRow?.fullName ?? actor.email,
     };
   });
 
+  if (created.error === "out_of_scope") {
+    return jsonError(
+      c,
+      403,
+      ERROR_CODES.OUT_OF_SCOPE,
+      "Coordinators can only add students within their assigned department or batch scope."
+    );
+  }
+  if (created.error === "org_incomplete") {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, created.message);
+  }
   if (created.error === "email_exists") {
     return jsonError(c, 409, ERROR_CODES.CONFLICT, created.message);
   }
@@ -317,32 +334,18 @@ studentsRouter.post("/", async (c) => {
     return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Graduation batch not found in this institution.");
   }
 
-  let activationPath: string | null = null;
-  let emailDelivery = null;
-
-  if (created.needsActivation) {
-    activationPath = `/activate?token=${rawToken}`;
-    const emailPayload = buildStudentInviteEmail({
-      collegeName: created.collegeName,
-      studentName: input.full_name,
-      rollNumber: input.roll_number,
-      inviterName: created.inviterName,
-      activationUrl: buildPublicAppUrl(c.env, activationPath),
-    });
-    emailDelivery = await sendTrackedEmail(db, c.env, {
-      tenantId: actor.tenantId!,
-      to: input.email,
-      templateKey: "student.account_invited",
-      ...emailPayload,
-    });
-  }
-
   return c.json(
     {
       data: {
         profile: created.profile,
-        activation_path: activationPath,
-        email_delivery: emailDelivery,
+        initial_credentials: {
+          roll_number: created.profile!.rollNumber,
+          full_name: input.full_name,
+          email: input.email,
+          initial_password: initialPassword,
+        },
+        activation_path: null,
+        email_delivery: null,
       },
     },
     201
@@ -401,6 +404,291 @@ studentsRouter.post("/me/primary-resume", requirePermission("students:passport_o
   }
   if (outcome.error === "invalid_file_state") {
     return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Resume upload must be confirmed and active before attaching.");
+  }
+
+  return c.json({ data: outcome.updated });
+});
+
+studentsRouter.post("/me/photo", requirePermission("students:passport_own"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = AttachResumeSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid file_id.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const outcome = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [fileRow] = await tx
+      .select()
+      .from(fileMetadata)
+      .where(and(eq(fileMetadata.tenantId, actor.tenantId!), eq(fileMetadata.id, parsed.data.file_id)))
+      .limit(1);
+
+    if (!fileRow) return { error: "file_not_found" as const };
+    if (fileRow.ownerUserId !== actor.userId) return { error: "forbidden_file" as const };
+    if (fileRow.category !== "photo" || fileRow.uploadStatus !== "active") {
+      return { error: "invalid_file_state" as const };
+    }
+
+    const [profile] = await tx
+      .select()
+      .from(studentProfiles)
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, actor.userId)))
+      .limit(1);
+    if (!profile) return { error: "student_not_found" as const };
+
+    const existingAttrs =
+      profile.customAttributes && typeof profile.customAttributes === "object"
+        ? (profile.customAttributes as Record<string, unknown>)
+        : {};
+
+    const [updated] = await tx
+      .update(studentProfiles)
+      .set({
+        customAttributes: { ...existingAttrs, photo_file_id: parsed.data.file_id },
+        updatedAt: new Date(),
+      })
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.id, profile.id)))
+      .returning();
+
+    return { error: null, updated };
+  });
+
+  if (outcome.error === "file_not_found" || outcome.error === "student_not_found") {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Photo file or student profile not found.");
+  }
+  if (outcome.error === "forbidden_file") {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "You can only attach your own uploaded photo.");
+  }
+  if (outcome.error === "invalid_file_state") {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Photo upload must be confirmed and active first.");
+  }
+
+  return c.json({ data: outcome.updated });
+});
+
+studentsRouter.patch("/me/contact", requirePermission("students:passport_own"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = StudentContactUpdateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid contact details.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const nextPhone = parsed.data.phone?.trim() || null;
+
+  await withTenantTx(db, actor.tenantId!, (tx) =>
+    tx.update(users).set({ phone: nextPhone, updatedAt: new Date() }).where(eq(users.id, actor.userId))
+  );
+
+  return c.json({ data: { phone: nextPhone } });
+});
+
+studentsRouter.patch("/me/profile", requirePermission("students:passport_own"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = StudentSelfProfileUpdateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid profile details.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const input = parsed.data;
+  const db = c.get("db");
+
+  const outcome = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [existing] = await tx
+      .select({
+        profile: studentProfiles,
+        academics: studentAcademicRecords,
+        fullName: users.fullName,
+        phone: users.phone,
+      })
+      .from(studentProfiles)
+      .innerJoin(users, eq(studentProfiles.userId, users.id))
+      .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, actor.userId)))
+      .limit(1);
+
+    if (!existing) return { error: "not_found" as const };
+
+    if (input.roll_number !== undefined && input.roll_number !== existing.profile.rollNumber) {
+      const [dupRoll] = await tx
+        .select({ id: studentProfiles.id })
+        .from(studentProfiles)
+        .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.rollNumber, input.roll_number)))
+        .limit(1);
+      if (dupRoll && dupRoll.id !== existing.profile.id) {
+        return { error: "duplicate_roll" as const };
+      }
+    }
+
+    let nextDeptId = existing.profile.departmentId;
+    let nextBranchId = existing.profile.branchId;
+    if (input.department_id && input.department_id !== existing.profile.departmentId) {
+      const [deptRow] = await tx
+        .select()
+        .from(departments)
+        .where(and(eq(departments.tenantId, actor.tenantId!), eq(departments.id, input.department_id)))
+        .limit(1);
+      if (!deptRow) {
+        return { error: "invalid_dept" as const };
+      }
+      nextDeptId = deptRow.id;
+      const [branchRow] = await tx
+        .select({ id: branches.id })
+        .from(branches)
+        .where(and(eq(branches.tenantId, actor.tenantId!), eq(branches.departmentId, deptRow.id)))
+        .limit(1);
+      if (branchRow) {
+        nextBranchId = branchRow.id;
+      } else {
+        const [newBranch] = await tx
+          .insert(branches)
+          .values({
+            tenantId: actor.tenantId!,
+            departmentId: deptRow.id,
+            code: deptRow.code,
+            name: deptRow.name,
+            degreeType: "BTech",
+          })
+          .returning({ id: branches.id });
+        nextBranchId = newBranch!.id;
+      }
+    }
+
+    let nextBatchId = existing.profile.batchId;
+    if (input.batch_id && input.batch_id !== existing.profile.batchId) {
+      const [batchRow] = await tx
+        .select({ id: batches.id })
+        .from(batches)
+        .where(and(eq(batches.tenantId, actor.tenantId!), eq(batches.id, input.batch_id)))
+        .limit(1);
+      if (!batchRow) {
+        return { error: "invalid_batch" as const };
+      }
+      nextBatchId = batchRow.id;
+    }
+
+    const nextPhone = input.phone !== undefined ? input.phone.trim() || null : existing.phone;
+    const nextName = input.full_name?.trim() || existing.fullName;
+    if (input.full_name !== undefined || input.phone !== undefined) {
+      await tx
+        .update(users)
+        .set({
+          ...(input.full_name !== undefined ? { fullName: nextName } : {}),
+          ...(input.phone !== undefined ? { phone: nextPhone } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, actor.userId));
+    }
+
+    const nextRoll = input.roll_number?.trim() || existing.profile.rollNumber;
+    const nextSection = input.class_section !== undefined ? input.class_section.trim() || null : existing.profile.classSection;
+    const nextLinkedin = input.linkedin_url !== undefined ? input.linkedin_url.trim() || null : existing.profile.linkedinUrl;
+    const nextGithub = input.github_url !== undefined ? input.github_url.trim() || null : existing.profile.githubUrl;
+    const nextPortfolio =
+      input.portfolio_url !== undefined ? input.portfolio_url.trim() || null : existing.profile.portfolioUrl;
+
+    const nextTenth =
+      input.tenth_pct !== undefined
+        ? input.tenth_pct === null
+          ? null
+          : input.tenth_pct.toFixed(2)
+        : existing.academics?.tenthPct ?? null;
+    const nextTwelfth =
+      input.twelfth_pct !== undefined
+        ? input.twelfth_pct === null
+          ? null
+          : input.twelfth_pct.toFixed(2)
+        : existing.academics?.twelfthPct ?? null;
+    const nextDiploma =
+      input.diploma_pct !== undefined
+        ? input.diploma_pct === null
+          ? null
+          : input.diploma_pct.toFixed(2)
+        : existing.academics?.diplomaPct ?? null;
+
+    if (
+      input.tenth_pct !== undefined ||
+      input.twelfth_pct !== undefined ||
+      input.diploma_pct !== undefined
+    ) {
+      await tx
+        .update(studentAcademicRecords)
+        .set({
+          tenthPct: nextTenth,
+          twelfthPct: nextTwelfth,
+          diplomaPct: nextDiploma,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(studentAcademicRecords.tenantId, actor.tenantId!),
+            eq(studentAcademicRecords.studentId, existing.profile.id)
+          )
+        );
+    }
+
+    const attrs =
+      existing.profile.customAttributes && typeof existing.profile.customAttributes === "object"
+        ? (existing.profile.customAttributes as Record<string, unknown>)
+        : {};
+    const checkpoints = [
+      Boolean(nextRoll && !nextRoll.startsWith("STU-")),
+      Boolean(nextPhone),
+      Boolean(nextSection),
+      Boolean(nextTenth),
+      Boolean(nextTwelfth || nextDiploma),
+      Boolean(nextLinkedin || nextGithub || nextPortfolio),
+      Boolean(existing.profile.primaryResumeFileId),
+      Boolean(typeof attrs.photo_file_id === "string" && attrs.photo_file_id),
+    ];
+    const completenessPct = Math.round((checkpoints.filter(Boolean).length / checkpoints.length) * 100);
+
+    const [updated] = await tx
+      .update(studentProfiles)
+      .set({
+        rollNumber: nextRoll,
+        departmentId: nextDeptId,
+        branchId: nextBranchId,
+        batchId: nextBatchId,
+        classSection: nextSection,
+        linkedinUrl: nextLinkedin,
+        githubUrl: nextGithub,
+        portfolioUrl: nextPortfolio,
+        profileCompletenessPct: completenessPct,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.id, existing.profile.id)))
+      .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "student.self_profile_updated",
+      resourceType: "student_profile",
+      resourceId: existing.profile.id,
+      newState: { rollNumber: nextRoll, profileCompletenessPct: completenessPct },
+      requestId: c.get("requestId"),
+    });
+
+    return { error: null, updated };
+  });
+
+  if (outcome.error === "not_found") {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Student profile not found.");
+  }
+  if (outcome.error === "duplicate_roll") {
+    return jsonError(c, 409, ERROR_CODES.CONFLICT, "This roll number is already registered by another student.");
+  }
+  if (outcome.error === "invalid_dept") {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Selected department was not found.");
+  }
+  if (outcome.error === "invalid_batch") {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Selected batch was not found.");
   }
 
   return c.json({ data: outcome.updated });
@@ -472,27 +760,25 @@ studentsRouter.patch("/:id/academics", async (c) => {
   return c.json({ data: { updated: true } });
 });
 
-studentsRouter.post("/:id/resend-invite", async (c) => {
+studentsRouter.post("/:id/reset-initial-password", async (c) => {
   const actor = c.get("actor")!;
   const canWriteAll = hasPermission(actor, "students:write_all");
   const canWriteScoped = hasPermission(actor, "students:write_scoped");
   if (!canWriteAll && !canWriteScoped) {
-    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Not authorized to resend student invitations.");
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Not authorized to reset student credentials.");
   }
 
   const studentId = c.req.param("id");
   const db = c.get("db");
-  const rawToken = generateOpaqueToken();
-  const tokenHash = await sha256Hex(rawToken);
-  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  const nextPassword = generateInitialPassword();
+  const nextHash = await hashPassword(nextPassword);
 
-  const prep = await withTenantTx(db, actor.tenantId!, async (tx) => {
+  const res = await withTenantTx(db, actor.tenantId!, async (tx) => {
     const [row] = await tx
       .select({
         profile: studentProfiles,
         email: users.email,
         fullName: users.fullName,
-        passwordHash: users.passwordHash,
       })
       .from(studentProfiles)
       .innerJoin(users, eq(studentProfiles.userId, users.id))
@@ -506,58 +792,34 @@ studentsRouter.post("/:id/resend-invite", async (c) => {
         return { error: "out_of_scope" as const };
       }
     }
-    if (row.passwordHash) return { error: "already_active" as const };
-
-    const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
-    const [inviterRow] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
 
     await tx
-      .update(invitations)
-      .set({ expiresAt: new Date() })
-      .where(and(eq(invitations.tenantId, actor.tenantId!), eq(invitations.email, row.email), isNull(invitations.acceptedAt)));
+      .update(users)
+      .set({ passwordHash: nextHash, updatedAt: new Date() })
+      .where(eq(users.id, row.profile.userId));
 
-    await tx.insert(invitations).values({
+    await recordTenantAudit(tx, {
       tenantId: actor.tenantId!,
-      email: row.email,
-      role: "student",
-      tokenHash,
-      metadata: { full_name: row.fullName },
-      expiresAt,
-      invitedBy: actor.userId,
+      actor,
+      action: "student.initial_password_regenerated",
+      resourceType: "student_profile",
+      resourceId: studentId,
+      requestId: c.get("requestId"),
     });
 
     return {
       error: null,
+      roll_number: row.profile.rollNumber,
+      full_name: row.fullName,
       email: row.email,
-      fullName: row.fullName,
-      rollNumber: row.profile.rollNumber,
-      collegeName: tenantRow?.name ?? "Your Institution",
-      inviterName: inviterRow?.fullName ?? actor.email,
+      initial_password: nextPassword,
     };
   });
 
-  if (prep.error === "not_found") return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Student not found.");
-  if (prep.error === "out_of_scope") return jsonError(c, 403, ERROR_CODES.OUT_OF_SCOPE, "Student is outside your scope.");
-  if (prep.error === "already_active") {
-    return jsonError(c, 409, ERROR_CODES.CONFLICT, "This student has already activated their account.");
-  }
+  if (res.error === "not_found") return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Student not found.");
+  if (res.error === "out_of_scope") return jsonError(c, 403, ERROR_CODES.OUT_OF_SCOPE, "Student is outside your scope.");
 
-  const activationPath = `/activate?token=${rawToken}`;
-  const mail = buildStudentInviteEmail({
-    collegeName: prep.collegeName,
-    studentName: prep.fullName,
-    rollNumber: prep.rollNumber,
-    inviterName: prep.inviterName,
-    activationUrl: buildPublicAppUrl(c.env, activationPath),
-  });
-  const delivery = await sendTrackedEmail(db, c.env, {
-    tenantId: actor.tenantId!,
-    to: prep.email,
-    templateKey: "student.account_invited",
-    ...mail,
-  });
-
-  return c.json({ data: { activation_path: activationPath, email_delivery: delivery } });
+  return c.json({ data: res });
 });
 
 studentsRouter.post("/import-csv", async (c) => {
@@ -576,7 +838,14 @@ studentsRouter.post("/import-csv", async (c) => {
 
   const db = c.get("db");
   const scopes = c.get("coordinatorScopes") ?? [];
-  const results: Array<{ roll_number: string; email: string; status: "created" | "skipped"; reason?: string }> = [];
+  const results: Array<{
+    roll_number: string;
+    full_name?: string;
+    email: string;
+    initial_password?: string;
+    status: "created" | "skipped";
+    reason?: string;
+  }> = [];
 
   await withTenantTx(db, actor.tenantId!, async (tx) => {
     const deptRows = await tx.select().from(departments).where(eq(departments.tenantId, actor.tenantId!));
@@ -651,10 +920,18 @@ studentsRouter.post("/import-csv", async (c) => {
       }
       seenEmails.add(normalizedEmail);
 
+      const rowInitialPassword = row.initial_password?.trim() || generateInitialPassword();
+      const rowPasswordHash = await hashPassword(rowInitialPassword);
+
       const userId = (
         await tx
           .insert(users)
-          .values({ email: normalizedEmail, fullName: row.full_name })
+          .values({
+            email: normalizedEmail,
+            passwordHash: rowPasswordHash,
+            fullName: row.full_name,
+            status: "active",
+          })
           .returning({ id: users.id })
       )[0]!.id;
 
@@ -683,7 +960,13 @@ studentsRouter.post("/import-csv", async (c) => {
         verifiedBy: actor.userId,
       });
 
-      results.push({ roll_number: row.roll_number, email: row.email, status: "created" });
+      results.push({
+        roll_number: row.roll_number,
+        full_name: row.full_name,
+        email: normalizedEmail,
+        initial_password: rowInitialPassword,
+        status: "created",
+      });
     }
 
     const createdCount = results.filter((r) => r.status === "created").length;

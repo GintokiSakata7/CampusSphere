@@ -6,6 +6,7 @@ import {
   companies,
   departments,
   driveEligibilityRules,
+  driveGoogleFormLinks,
   driveStages,
   driveStudentEligibility,
   drives,
@@ -26,6 +27,7 @@ import {
   DriveFormConfigUpdateSchema,
   DriveStageInputSchema,
   DriveStageReorderSchema,
+  DriveUpdateSchema,
   EligibilityOverrideSchema,
   evaluateStudentEligibility,
   hasPermission,
@@ -40,6 +42,7 @@ import { requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
 import { dispatchRecruiterInviteEmail, prepareRecruiterInvitation, resolveOrCreateCompany } from "../companies/service.js";
+import { ensureDriveGoogleForm } from "../integrations/form-generator.js";
 import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
 import { buildDrivePublishedEmail } from "../notifications/templates.js";
 import { evaluateDriveCohort, materializeDriveEligibility } from "./service.js";
@@ -137,18 +140,39 @@ drivesRouter.get("/", async (c) => {
       .innerJoin(users, eq(tenantMemberships.userId, users.id))
       .where(eq(recruiterDriveAssignments.tenantId, actor.tenantId!));
 
+    const formLinks = await tx
+      .select({
+        driveId: driveGoogleFormLinks.driveId,
+        formId: driveGoogleFormLinks.formId,
+        responderUri: driveGoogleFormLinks.responderUri,
+      })
+      .from(driveGoogleFormLinks)
+      .where(and(eq(driveGoogleFormLinks.tenantId, actor.tenantId!), eq(driveGoogleFormLinks.syncStatus, "active")))
+      .orderBy(desc(driveGoogleFormLinks.updatedAt));
+
     const appMap = new Map(appCounts.map((a) => [a.driveId, a.value]));
     const eligMap = new Map(eligCounts.map((e) => [e.driveId, e.value]));
+    const formLinkMap = new Map<string, { formId: string; responderUri: string | null }>();
+    for (const fl of formLinks) {
+      if (!formLinkMap.has(fl.driveId)) {
+        formLinkMap.set(fl.driveId, { formId: fl.formId, responderUri: fl.responderUri });
+      }
+    }
 
-    return driveList.map((d) => ({
-      ...d.drive,
-      company_name: d.companyName,
-      rules: d.rules,
-      applicants_count: appMap.get(d.drive.id) ?? 0,
-      eligible_count: eligMap.get(d.drive.id) ?? 0,
-      stages: stageList.filter((s) => s.driveId === d.drive.id),
-      assigned_recruiters: assignments.filter((a) => a.driveId === d.drive.id),
-    }));
+    return driveList.map((d) => {
+      const formLink = formLinkMap.get(d.drive.id);
+      return {
+        ...d.drive,
+        company_name: d.companyName,
+        rules: d.rules,
+        applicants_count: appMap.get(d.drive.id) ?? 0,
+        eligible_count: eligMap.get(d.drive.id) ?? 0,
+        google_form_url: formLink?.responderUri ?? null,
+        google_form_id: formLink?.formId ?? null,
+        stages: stageList.filter((s) => s.driveId === d.drive.id),
+        assigned_recruiters: assignments.filter((a) => a.driveId === d.drive.id),
+      };
+    });
   });
 
   return c.json({ data: rows });
@@ -365,13 +389,30 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
     };
   }
 
+  const googleFormStatus = await ensureDriveGoogleForm(db, {
+    env: c.env,
+    tenantId: actor.tenantId!,
+    actor,
+    driveId: created.drive.id,
+    requestId: c.get("requestId"),
+  }).catch((err: unknown) => ({
+    generated: false as const,
+    reason: "google_api_error" as const,
+    message: err instanceof Error ? err.message : "Failed to generate Google Form.",
+    responder_uri: null,
+  }));
+
   return c.json(
     {
       data: {
         company: created.company,
-        drive: created.drive,
+        drive: {
+          ...created.drive,
+          google_form_url: googleFormStatus.responder_uri ?? null,
+        },
         stages: created.stages,
         recruiter_invite: inviteResult,
+        google_form: googleFormStatus,
       },
     },
     201
@@ -695,11 +736,25 @@ drivesRouter.post("/:id/publish", requirePermission("drive:publish"), async (c) 
     if (r.status === "fulfilled" && r.value.status === "sent") emailsSent++;
   }
 
+  const googleFormStatus = await ensureDriveGoogleForm(db, {
+    env: c.env,
+    tenantId: actor.tenantId!,
+    actor,
+    driveId,
+    requestId: c.get("requestId"),
+  }).catch((err: unknown) => ({
+    generated: false as const,
+    reason: "google_api_error" as const,
+    message: err instanceof Error ? err.message : "Failed to generate Google Form.",
+    responder_uri: null,
+  }));
+
   return c.json({
     data: {
       drive: published.drive,
       eligible_count: published.eligibleStudents.length,
       emails_sent: emailsSent,
+      google_form: googleFormStatus,
     },
   });
 });
@@ -951,6 +1006,57 @@ drivesRouter.patch("/:id/stages/reorder", async (c) => {
   return c.json({ data: outcome.stages });
 });
 
+drivesRouter.patch("/:id/stages/:stageId", requirePermission("drives:manage"), async (c) => {
+  const driveId = c.req.param("id");
+  const stageId = c.req.param("stageId");
+  const raw = await c.req.json().catch(() => null);
+  const parsed = DriveStageInputSchema.partial().safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid round update payload.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const input = parsed.data;
+
+  const updated = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(driveStages)
+      .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId), eq(driveStages.id, stageId)))
+      .limit(1);
+    if (!existing) return null;
+
+    const [row] = await tx
+      .update(driveStages)
+      .set({
+        ...(input.stage_name !== undefined ? { stageName: input.stage_name } : {}),
+        ...(input.stage_category !== undefined ? { stageCategory: input.stage_category } : {}),
+        ...(input.is_mandatory !== undefined ? { isMandatory: input.is_mandatory } : {}),
+      })
+      .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.id, stageId)))
+      .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "drive.stage_updated",
+      resourceType: "drive_stage",
+      resourceId: stageId,
+      prevState: { stageName: existing.stageName, stageCategory: existing.stageCategory },
+      newState: { stageName: row!.stageName, stageCategory: row!.stageCategory },
+      requestId: c.get("requestId"),
+    });
+
+    return row!;
+  });
+
+  if (!updated) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive stage not found.");
+  }
+  return c.json({ data: updated });
+});
+
 drivesRouter.delete("/:id/stages/:stageId", async (c) => {
   const driveId = c.req.param("id");
   const stageId = c.req.param("stageId");
@@ -1052,6 +1158,153 @@ drivesRouter.patch("/:id/form-config", requirePermission("drives:manage"), async
   return c.json({ data: updated });
 });
 
+drivesRouter.patch("/:id", requirePermission("drives:manage"), async (c) => {
+  const driveId = c.req.param("id");
+  const raw = await c.req.json().catch(() => null);
+  const parsed = DriveUpdateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid drive update payload.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const input = parsed.data;
+
+  const outcome = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(drives)
+      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+      .limit(1);
+
+    if (!existing) return { error: "not_found" as const };
+    if (existing.status === "completed" || existing.status === "cancelled") {
+      return { error: "locked_status" as const };
+    }
+
+    const nextCtcMin = input.ctc_min !== undefined ? input.ctc_min : existing.ctcMin ? Number(existing.ctcMin) : null;
+    const nextCtcMax = input.ctc_max !== undefined ? input.ctc_max : existing.ctcMax ? Number(existing.ctcMax) : null;
+    if (nextCtcMin !== null && nextCtcMax !== null && nextCtcMin > nextCtcMax) {
+      return { error: "invalid_ctc" as const };
+    }
+
+    let uniqueBranchIds: string[] | undefined;
+    if (input.allowed_branch_ids !== undefined) {
+      uniqueBranchIds = [...new Set(input.allowed_branch_ids)];
+      if (uniqueBranchIds.length > 0) {
+        const validBranches = await tx
+          .select({ id: branches.id })
+          .from(branches)
+          .where(and(eq(branches.tenantId, actor.tenantId!), inArray(branches.id, uniqueBranchIds)));
+        if (validBranches.length !== uniqueBranchIds.length) {
+          return { error: "invalid_cohort" as const };
+        }
+      }
+    }
+
+    let uniqueBatchIds: string[] | undefined;
+    if (input.allowed_batch_ids !== undefined) {
+      uniqueBatchIds = [...new Set(input.allowed_batch_ids)];
+      if (uniqueBatchIds.length > 0) {
+        const validBatches = await tx
+          .select({ id: batches.id })
+          .from(batches)
+          .where(and(eq(batches.tenantId, actor.tenantId!), inArray(batches.id, uniqueBatchIds)));
+        if (validBatches.length !== uniqueBatchIds.length) {
+          return { error: "invalid_cohort" as const };
+        }
+      }
+    }
+
+    const parseOptDate = (val: string | null | undefined) => {
+      if (val === undefined) return undefined;
+      if (val === null || val === "") return null;
+      const d = new Date(val);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+
+    const nextDriveDate = parseOptDate(input.drive_date);
+    const nextRegEnd = parseOptDate(input.registration_end_at);
+
+    const [updatedDrive] = await tx
+      .update(drives)
+      .set({
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.job_type !== undefined ? { jobType: input.job_type } : {}),
+        ...(input.ctc_min !== undefined ? { ctcMin: input.ctc_min === null ? null : input.ctc_min.toFixed(2) } : {}),
+        ...(input.ctc_max !== undefined ? { ctcMax: input.ctc_max === null ? null : input.ctc_max.toFixed(2) } : {}),
+        ...(input.stipend_monthly !== undefined
+          ? { stipendMonthly: input.stipend_monthly === null ? null : input.stipend_monthly.toFixed(2) }
+          : {}),
+        ...(input.work_mode !== undefined ? { workMode: input.work_mode } : {}),
+        ...(input.location !== undefined ? { location: input.location || null } : {}),
+        ...(input.vacancy_count !== undefined ? { vacancyCount: input.vacancy_count } : {}),
+        ...(input.jd_markdown !== undefined ? { jdMarkdown: input.jd_markdown || null } : {}),
+        ...(input.required_skills !== undefined ? { requiredSkills: input.required_skills } : {}),
+        ...(input.compensation_details !== undefined ? { compensationDetails: input.compensation_details || null } : {}),
+        ...(nextDriveDate !== undefined ? { driveDate: nextDriveDate } : {}),
+        ...(nextRegEnd !== undefined ? { registrationEndAt: nextRegEnd } : {}),
+        ...(input.allow_withdrawal !== undefined ? { allowWithdrawal: input.allow_withdrawal } : {}),
+      })
+      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+      .returning();
+
+    const hasRuleUpdates =
+      uniqueBranchIds !== undefined ||
+      uniqueBatchIds !== undefined ||
+      input.min_cgpa !== undefined ||
+      input.max_active_backlogs !== undefined ||
+      input.placed_student_policy !== undefined ||
+      input.require_resume !== undefined;
+
+    if (hasRuleUpdates) {
+      await tx
+        .update(driveEligibilityRules)
+        .set({
+          ...(uniqueBranchIds !== undefined ? { allowedBranchIds: uniqueBranchIds.length > 0 ? uniqueBranchIds : null } : {}),
+          ...(uniqueBatchIds !== undefined ? { allowedBatchIds: uniqueBatchIds.length > 0 ? uniqueBatchIds : null } : {}),
+          ...(input.min_cgpa !== undefined ? { minCgpa: input.min_cgpa.toFixed(2) } : {}),
+          ...(input.max_active_backlogs !== undefined ? { maxActiveBacklogs: input.max_active_backlogs } : {}),
+          ...(input.placed_student_policy !== undefined ? { placedStudentPolicy: input.placed_student_policy } : {}),
+          ...(input.require_resume !== undefined ? { requireResume: input.require_resume } : {}),
+        })
+        .where(and(eq(driveEligibilityRules.tenantId, actor.tenantId!), eq(driveEligibilityRules.driveId, driveId)));
+    }
+
+    if (hasRuleUpdates && existing.status !== "draft") {
+      await materializeDriveEligibility(tx, actor.tenantId!, driveId);
+    }
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "drive.updated",
+      resourceType: "drive",
+      resourceId: driveId,
+      prevState: { title: existing.title, jobType: existing.jobType, ctcMax: existing.ctcMax },
+      newState: { title: updatedDrive!.title, jobType: updatedDrive!.jobType, ctcMax: updatedDrive!.ctcMax },
+      requestId: c.get("requestId"),
+    });
+
+    return { error: null, drive: updatedDrive! };
+  });
+
+  if (outcome.error === "not_found") {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive not found in this institution.");
+  }
+  if (outcome.error === "locked_status") {
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, "Completed or cancelled drives cannot be edited.");
+  }
+  if (outcome.error === "invalid_ctc") {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Maximum CTC must be greater than or equal to minimum CTC.");
+  }
+  if (outcome.error === "invalid_cohort") {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Selected batches or branches do not belong to this institution.");
+  }
+
+  return c.json({ data: { drive: outcome.drive } });
+});
+
 drivesRouter.get("/:id/registration-form", async (c) => {
   const driveId = c.req.param("id");
   const actor = c.get("actor")!;
@@ -1089,14 +1342,17 @@ drivesRouter.get("/:id/registration-form", async (c) => {
           academics: studentAcademicRecords,
           fullName: users.fullName,
           email: users.email,
+          phone: users.phone,
           deptCode: departments.code,
           deptName: departments.name,
+          branchCode: branches.code,
           batchLabel: batches.label,
         })
         .from(studentProfiles)
         .innerJoin(users, eq(studentProfiles.userId, users.id))
         .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
         .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
+        .leftJoin(branches, eq(studentProfiles.branchId, branches.id))
         .leftJoin(batches, eq(studentProfiles.batchId, batches.id))
         .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, actor.userId)))
         .limit(1);
@@ -1152,15 +1408,25 @@ drivesRouter.get("/:id/registration-form", async (c) => {
           overridden: evalRes.overridden,
         };
 
+        const studentCustomAttrs =
+          profile.student.customAttributes && typeof profile.student.customAttributes === "object"
+            ? (profile.student.customAttributes as Record<string, unknown>)
+            : {};
+
         prefill = {
           roll_number: profile.student.rollNumber,
           full_name: profile.fullName,
           email: profile.email,
-          department: profile.deptName ?? profile.deptCode ?? "—",
+          phone: profile.phone ?? "",
+          department: profile.branchCode ?? profile.deptCode ?? profile.deptName ?? "—",
+          department_name: profile.deptName ?? profile.branchCode ?? "—",
+          branch_id: profile.student.branchId,
           batch: profile.batchLabel ?? "—",
           current_cgpa: profile.academics?.currentCgpa ?? "0.00",
           active_backlogs: backlogs,
           has_resume: Boolean(profile.student.primaryResumeFileId),
+          primary_resume_file_id: profile.student.primaryResumeFileId ?? null,
+          photo_file_id: typeof studentCustomAttrs.photo_file_id === "string" ? studentCustomAttrs.photo_file_id : null,
         };
 
         const [appRow] = await tx
@@ -1188,6 +1454,29 @@ drivesRouter.get("/:id/registration-form", async (c) => {
       }
     }
 
+    const [formLink] = await tx
+      .select({ responderUri: driveGoogleFormLinks.responderUri })
+      .from(driveGoogleFormLinks)
+      .where(
+        and(
+          eq(driveGoogleFormLinks.tenantId, actor.tenantId!),
+          eq(driveGoogleFormLinks.driveId, driveId),
+          eq(driveGoogleFormLinks.syncStatus, "active")
+        )
+      )
+      .orderBy(desc(driveGoogleFormLinks.updatedAt))
+      .limit(1);
+
+    const tenantBranches = await tx
+      .select({ id: branches.id, code: branches.code, name: branches.name })
+      .from(branches)
+      .where(eq(branches.tenantId, actor.tenantId!));
+    const allowedIds = row.rules?.allowedBranchIds ?? null;
+    const allowedDepartments =
+      allowedIds && allowedIds.length > 0
+        ? tenantBranches.filter((b) => allowedIds.includes(b.id))
+        : tenantBranches;
+
     return {
       drive: {
         id: row.drive.id,
@@ -1206,7 +1495,10 @@ drivesRouter.get("/:id/registration-form", async (c) => {
         registration_end_at: row.drive.registrationEndAt,
         form_schema: row.drive.formSchema ?? [],
         external_form_url: row.drive.externalFormUrl,
+        google_form_url: formLink?.responderUri ?? null,
         requires_external_confirmation: row.drive.requiresExternalConfirmation,
+        require_resume: row.rules?.requireResume ?? true,
+        allowed_departments: allowedDepartments,
       },
       prefill,
       eligibility,

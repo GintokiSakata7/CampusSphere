@@ -14,17 +14,21 @@ import {
   AcceptInvitationSchema,
   LoginSchema,
   PlatformLoginSchema,
+  StudentOtpRequestSchema,
+  StudentOtpVerifyPasswordSchema,
   hasPermission,
   type Role,
 } from "@campusbridge/shared";
 import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { Hono } from "hono";
-import { generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from "../../lib/crypto.js";
+import { generateNumericOtp, generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from "../../lib/crypto.js";
 import { findGlobalEmailConflict } from "../../lib/email-uniqueness.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import type { AppEnv } from "../../types.js";
 import { recordPlatformAudit, recordTenantAudit } from "../audit/service.js";
+import { sendTrackedEmail } from "../notifications/email.js";
+import { buildStudentPasswordOtpEmail } from "../notifications/templates.js";
 
 export const authRouter = new Hono<AppEnv>();
 
@@ -613,4 +617,302 @@ authRouter.get("/check-email", requireAuth, async (c) => {
         : null,
     },
   });
+});
+
+async function resolveAuthenticatedStudentFromHeader(
+  db: AppEnv["Variables"]["db"],
+  authHeader: string | undefined
+): Promise<{ userId: string; email: string; fullName: string; tenantId: string; membershipId: string; tenantName: string } | null> {
+  if (!authHeader?.startsWith("Bearer ")) return null;
+  const rawToken = authHeader.slice(7).trim();
+  if (!rawToken) return null;
+  const tokenHash = await sha256Hex(rawToken);
+  const now = new Date();
+  const [sessionRow] = await db
+    .select({
+      userId: users.id,
+      email: users.email,
+      fullName: users.fullName,
+      userStatus: users.status,
+      tenantId: tenants.id,
+      tenantName: tenants.name,
+      tenantStatus: tenants.status,
+      membershipId: tenantMemberships.id,
+      role: tenantMemberships.role,
+      membershipStatus: tenantMemberships.status,
+    })
+    .from(sessions)
+    .innerJoin(users, eq(sessions.userId, users.id))
+    .innerJoin(tenantMemberships, eq(tenantMemberships.userId, users.id))
+    .innerJoin(tenants, eq(tenantMemberships.tenantId, tenants.id))
+    .where(and(eq(sessions.tokenHash, tokenHash), isNull(sessions.revokedAt), gt(sessions.expiresAt, now)))
+    .limit(1);
+
+  if (
+    !sessionRow ||
+    sessionRow.userStatus !== "active" ||
+    sessionRow.tenantStatus !== "active" ||
+    sessionRow.membershipStatus !== "active" ||
+    sessionRow.role !== "student"
+  ) {
+    return null;
+  }
+
+  return {
+    userId: sessionRow.userId,
+    email: sessionRow.email,
+    fullName: sessionRow.fullName,
+    tenantId: sessionRow.tenantId,
+    membershipId: sessionRow.membershipId,
+    tenantName: sessionRow.tenantName,
+  };
+}
+
+/**
+ * Issues a single-use 6-digit OTP so students can update or reset their password.
+ * Works both for authenticated students inside their dashboard and unauthenticated on login.
+ */
+authRouter.post("/student/password-otp/request", async (c) => {
+  const raw = await c.req.json().catch(() => ({}));
+  const parsed = StudentOtpRequestSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid OTP request payload.", parsed.error.flatten());
+  }
+
+  const db = c.get("db");
+  const authedStudent = await resolveAuthenticatedStudentFromHeader(db, c.req.header("Authorization"));
+  const targetEmail = authedStudent?.email ?? parsed.data.email?.trim().toLowerCase();
+
+  if (!targetEmail) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Please provide your registered student email.");
+  }
+
+  let studentAccount = authedStudent;
+  if (!studentAccount) {
+    const [row] = await db
+      .select({
+        userId: users.id,
+        email: users.email,
+        fullName: users.fullName,
+        userStatus: users.status,
+        tenantId: tenants.id,
+        tenantName: tenants.name,
+        tenantStatus: tenants.status,
+        membershipId: tenantMemberships.id,
+      })
+      .from(users)
+      .innerJoin(tenantMemberships, eq(tenantMemberships.userId, users.id))
+      .innerJoin(tenants, eq(tenantMemberships.tenantId, tenants.id))
+      .where(
+        and(
+          eq(users.email, targetEmail),
+          eq(tenantMemberships.role, "student"),
+          eq(tenantMemberships.status, "active")
+        )
+      )
+      .limit(1);
+
+    if (row && row.userStatus === "active" && row.tenantStatus === "active") {
+      studentAccount = {
+        userId: row.userId,
+        email: row.email,
+        fullName: row.fullName,
+        tenantId: row.tenantId,
+        membershipId: row.membershipId,
+        tenantName: row.tenantName,
+      };
+    }
+  }
+
+  if (!studentAccount) {
+    return c.json({
+      data: {
+        sent: true,
+        message: "If an active student account matches that email, a 6-digit OTP has been issued.",
+      },
+    });
+  }
+
+  const otp = generateNumericOtp(6);
+  const otpHash = await sha256Hex(`otp:${studentAccount.tenantId}:${studentAccount.userId}:${otp}`);
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${studentAccount!.tenantId}, true)`);
+    await tx
+      .delete(invitations)
+      .where(
+        and(
+          eq(invitations.tenantId, studentAccount!.tenantId),
+          eq(invitations.email, studentAccount!.email),
+          eq(invitations.role, "student_pwd_otp")
+        )
+      );
+
+    await tx.insert(invitations).values({
+      tenantId: studentAccount!.tenantId,
+      email: studentAccount!.email,
+      role: "student_pwd_otp",
+      tokenHash: otpHash,
+      metadata: {
+        purpose: "password_otp",
+        user_id: studentAccount!.userId,
+        attempts: 0,
+      },
+      expiresAt,
+      invitedBy: studentAccount!.userId,
+    });
+  });
+
+  const emailTemplate = buildStudentPasswordOtpEmail({
+    collegeName: studentAccount.tenantName,
+    studentName: studentAccount.fullName,
+    otp,
+  });
+  const delivery = await sendTrackedEmail(db, c.env, {
+    tenantId: studentAccount.tenantId,
+    to: studentAccount.email,
+    templateKey: "student.password_otp",
+    ...emailTemplate,
+  });
+
+  const includeDevOtp = c.env.APP_ENV !== "production" && delivery.status !== "sent";
+  return c.json({
+    data: {
+      sent: true,
+      email: studentAccount.email,
+      email_status: delivery.status,
+      ...(includeDevOtp ? { dev_otp: otp } : {}),
+      message:
+        delivery.status === "sent"
+          ? `A 6-digit OTP was sent to ${studentAccount.email}.`
+          : `OTP generated for ${studentAccount.email} (valid 10 minutes).`,
+    },
+  });
+});
+
+/**
+ * Verifies the 6-digit student OTP and updates the student's password.
+ */
+authRouter.post("/student/password-otp/verify", async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = StudentOtpVerifyPasswordSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid OTP verification payload.", parsed.error.flatten());
+  }
+
+  const db = c.get("db");
+  const authedStudent = await resolveAuthenticatedStudentFromHeader(db, c.req.header("Authorization"));
+  const targetEmail = authedStudent?.email ?? parsed.data.email?.trim().toLowerCase();
+  if (!targetEmail) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Student email is required.");
+  }
+
+  const now = new Date();
+  const [studentRow] = await db
+    .select({
+      userId: users.id,
+      email: users.email,
+      tenantId: tenantMemberships.tenantId,
+      membershipId: tenantMemberships.id,
+    })
+    .from(users)
+    .innerJoin(tenantMemberships, eq(tenantMemberships.userId, users.id))
+    .where(
+      and(
+        eq(users.email, targetEmail),
+        eq(tenantMemberships.role, "student"),
+        eq(tenantMemberships.status, "active")
+      )
+    )
+    .limit(1);
+
+  if (!studentRow) {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid OTP or student account.");
+  }
+
+  const candidateHash = await sha256Hex(`otp:${studentRow.tenantId}:${studentRow.userId}:${parsed.data.otp}`);
+  const nextPasswordHash = await hashPassword(parsed.data.new_password);
+
+  const outcome = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config('app.current_tenant_id', ${studentRow.tenantId}, true)`);
+
+    const [otpRecord] = await tx
+      .select()
+      .from(invitations)
+      .where(
+        and(
+          eq(invitations.tenantId, studentRow.tenantId),
+          eq(invitations.email, studentRow.email),
+          eq(invitations.role, "student_pwd_otp"),
+          isNull(invitations.acceptedAt),
+          gt(invitations.expiresAt, now)
+        )
+      )
+      .limit(1);
+
+    if (!otpRecord) {
+      return { error: "expired_or_missing" as const };
+    }
+
+    const meta = (otpRecord.metadata ?? {}) as { attempts?: number };
+    const attempts = Number(meta.attempts ?? 0);
+    if (attempts >= 5) {
+      await tx.update(invitations).set({ expiresAt: now }).where(eq(invitations.id, otpRecord.id));
+      return { error: "too_many_attempts" as const };
+    }
+
+    if (otpRecord.tokenHash !== candidateHash) {
+      const nextAttempts = attempts + 1;
+      await tx
+        .update(invitations)
+        .set({
+          metadata: { ...meta, attempts: nextAttempts },
+          ...(nextAttempts >= 5 ? { expiresAt: now } : {}),
+        })
+        .where(eq(invitations.id, otpRecord.id));
+      return { error: "invalid_otp" as const };
+    }
+
+    await tx
+      .update(users)
+      .set({
+        passwordHash: nextPasswordHash,
+        emailVerifiedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(users.id, studentRow.userId));
+
+    await tx.update(invitations).set({ acceptedAt: now }).where(eq(invitations.id, otpRecord.id));
+
+    await recordTenantAudit(tx, {
+      tenantId: studentRow.tenantId,
+      actor: {
+        userId: studentRow.userId,
+        email: studentRow.email,
+        role: "student",
+        tenantId: studentRow.tenantId,
+        membershipId: studentRow.membershipId,
+        isPrimaryOwner: false,
+      },
+      action: "student.password_updated_via_otp",
+      resourceType: "user",
+      resourceId: studentRow.userId,
+      requestId: c.get("requestId"),
+    });
+
+    return { error: null };
+  });
+
+  if (outcome.error === "expired_or_missing") {
+    return jsonError(c, 400, API_ERROR_CODES.VALIDATION_ERROR, "OTP has expired or was not requested. Request a new OTP.");
+  }
+  if (outcome.error === "too_many_attempts") {
+    return jsonError(c, 429, API_ERROR_CODES.VALIDATION_ERROR, "Too many invalid attempts. Request a new OTP.");
+  }
+  if (outcome.error === "invalid_otp") {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid 6-digit OTP code.");
+  }
+
+  return c.json({ data: { updated: true } });
 });

@@ -55,10 +55,24 @@ interface ParsedCsvRow {
   active_backlogs: number;
 }
 
+interface StudentCredentialRow {
+  roll_number: string;
+  full_name: string;
+  email: string;
+  initial_password: string;
+}
+
 interface CsvImportReport {
   created_count: number;
   skipped_count: number;
-  results: Array<{ roll_number: string; email: string; status: "created" | "skipped"; reason?: string }>;
+  results: Array<{
+    roll_number: string;
+    full_name?: string;
+    email: string;
+    initial_password?: string;
+    status: "created" | "skipped";
+    reason?: string;
+  }>;
 }
 
 function parseStudentCsv(rawText: string): ParsedCsvRow[] {
@@ -97,6 +111,11 @@ export function StudentsPage() {
   const [deptId, setDeptId] = useState("");
   const [batchId, setBatchId] = useState("");
   const [studentEmail, setStudentEmail] = useState("");
+  const [initialPasswordInput, setInitialPasswordInput] = useState("");
+  const [createdCredentials, setCreatedCredentials] = useState<StudentCredentialRow | null>(null);
+  const [quickDeptCode, setQuickDeptCode] = useState("");
+  const [quickDeptName, setQuickDeptName] = useState("");
+  const [quickBatchYear, setQuickBatchYear] = useState(String(new Date().getFullYear() + 1));
   const studentEmailCheck = useEmailAvailability(studentEmail, tab === "add");
   const [editTarget, setEditTarget] = useState<{ id: string; name: string; cgpa: string; backlogs: string } | null>(null);
 
@@ -121,7 +140,14 @@ export function StudentsPage() {
     dry_run: boolean;
     created_or_valid_count: number;
     skipped_count: number;
-    results: Array<{ roll_number: string; email: string; status: string; reason?: string }>;
+    results: Array<{
+      roll_number: string;
+      full_name?: string;
+      email: string;
+      initial_password?: string;
+      status: string;
+      reason?: string;
+    }>;
   } | null>(null);
 
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
@@ -150,6 +176,62 @@ export function StudentsPage() {
     load();
   }, [load]);
 
+  function generateUiPassword() {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#";
+    const arr = new Uint8Array(10);
+    crypto.getRandomValues(arr);
+    let pass = "";
+    for (let i = 0; i < arr.length; i++) {
+      pass += chars[arr[i]! % chars.length];
+    }
+    setInitialPasswordInput(pass);
+  }
+
+  async function handleQuickAddDepartment() {
+    if (!quickDeptCode.trim() || !quickDeptName.trim() || busy) return;
+    setBusy("quick-dept");
+    try {
+      const res = await apiRequest<{ data: { department: { id: string; code: string; name: string } } }>(
+        "/api/v1/org/departments",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            code: quickDeptCode.trim().toUpperCase(),
+            name: quickDeptName.trim(),
+          }),
+        }
+      );
+      setDeptId(res.data.department.id);
+      setQuickDeptCode("");
+      setQuickDeptName("");
+      showNotice(`Department ${res.data.department.code} added and selected.`);
+      load();
+    } catch (err) {
+      showError(err, "Failed to add department.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleQuickAddBatch() {
+    const gradYear = Number.parseInt(quickBatchYear, 10);
+    if (!gradYear || busy) return;
+    setBusy("quick-batch");
+    try {
+      const res = await apiRequest<{ data: { id: string; label: string } }>("/api/v1/org/batches", {
+        method: "POST",
+        body: JSON.stringify({ graduation_year: gradYear }),
+      });
+      setBatchId(res.data.id);
+      showNotice(`Batch ${res.data.label} created and selected.`);
+      load();
+    } catch (err) {
+      showError(err, "Failed to create graduation batch.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function handleCreate(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
@@ -163,36 +245,49 @@ export function StudentsPage() {
     try {
       const res = await apiRequest<{
         data: {
-          activation_path: string | null;
-          email_delivery: { status: string; error: string | null } | null;
+          initial_credentials: StudentCredentialRow;
         };
       }>("/api/v1/students", {
         method: "POST",
         body: JSON.stringify({
-          roll_number: String(fd.get("roll_number")),
+          roll_number: String(fd.get("roll_number") || "").trim() || undefined,
           full_name: String(fd.get("full_name")),
           email: String(fd.get("email")),
-          department_id: deptId,
-          batch_id: batchId,
-          current_cgpa: Number(fd.get("current_cgpa")),
-          active_backlogs: Number(fd.get("active_backlogs")),
+          initial_password: initialPasswordInput.trim() || undefined,
+          department_id: deptId || undefined,
+          batch_id: batchId || undefined,
+          current_cgpa: Number(fd.get("current_cgpa") || 0),
+          active_backlogs: Number(fd.get("active_backlogs") || 0),
         }),
       });
-      if (res.data.activation_path) {
-        const mailNote =
-          res.data.email_delivery?.status === "sent"
-            ? "Activation email sent to student."
-            : `Email ${res.data.email_delivery?.status ?? "skipped"}.`;
-        showNotice(`Student added. ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`);
-      } else {
-        showNotice("Student added.");
-      }
+      setCreatedCredentials(res.data.initial_credentials);
+      showNotice(
+        `Student account created for ${res.data.initial_credentials.full_name} (${res.data.initial_credentials.email}). Initial password ready below.`
+      );
       form.reset();
       setStudentEmail("");
+      setInitialPasswordInput("");
       load();
       setTab("directory");
     } catch (err) {
       showError(err, "Failed to add student.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleResetInitialPassword(studentId: string) {
+    if (busy) return;
+    setBusy(`reset-pwd-${studentId}`);
+    try {
+      const res = await apiRequest<{ data: StudentCredentialRow }>(
+        `/api/v1/students/${studentId}/reset-initial-password`,
+        { method: "POST" }
+      );
+      setCreatedCredentials(res.data);
+      showNotice(`Generated a new initial password for ${res.data.full_name} (${res.data.email}).`);
+    } catch (err) {
+      showError(err, "Failed to generate initial password.");
     } finally {
       setBusy(null);
     }
@@ -215,23 +310,6 @@ export function StudentsPage() {
       load();
     } catch (err) {
       showError(err, "Failed to update academics.");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function handleResendInvite(studentId: string, email: string) {
-    if (busy) return;
-    setBusy(`resend-${studentId}`);
-    try {
-      const res = await apiRequest<{ data: { activation_path: string; email_delivery: { status: string } } }>(
-        `/api/v1/students/${studentId}/resend-invite`,
-        { method: "POST" }
-      );
-      const mailNote = res.data.email_delivery.status === "sent" ? "Setup email sent." : `Email ${res.data.email_delivery.status}.`;
-      showNotice(`${email}: ${mailNote} Link: ${window.location.origin}${res.data.activation_path}`);
-    } catch (err) {
-      showError(err, "Failed to resend student invitation.");
     } finally {
       setBusy(null);
     }
@@ -387,6 +465,75 @@ export function StudentsPage() {
 
       <FeedbackBanners error={error} notice={notice} />
 
+      {createdCredentials && (
+        <Card className="p-4 mb-5 border-emerald-200 bg-emerald-50/70 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold text-emerald-950">
+                Initial Login Credentials Ready — {createdCredentials.full_name}
+              </div>
+              <p className="text-xs text-emerald-800">
+                Share these credentials directly with the student (no email invite required). They can complete remaining profile details and change their password via OTP inside their dashboard.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  const text = `CampusSphere Student Login\nName: ${createdCredentials.full_name}\nRoll No: ${createdCredentials.roll_number}\nEmail: ${createdCredentials.email}\nInitial Password: ${createdCredentials.initial_password}`;
+                  void navigator.clipboard?.writeText(text);
+                  showNotice(`Copied login credentials for ${createdCredentials.email}.`);
+                }}
+              >
+                Copy Credentials
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() =>
+                  downloadCsv(
+                    `student-${createdCredentials.roll_number}-credentials.csv`,
+                    ["Roll Number", "Full Name", "Email", "Initial Password"],
+                    [
+                      [
+                        createdCredentials.roll_number,
+                        createdCredentials.full_name,
+                        createdCredentials.email,
+                        createdCredentials.initial_password,
+                      ],
+                    ]
+                  )
+                }
+              >
+                Download CSV
+              </Button>
+              <button
+                type="button"
+                onClick={() => setCreatedCredentials(null)}
+                className="text-xs font-medium text-emerald-900 hover:underline px-2 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded bg-white border border-emerald-200 px-3 py-2 text-xs">
+            <div>
+              <span className="text-slate-500">Email:</span>{" "}
+              <span className="font-mono font-medium text-slate-900">{createdCredentials.email}</span>
+            </div>
+            <div>
+              <span className="text-slate-500">Roll No:</span>{" "}
+              <span className="font-mono font-medium text-slate-900">{createdCredentials.roll_number}</span>
+            </div>
+            <div>
+              <span className="text-slate-500">Initial Password:</span>{" "}
+              <span className="font-mono font-semibold text-slate-900">{createdCredentials.initial_password}</span>
+            </div>
+          </div>
+        </Card>
+      )}
+
       <Tabs
         activeId={tab}
         onChange={setTab}
@@ -525,7 +672,6 @@ export function StudentsPage() {
                           <Badge tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
                             {formatLabel(s.placementStatus)}
                           </Badge>
-                          {!s.isActivated && <Badge tone="warn">Pending Setup</Badge>}
                           {s.primaryResumeFileId && (
                             <button
                               type="button"
@@ -552,16 +698,14 @@ export function StudentsPage() {
                         >
                           Edit Academics
                         </button>
-                        {!s.isActivated && (
-                          <button
-                            type="button"
-                            disabled={busy !== null}
-                            onClick={() => handleResendInvite(s.id, s.email)}
-                            className="text-xs font-medium text-slate-700 hover:underline cursor-pointer disabled:opacity-50"
-                          >
-                            {busy === `resend-${s.id}` ? "Sending..." : "Resend Invite"}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => handleResetInitialPassword(s.id)}
+                          className="text-xs font-medium text-slate-700 hover:underline cursor-pointer disabled:opacity-50"
+                        >
+                          {busy === `reset-pwd-${s.id}` ? "Generating..." : "New Password"}
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -576,84 +720,146 @@ export function StudentsPage() {
         <Card className="p-6 max-w-xl">
           <h2 className="text-base font-semibold text-slate-900 mb-1">Add Single Student</h2>
           <p className="text-sm text-slate-500 mb-4">
-            Creates a student record and sends them an email link to set their own password.
+            Create a student account immediately with initial Name, Email, and Password — no activation email sent. Students fill remaining details and update their password via OTP in their dashboard.
           </p>
           <form onSubmit={handleCreate} autoComplete="off" className="space-y-3.5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <FieldLabel>Roll Number</FieldLabel>
-                <Input name="roll_number" required autoComplete="off" placeholder="23CSE001" />
-              </div>
-              <div>
-                <FieldLabel>Full Name</FieldLabel>
+                <FieldLabel>Full Name *</FieldLabel>
                 <Input name="full_name" required autoComplete="off" placeholder="Aarav Sharma" />
               </div>
-            </div>
-            <div>
-              <FieldLabel>Institutional Email</FieldLabel>
-              <Input
-                name="email"
-                type="email"
-                required
-                autoComplete="off"
-                value={studentEmail}
-                onChange={(e) => setStudentEmail(e.target.value)}
-                placeholder="aarav@college.edu.in"
-              />
-              {studentEmailCheck.checking && (
-                <p className="text-xs text-slate-500 mt-1">Checking email availability...</p>
-              )}
-              {studentEmailCheck.conflictMessage && (
-                <p className="text-xs text-rose-700 font-medium mt-1">{studentEmailCheck.conflictMessage}</p>
-              )}
+              <div>
+                <FieldLabel>Roll Number (optional)</FieldLabel>
+                <Input name="roll_number" autoComplete="off" placeholder="23CSE001 or auto-assign" />
+              </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <FieldLabel>Department</FieldLabel>
-                <select
+                <FieldLabel>Institutional Email *</FieldLabel>
+                <Input
+                  name="email"
+                  type="email"
                   required
-                  value={deptId}
-                  onChange={(e) => setDeptId(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                >
-                  <option value="">Select department...</option>
-                  {departments.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.code} — {d.name}
-                    </option>
-                  ))}
-                </select>
+                  autoComplete="off"
+                  value={studentEmail}
+                  onChange={(e) => setStudentEmail(e.target.value)}
+                  placeholder="aarav@college.edu.in"
+                />
+                {studentEmailCheck.checking && (
+                  <p className="text-xs text-slate-500 mt-1">Checking email availability...</p>
+                )}
+                {studentEmailCheck.conflictMessage && (
+                  <p className="text-xs text-rose-700 font-medium mt-1">{studentEmailCheck.conflictMessage}</p>
+                )}
               </div>
               <div>
+                <FieldLabel>Initial Password (auto-generated if blank)</FieldLabel>
+                <div className="flex gap-1.5">
+                  <Input
+                    name="initial_password"
+                    type="text"
+                    minLength={8}
+                    autoComplete="off"
+                    value={initialPasswordInput}
+                    onChange={(e) => setInitialPasswordInput(e.target.value)}
+                    placeholder="Auto-generated on save"
+                  />
+                  <Button type="button" variant="secondary" onClick={generateUiPassword}>
+                    Generate
+                  </Button>
+                </div>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <FieldLabel>Department</FieldLabel>
+                {departments.length > 0 ? (
+                  <select
+                    required
+                    value={deptId}
+                    onChange={(e) => setDeptId(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                  >
+                    <option value="">Select department...</option>
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-2">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <Input
+                        value={quickDeptCode}
+                        onChange={(e) => setQuickDeptCode(e.target.value)}
+                        placeholder="CSE"
+                      />
+                      <div className="col-span-2">
+                        <Input
+                          value={quickDeptName}
+                          onChange={(e) => setQuickDeptName(e.target.value)}
+                          placeholder="Computer Science"
+                        />
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busy !== null}
+                      onClick={handleQuickAddDepartment}
+                    >
+                      {busy === "quick-dept" ? "Adding..." : "+ Quick-Add Department"}
+                    </Button>
+                  </div>
+                )}
+              </div>
+              <div className="space-y-1.5">
                 <FieldLabel>Graduation Batch</FieldLabel>
-                <select
-                  required
-                  value={batchId}
-                  onChange={(e) => setBatchId(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                >
-                  <option value="">Select batch...</option>
-                  {batches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.label}
-                      {b.graduationYear ? ` — ${formatBatchStanding(b.graduationYear)}` : ""}
-                    </option>
-                  ))}
-                </select>
+                {batches.length > 0 ? (
+                  <select
+                    required
+                    value={batchId}
+                    onChange={(e) => setBatchId(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                  >
+                    <option value="">Select batch...</option>
+                    {batches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.label}
+                        {b.graduationYear ? ` — ${formatBatchStanding(b.graduationYear)}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="p-2.5 rounded border border-slate-200 bg-slate-50 flex items-center gap-2">
+                    <Input
+                      type="number"
+                      min="2020"
+                      max="2040"
+                      value={quickBatchYear}
+                      onChange={(e) => setQuickBatchYear(e.target.value)}
+                      placeholder="2027"
+                    />
+                    <Button type="button" variant="secondary" disabled={busy !== null} onClick={handleQuickAddBatch}>
+                      {busy === "quick-batch" ? "Adding..." : "+ Quick-Add Batch"}
+                    </Button>
+                  </div>
+                )}
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <FieldLabel>CGPA</FieldLabel>
-                <Input name="current_cgpa" type="number" step="0.01" min="0" max="10" defaultValue="8.00" />
+                <FieldLabel>Initial CGPA (optional)</FieldLabel>
+                <Input name="current_cgpa" type="number" step="0.01" min="0" max="10" defaultValue="0.00" />
               </div>
               <div>
-                <FieldLabel>Active Backlogs</FieldLabel>
+                <FieldLabel>Active Backlogs (optional)</FieldLabel>
                 <Input name="active_backlogs" type="number" min="0" max="20" defaultValue="0" />
               </div>
             </div>
             <Button type="submit" disabled={busy !== null || studentEmailCheck.isBlocked}>
-              {busy === "add" ? "Adding & Sending Email..." : "Add & Send Invite"}
+              {busy === "add" ? "Creating Account..." : "Create Student Account"}
             </Button>
           </form>
         </Card>
@@ -766,17 +972,43 @@ export function StudentsPage() {
 
               {csvReport && (
                 <div className="border border-slate-200 rounded-md p-4 bg-slate-50 space-y-2">
-                  <div className="text-sm font-semibold text-slate-900">
-                    Import Summary: {csvReport.created_count} created, {csvReport.skipped_count} skipped
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-semibold text-slate-900">
+                      Import Summary: {csvReport.created_count} created, {csvReport.skipped_count} skipped
+                    </div>
+                    {csvReport.created_count > 0 && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() =>
+                          downloadCsv(
+                            "imported-student-credentials.csv",
+                            ["Roll Number", "Full Name", "Email", "Initial Password"],
+                            csvReport.results
+                              .filter((r) => r.status === "created" && r.initial_password)
+                              .map((r) => [
+                                r.roll_number,
+                                r.full_name ?? "",
+                                r.email,
+                                r.initial_password ?? "",
+                              ])
+                          )
+                        }
+                      >
+                        Download Credentials CSV
+                      </Button>
+                    )}
                   </div>
                   <div className="max-h-40 overflow-y-auto text-xs space-y-1">
                     {csvReport.results.map((r, i) => (
-                      <div key={i} className="flex justify-between">
+                      <div key={i} className="flex justify-between gap-2">
                         <span>
                           {r.roll_number} ({r.email})
                         </span>
                         <span className={r.status === "created" ? "text-emerald-700 font-medium" : "text-rose-700"}>
-                          {r.status === "created" ? "Created" : `Skipped: ${r.reason}`}
+                          {r.status === "created"
+                            ? `Created${r.initial_password ? ` • Pass: ${r.initial_password}` : ""}`
+                            : `Skipped: ${r.reason}`}
                         </span>
                       </div>
                     ))}
@@ -872,10 +1104,34 @@ export function StudentsPage() {
               )}
 
               {gsheetReport && (
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md text-xs space-y-1">
-                  <div className="font-semibold text-slate-900">
-                    {gsheetReport.dry_run ? "Dry Run" : "Committed"}: {gsheetReport.created_or_valid_count} valid/created,{" "}
-                    {gsheetReport.skipped_count} skipped
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md text-xs space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-slate-900">
+                      {gsheetReport.dry_run ? "Dry Run" : "Committed"}: {gsheetReport.created_or_valid_count} valid/created,{" "}
+                      {gsheetReport.skipped_count} skipped
+                    </div>
+                    {!gsheetReport.dry_run && gsheetReport.created_or_valid_count > 0 && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() =>
+                          downloadCsv(
+                            "gsheet-student-credentials.csv",
+                            ["Roll Number", "Full Name", "Email", "Initial Password"],
+                            gsheetReport.results
+                              .filter((r) => r.status === "created" && r.initial_password)
+                              .map((r) => [
+                                r.roll_number,
+                                r.full_name ?? "",
+                                r.email,
+                                r.initial_password ?? "",
+                              ])
+                          )
+                        }
+                      >
+                        Download Credentials CSV
+                      </Button>
+                    )}
                   </div>
                   {gsheetReport.results
                     .filter((r) => r.status === "skipped")

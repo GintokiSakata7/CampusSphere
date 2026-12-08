@@ -2,11 +2,14 @@ import {
   applicationStageHistory,
   applications,
   batches,
+  branches,
   departments,
   driveEligibilityRules,
+  driveGoogleFormLinks,
   driveStages,
   drives,
   eligibilityOverrides,
+  googleFormResponseReceipts,
   recruiterDriveAssignments,
   recruiters,
   studentAcademicRecords,
@@ -16,6 +19,7 @@ import {
 } from "@campusbridge/db";
 import {
   API_ERROR_CODES,
+  ApplicationUpdateSchema,
   ApplyToDriveSchema,
   ConfirmExternalFormSchema,
   StageAdvanceSchema,
@@ -147,11 +151,16 @@ applicationsRouter.post("/drives/:driveId/apply", requirePermission("application
 
     for (const field of schemaFields) {
       const val = bodyInput.custom_answers[field.key];
+      const hasMultiOptions = field.type === "checkbox" && (field.options?.length ?? 0) > 1;
       const isEmpty =
         val === undefined ||
         val === null ||
         (typeof val === "string" && val.trim() === "") ||
-        (field.type === "checkbox" && field.required && val !== true);
+        (field.type === "checkbox" &&
+          field.required &&
+          (hasMultiOptions
+            ? !(typeof val === "string" && val.trim().length > 0)
+            : val !== true && !(typeof val === "string" && val.trim().length > 0)));
       if (field.required && isEmpty) {
         missingRequired.push(field.label);
       } else if (val !== undefined && val !== null) {
@@ -161,6 +170,13 @@ applicationsRouter.post("/drives/:driveId/apply", requirePermission("application
 
     if (missingRequired.length > 0) {
       return { error: "missing_answers" as const, fields: missingRequired };
+    }
+
+    if (bodyInput.phone?.trim()) {
+      await tx
+        .update(users)
+        .set({ phone: bodyInput.phone.trim(), updatedAt: new Date() })
+        .where(eq(users.id, actor.userId));
     }
 
     const [firstStage] = await tx
@@ -421,11 +437,14 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
         departmentCode: departments.code,
         departmentName: departments.name,
         branchId: studentProfiles.branchId,
+        branchCode: branches.code,
         batchId: studentProfiles.batchId,
         batchLabel: batches.label,
         classSection: studentProfiles.classSection,
         fullName: users.fullName,
         email: users.email,
+        phone: users.phone,
+        studentCustomAttributes: studentProfiles.customAttributes,
         currentCgpa: studentAcademicRecords.currentCgpa,
         activeBacklogs: studentAcademicRecords.activeBacklogs,
       })
@@ -434,18 +453,36 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
       .innerJoin(users, eq(studentProfiles.userId, users.id))
       .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
       .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
+      .leftJoin(branches, eq(studentProfiles.branchId, branches.id))
       .leftJoin(batches, eq(studentProfiles.batchId, batches.id))
       .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.driveId, driveId)))
       .orderBy(desc(applications.appliedAt));
+
+    const formReceipts = await tx
+      .select({ applicationId: googleFormResponseReceipts.applicationId })
+      .from(googleFormResponseReceipts)
+      .innerJoin(driveGoogleFormLinks, eq(googleFormResponseReceipts.formLinkId, driveGoogleFormLinks.id))
+      .where(and(eq(googleFormResponseReceipts.tenantId, actor.tenantId!), eq(driveGoogleFormLinks.driveId, driveId)));
+    const formImportedAppIds = new Set(
+      formReceipts.map((fr) => fr.applicationId).filter((id): id is string => Boolean(id))
+    );
 
     const scopes = c.get("coordinatorScopes") ?? [];
     const scoped =
       actor.role === "coordinator" ? rows.filter((r) => isStudentInCoordinatorScopes(r, scopes)) : rows;
 
-    const applicants = scoped.map((r) => ({
-      ...r,
-      current_stage_name: r.currentStageId ? stageMap.get(r.currentStageId)?.stageName ?? null : null,
-    }));
+    const applicants = scoped.map((r) => {
+      const customAttrs =
+        r.studentCustomAttributes && typeof r.studentCustomAttributes === "object"
+          ? (r.studentCustomAttributes as Record<string, unknown>)
+          : {};
+      return {
+        ...r,
+        photoFileId: typeof customAttrs.photo_file_id === "string" ? customAttrs.photo_file_id : null,
+        submission_source: formImportedAppIds.has(r.applicationId) ? ("google_form" as const) : ("app" as const),
+        current_stage_name: r.currentStageId ? stageMap.get(r.currentStageId)?.stageName ?? null : null,
+      };
+    });
 
     // Staff (TPO & scoped Coordinators) can also see eligible-but-not-registered and ineligible cohort breakdowns.
     // External recruiters MUST NEVER see unapplied students.
@@ -666,4 +703,70 @@ applicationsRouter.post("/drives/:driveId/stages/advance", async (c) => {
   }
 
   return c.json({ data: { updated_count: result.updated_count, status: result.next_status } });
+});
+
+applicationsRouter.patch("/:applicationId", requirePermission("drives:manage"), async (c) => {
+  const applicationId = c.req.param("applicationId");
+  const raw = await c.req.json().catch(() => null);
+  const parsed = ApplicationUpdateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid application update payload.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const input = parsed.data;
+
+  const updated = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(applications)
+      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.id, applicationId)))
+      .limit(1);
+    if (!existing) return null;
+
+    const nextConfirmedAt =
+      input.external_confirmed === undefined
+        ? existing.externalConfirmedAt
+        : input.external_confirmed
+          ? existing.externalConfirmedAt ?? new Date()
+          : null;
+
+    const [row] = await tx
+      .update(applications)
+      .set({
+        ...(input.custom_answers !== undefined ? { customAnswers: input.custom_answers } : {}),
+        ...(input.external_confirmed !== undefined ? { externalConfirmedAt: nextConfirmedAt } : {}),
+        ...(input.external_confirmation_ref !== undefined
+          ? { externalConfirmationRef: input.external_confirmation_ref || null }
+          : {}),
+      })
+      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.id, applicationId)))
+      .returning();
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "application.updated",
+      resourceType: "application",
+      resourceId: applicationId,
+      prevState: {
+        externalConfirmedAt: existing.externalConfirmedAt,
+        externalConfirmationRef: existing.externalConfirmationRef,
+      },
+      newState: {
+        externalConfirmedAt: row!.externalConfirmedAt,
+        externalConfirmationRef: row!.externalConfirmationRef,
+      },
+      requestId: c.get("requestId"),
+    });
+
+    return row!;
+  });
+
+  if (!updated) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Application not found in this institution.");
+  }
+
+  return c.json({ data: updated });
 });

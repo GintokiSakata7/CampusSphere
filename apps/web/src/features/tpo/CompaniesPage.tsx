@@ -66,6 +66,14 @@ export function CompaniesPage() {
   const recruiterEmailCheck = useEmailAvailability(recruiterEmail, tab === "invite-recruiter");
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
+  // Inline Edit Company state
+  const [editingCompanyId, setEditingCompanyId] = useState<string | null>(null);
+  const [editCompName, setEditCompName] = useState("");
+  const [editCompSector, setEditCompSector] = useState("");
+  const [editCompTier, setEditCompTier] = useState("Product");
+  const [editCompWebsite, setEditCompWebsite] = useState("");
+  const [editCompNotes, setEditCompNotes] = useState("");
+
   const load = useCallback(() => {
     Promise.all([
       apiRequest<{ data: CompanyRow[] }>("/api/v1/companies"),
@@ -116,6 +124,40 @@ export function CompaniesPage() {
       setTab("overview");
     } catch (err) {
       showError(err, "Failed to save company.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function startEditCompany(c: CompanyRow) {
+    setEditingCompanyId(c.id);
+    setEditCompName(c.name);
+    setEditCompSector(c.sector ?? "");
+    setEditCompTier(c.tier || "Product");
+    setEditCompWebsite(c.website ?? "");
+    setEditCompNotes(c.notes ?? "");
+  }
+
+  async function handleSaveEditCompany(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !editingCompanyId) return;
+    setBusy("edit-company");
+    try {
+      await apiRequest(`/api/v1/companies/${editingCompanyId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: editCompName.trim(),
+          sector: editCompSector.trim(),
+          tier: editCompTier,
+          website: editCompWebsite.trim(),
+          notes: editCompNotes.trim(),
+        }),
+      });
+      showNotice(`Updated "${editCompName.trim()}".`);
+      setEditingCompanyId(null);
+      load();
+    } catch (err) {
+      showError(err, "Failed to update company.");
     } finally {
       setBusy(null);
     }
@@ -313,6 +355,15 @@ export function CompaniesPage() {
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="secondary"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        editingCompanyId === selectedCompany.id ? setEditingCompanyId(null) : startEditCompany(selectedCompany)
+                      }
+                    >
+                      {editingCompanyId === selectedCompany.id ? "Close Editor" : "Edit Company"}
+                    </Button>
                     <Link
                       to={`/tpo/drives?newForCompany=${selectedCompany.id}`}
                       className="inline-flex items-center px-3 py-1.5 rounded-md text-xs font-medium bg-slate-900 text-white hover:bg-slate-800"
@@ -331,6 +382,55 @@ export function CompaniesPage() {
                     </Button>
                   </div>
                 </div>
+
+                {editingCompanyId === selectedCompany.id && (
+                  <form onSubmit={handleSaveEditCompany} className="p-4 rounded-md bg-slate-50 border border-slate-300 space-y-3">
+                    <div className="text-xs font-semibold text-slate-900">Edit Company Details</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="sm:col-span-2">
+                        <FieldLabel>Company Name</FieldLabel>
+                        <Input required value={editCompName} onChange={(e) => setEditCompName(e.target.value)} />
+                      </div>
+                      <div>
+                        <FieldLabel>Tier</FieldLabel>
+                        <select
+                          value={editCompTier}
+                          onChange={(e) => setEditCompTier(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                        >
+                          <option value="Product">Product</option>
+                          <option value="IT Services">IT Services</option>
+                          <option value="Core">Core</option>
+                          <option value="Startup">Startup</option>
+                          <option value="Analytics">Analytics</option>
+                          <option value="PSU">PSU</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <FieldLabel>Sector</FieldLabel>
+                        <Input value={editCompSector} onChange={(e) => setEditCompSector(e.target.value)} />
+                      </div>
+                      <div>
+                        <FieldLabel>Website</FieldLabel>
+                        <Input type="url" value={editCompWebsite} onChange={(e) => setEditCompWebsite(e.target.value)} />
+                      </div>
+                    </div>
+                    <div>
+                      <FieldLabel>Notes</FieldLabel>
+                      <Input value={editCompNotes} onChange={(e) => setEditCompNotes(e.target.value)} />
+                    </div>
+                    <div className="flex gap-2">
+                      <Button type="submit" disabled={busy !== null}>
+                        {busy === "edit-company" ? "Saving..." : "Save Company"}
+                      </Button>
+                      <Button type="button" variant="secondary" onClick={() => setEditingCompanyId(null)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </form>
+                )}
 
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                   <div className="lg:col-span-2 space-y-2">

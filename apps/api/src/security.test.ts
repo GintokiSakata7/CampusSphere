@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AnnouncementCreateSchema,
+  AssignRecruiterDriveSchema,
   ConfirmOffersSchema,
   CsvStudentImportSchema,
   DriveCreateSchema,
@@ -456,5 +457,36 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
         ],
       }).success
     ).toBe(true);
+
+    expect(
+      DriveCreateSchema.safeParse({
+        company_name: "Acme Cloud Systems",
+        company_tier: "Product",
+        title: "SDE Intern",
+        recruiter_invite: {
+          full_name: "Rohan Kulkarni",
+          email: "rohan@acme.com",
+          designation: "Campus Lead",
+        },
+      }).success
+    ).toBe(true);
+
+    expect(DriveCreateSchema.safeParse({ title: "Missing Company Drive" }).success).toBe(false);
+
+    expect(
+      InviteRecruiterSchema.safeParse({
+        company_name: "Zeta Systems",
+        full_name: "Ananya",
+        email: "ananya@zeta.tech",
+      }).success
+    ).toBe(true);
+
+    expect(
+      AssignRecruiterDriveSchema.safeParse({
+        recruiter_invite: { full_name: "Kiran", email: "kiran@zeta.tech" },
+      }).success
+    ).toBe(true);
+
+    expect(AssignRecruiterDriveSchema.safeParse({ can_update_stages: true }).success).toBe(false);
   });
 });

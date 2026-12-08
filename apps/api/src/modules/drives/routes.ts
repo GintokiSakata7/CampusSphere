@@ -39,6 +39,7 @@ import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
+import { dispatchRecruiterInviteEmail, prepareRecruiterInvitation, resolveOrCreateCompany } from "../companies/service.js";
 import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
 import { buildDrivePublishedEmail } from "../notifications/templates.js";
 import { evaluateDriveCohort, materializeDriveEligibility } from "./service.js";
@@ -167,14 +168,25 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
     return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Maximum CTC must be greater than or equal to minimum CTC.");
   }
 
+  if ((input.recruiter_id || input.recruiter_invite) && !hasPermission(actor, "recruiters:authorize")) {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not permitted to authorize or assign recruiters.");
+  }
+  if (!input.company_id && input.company_name && !hasPermission(actor, "companies:manage")) {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not permitted to register a new company.");
+  }
+
   const stageInputs = input.stages && input.stages.length > 0 ? input.stages : DEFAULT_STAGES;
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const [comp] = await tx
-      .select({ id: companies.id })
-      .from(companies)
-      .where(and(eq(companies.tenantId, actor.tenantId!), eq(companies.id, input.company_id)))
-      .limit(1);
+    const comp = await resolveOrCreateCompany(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      companyId: input.company_id,
+      companyName: input.company_name,
+      companySector: input.company_sector,
+      companyTier: input.company_tier,
+      requestId: c.get("requestId"),
+    });
 
     const resolvedAcadYearId = await resolveTenantAcademicYearId(tx, actor.tenantId!, {
       explicitYearId: input.academic_year_id,
@@ -214,7 +226,7 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
       .insert(drives)
       .values({
         tenantId: actor.tenantId!,
-        companyId: input.company_id,
+        companyId: comp.id,
         academicYearId: resolvedAcadYearId,
         title: input.title,
         jobType: input.job_type,
@@ -269,11 +281,56 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
       action: "drive.created",
       resourceType: "drive",
       resourceId: drive!.id,
-      newState: { title: input.title, minCgpa: input.min_cgpa, stageCount: stages.length },
+      newState: { title: input.title, companyId: comp.id, minCgpa: input.min_cgpa, stageCount: stages.length },
       requestId: c.get("requestId"),
     });
 
-    return { error: null, drive: drive!, stages };
+    if (input.recruiter_id) {
+      const [rec] = await tx
+        .select({ id: recruiters.id })
+        .from(recruiters)
+        .where(and(eq(recruiters.tenantId, actor.tenantId!), eq(recruiters.id, input.recruiter_id)))
+        .limit(1);
+      if (rec) {
+        await tx
+          .insert(recruiterDriveAssignments)
+          .values({
+            tenantId: actor.tenantId!,
+            recruiterId: rec.id,
+            driveId: drive!.id,
+            canUpdateStages: true,
+            canScheduleInterviews: true,
+            canExportApplicants: false,
+          })
+          .onConflictDoNothing();
+      }
+    }
+
+    let preparedInvite: Awaited<ReturnType<typeof prepareRecruiterInvitation>> | null = null;
+    if (input.recruiter_invite) {
+      preparedInvite = await prepareRecruiterInvitation(tx, {
+        tenantId: actor.tenantId!,
+        actor,
+        companyId: comp.id,
+        companyName: comp.name,
+        email: input.recruiter_invite.email,
+        fullName: input.recruiter_invite.full_name,
+        designation: input.recruiter_invite.designation,
+        autoAssignDriveIds: [drive!.id],
+        requestId: c.get("requestId"),
+      });
+      if (preparedInvite.error === "email_exists") {
+        throw new Error(`EMAIL_CONFLICT:${preparedInvite.message}`);
+      }
+    }
+
+    return { error: null, company: comp, drive: drive!, stages, preparedInvite };
+  }).catch((err: unknown) => {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg.startsWith("EMAIL_CONFLICT:")) {
+      return { error: "email_exists" as const, message: msg.slice("EMAIL_CONFLICT:".length) };
+    }
+    throw err;
   });
 
   if (created.error === "not_found") {
@@ -287,8 +344,38 @@ drivesRouter.post("/", requirePermission("drives:manage"), async (c) => {
       "One or more allowed departments or graduation batches do not belong to this institution."
     );
   }
+  if (created.error === "email_exists") {
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, created.message);
+  }
 
-  return c.json({ data: { drive: created.drive, stages: created.stages } }, 201);
+  let inviteResult: { activation_path: string; email_delivery: unknown } | null = null;
+  if (created.preparedInvite && !created.preparedInvite.error && input.recruiter_invite) {
+    const dispatched = await dispatchRecruiterInviteEmail(db, c.env, {
+      tenantId: actor.tenantId!,
+      email: input.recruiter_invite.email,
+      recruiterName: input.recruiter_invite.full_name,
+      companyName: created.preparedInvite.companyName,
+      collegeName: created.preparedInvite.collegeName,
+      inviterName: created.preparedInvite.inviterName,
+      rawToken: created.preparedInvite.rawToken,
+    });
+    inviteResult = {
+      activation_path: dispatched.activationPath,
+      email_delivery: dispatched.emailDelivery,
+    };
+  }
+
+  return c.json(
+    {
+      data: {
+        company: created.company,
+        drive: created.drive,
+        stages: created.stages,
+        recruiter_invite: inviteResult,
+      },
+    },
+    201
+  );
 });
 
 drivesRouter.post("/:id/recruiters", requirePermission("recruiters:authorize"), async (c) => {
@@ -303,25 +390,47 @@ drivesRouter.post("/:id/recruiters", requirePermission("recruiters:authorize"), 
   const db = c.get("db");
   const input = parsed.data;
 
-  const assignment = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const [drive] = await tx
-      .select({ id: drives.id })
+  const outcome = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [driveRow] = await tx
+      .select({ id: drives.id, companyId: drives.companyId, companyName: companies.name })
       .from(drives)
+      .innerJoin(companies, eq(drives.companyId, companies.id))
       .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
       .limit(1);
+
+    if (!driveRow) return { error: "not_found" as const };
+
+    if (input.recruiter_invite) {
+      const prepared = await prepareRecruiterInvitation(tx, {
+        tenantId: actor.tenantId!,
+        actor,
+        companyId: driveRow.companyId,
+        companyName: driveRow.companyName,
+        email: input.recruiter_invite.email,
+        fullName: input.recruiter_invite.full_name,
+        designation: input.recruiter_invite.designation,
+        autoAssignDriveIds: [driveId],
+        requestId: c.get("requestId"),
+      });
+      if (prepared.error === "email_exists") {
+        return { error: "email_exists" as const, message: prepared.message };
+      }
+      return { error: null, kind: "invited" as const, prepared, inviteEmail: input.recruiter_invite.email, inviteName: input.recruiter_invite.full_name };
+    }
+
     const [rec] = await tx
       .select({ id: recruiters.id })
       .from(recruiters)
-      .where(and(eq(recruiters.tenantId, actor.tenantId!), eq(recruiters.id, input.recruiter_id)))
+      .where(and(eq(recruiters.tenantId, actor.tenantId!), eq(recruiters.id, input.recruiter_id!)))
       .limit(1);
 
-    if (!drive || !rec) return null;
+    if (!rec) return { error: "not_found" as const };
 
     const [row] = await tx
       .insert(recruiterDriveAssignments)
       .values({
         tenantId: actor.tenantId!,
-        recruiterId: input.recruiter_id,
+        recruiterId: rec.id,
         driveId,
         canUpdateStages: input.can_update_stages,
         canScheduleInterviews: input.can_schedule_interviews,
@@ -347,18 +456,43 @@ drivesRouter.post("/:id/recruiters", requirePermission("recruiters:authorize"), 
       action: "recruiter.drive_assigned",
       resourceType: "recruiter_drive_assignment",
       resourceId: row!.id,
-      newState: { driveId, recruiterId: input.recruiter_id },
+      newState: { driveId, recruiterId: rec.id },
       requestId: c.get("requestId"),
     });
 
-    return row!;
+    return { error: null, kind: "assigned" as const, assignment: row! };
   });
 
-  if (!assignment) {
+  if (outcome.error === "not_found") {
     return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive or recruiter not found.");
   }
+  if (outcome.error === "email_exists") {
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, outcome.message);
+  }
 
-  return c.json({ data: assignment }, 201);
+  if (outcome.kind === "invited" && !outcome.prepared.error) {
+    const dispatched = await dispatchRecruiterInviteEmail(db, c.env, {
+      tenantId: actor.tenantId!,
+      email: outcome.inviteEmail,
+      recruiterName: outcome.inviteName,
+      companyName: outcome.prepared.companyName,
+      collegeName: outcome.prepared.collegeName,
+      inviterName: outcome.prepared.inviterName,
+      rawToken: outcome.prepared.rawToken,
+    });
+    return c.json(
+      {
+        data: {
+          invited: true,
+          activation_path: dispatched.activationPath,
+          email_delivery: dispatched.emailDelivery,
+        },
+      },
+      201
+    );
+  }
+
+  return c.json({ data: outcome.assignment }, 201);
 });
 
 drivesRouter.post("/:id/eligibility/preview", requirePermission("eligibility:preview"), async (c) => {

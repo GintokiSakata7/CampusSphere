@@ -15,8 +15,9 @@ import {
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
+import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest } from "../../lib/api.js";
+import { apiRequest, checkEmailAvailability } from "../../lib/api.js";
 import { downloadCsv, formatBatchStanding, formatInr, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./TpoDashboard.js";
 
@@ -121,11 +122,13 @@ interface IneligibleStudentRow {
 
 interface SimpleOpt {
   id: string;
+  code?: string;
   name?: string;
   label?: string;
   graduationYear?: number;
   fullName?: string;
   companyName?: string;
+  companyId?: string;
   recruiterId?: string;
 }
 
@@ -134,6 +137,7 @@ export function DrivesPage() {
   const [drives, setDrives] = useState<DriveRow[]>([]);
   const [companies, setCompanies] = useState<SimpleOpt[]>([]);
   const [batches, setBatches] = useState<SimpleOpt[]>([]);
+  const [branches, setBranches] = useState<SimpleOpt[]>([]);
   const [recruiters, setRecruiters] = useState<SimpleOpt[]>([]);
 
   const [tab, setTab] = useState<"list" | "create">("list");
@@ -152,12 +156,35 @@ export function DrivesPage() {
   const [targetStageId, setTargetStageId] = useState("");
   const [stageOutcome, setStageOutcome] = useState<"passed" | "failed" | "on_hold">("passed");
 
+  // Inline / existing recruiter assignment inside Overview
+  const [overviewRecMode, setOverviewRecMode] = useState<"existing" | "invite">("existing");
   const [assignRecruiterId, setAssignRecruiterId] = useState("");
+  const [overviewHrName, setOverviewHrName] = useState("");
+  const [overviewHrEmail, setOverviewHrEmail] = useState("");
+  const [overviewHrDesignation, setOverviewHrDesignation] = useState("");
   const [canUpdateStages, setCanUpdateStages] = useState(true);
   const [canScheduleInterviews, setCanScheduleInterviews] = useState(true);
   const [canExportApplicants, setCanExportApplicants] = useState(false);
-  const [selectedBatchId, setSelectedBatchId] = useState("");
+
+  // Create Drive form state (supports existing OR manually typed company & optional HR)
+  const [companyMode, setCompanyMode] = useState<"existing" | "manual">("existing");
   const [companyId, setCompanyId] = useState("");
+  const [manualCompanyName, setManualCompanyName] = useState("");
+  const [manualCompanyTier, setManualCompanyTier] = useState("Product");
+  const [manualCompanySector, setManualCompanySector] = useState("");
+  const [selectedBatchId, setSelectedBatchId] = useState("");
+  const [selectedBranchIds, setSelectedBranchIds] = useState<string[]>([]);
+  const [createRecMode, setCreateRecMode] = useState<"none" | "existing" | "invite">("none");
+  const [createRecruiterId, setCreateRecruiterId] = useState("");
+  const [createHrName, setCreateHrName] = useState("");
+  const [createHrEmail, setCreateHrEmail] = useState("");
+  const [createHrDesignation, setCreateHrDesignation] = useState("");
+
+  const createHrEmailCheck = useEmailAvailability(createHrEmail, tab === "create" && createRecMode === "invite");
+  const overviewHrEmailCheck = useEmailAvailability(
+    overviewHrEmail,
+    tab === "list" && Boolean(selectedDrive) && driveTab === "overview" && overviewRecMode === "invite"
+  );
 
   const [showCancelForm, setShowCancelForm] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
@@ -177,47 +204,101 @@ export function DrivesPage() {
 
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
-  const load = useCallback(() => {
-    Promise.all([
-      apiRequest<{ data: DriveRow[] }>("/api/v1/drives"),
-      apiRequest<{ data: SimpleOpt[] }>("/api/v1/companies"),
-      apiRequest<{ data: SimpleOpt[] }>("/api/v1/org/batches"),
-      apiRequest<{ data: SimpleOpt[] }>("/api/v1/companies/recruiters"),
-    ])
-      .then(([d, c, b, r]) => {
-        setDrives(d.data);
-        setCompanies(c.data);
-        setBatches(b.data);
-        setRecruiters(r.data);
-        setCompanyId((prev) => prev || (c.data.length === 1 ? c.data[0]!.id : ""));
-        setSelectedDrive((cur) => (cur ? d.data.find((x) => x.id === cur.id) ?? cur : null));
-      })
-      .catch((err) => showError(err, "Failed to load drives."));
+  const load = useCallback(async () => {
+    try {
+      const [d, c, b, br, r] = await Promise.all([
+        apiRequest<{ data: DriveRow[] }>("/api/v1/drives"),
+        apiRequest<{ data: SimpleOpt[] }>("/api/v1/companies"),
+        apiRequest<{ data: SimpleOpt[] }>("/api/v1/org/batches"),
+        apiRequest<{ data: SimpleOpt[] }>("/api/v1/org/branches"),
+        apiRequest<{ data: SimpleOpt[] }>("/api/v1/companies/recruiters"),
+      ]);
+      const driveList = Array.isArray(d.data) ? d.data : [];
+      const companyList = Array.isArray(c.data) ? c.data : [];
+      setDrives(driveList);
+      setCompanies(companyList);
+      setBatches(Array.isArray(b.data) ? b.data : []);
+      setBranches(Array.isArray(br.data) ? br.data : []);
+      setRecruiters(Array.isArray(r.data) ? r.data : []);
+      setCompanyId((prev) => prev || (companyList.length === 1 ? companyList[0]!.id : ""));
+      if (companyList.length === 0) {
+        setCompanyMode("manual");
+      }
+      setSelectedDrive((cur) => (cur ? driveList.find((x) => x.id === cur.id) ?? cur : null));
+      return driveList;
+    } catch (err) {
+      showError(err, "Failed to load drives.");
+      return [];
+    }
   }, [showError]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   async function handleCreateDrive(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
+    if (companyMode === "existing" && !companyId) {
+      showError(new Error("Select an existing company or switch to Type New Company."), "Select a company first.");
+      return;
+    }
+    if (companyMode === "manual" && manualCompanyName.trim().length < 2) {
+      showError(new Error("Enter a valid company name."), "Enter a company name.");
+      return;
+    }
+    if (createRecMode === "invite" && createHrEmailCheck.isBlocked && createHrEmailCheck.conflictMessage) {
+      showError(new Error(createHrEmailCheck.conflictMessage), createHrEmailCheck.conflictMessage);
+      return;
+    }
+
     const form = e.currentTarget;
     setBusy("create");
     const fd = new FormData(form);
     const deadlineRaw = String(fd.get("registration_end_at") || "");
     const driveDateRaw = String(fd.get("drive_date") || "");
+    const vacancyRaw = String(fd.get("vacancy_count") || "");
     const skills = skillsInput
       .split(/[\n,]+/)
       .map((s) => s.trim())
       .filter(Boolean)
       .slice(0, 30);
     try {
-      await apiRequest("/api/v1/drives", {
+      if (createRecMode === "invite" && createHrEmail.trim()) {
+        const precheck = await checkEmailAvailability(createHrEmail.trim());
+        if (!precheck.data.available && precheck.data.conflict) {
+          throw new Error(precheck.data.conflict.message);
+        }
+      }
+
+      const res = await apiRequest<{
+        data: {
+          drive: { id: string; title: string };
+          company: { id: string; name: string };
+          recruiter_invite?: { activation_path: string; email_delivery?: { status?: string } } | null;
+        };
+      }>("/api/v1/drives", {
         method: "POST",
         body: JSON.stringify({
-          company_id: companyId,
+          ...(companyMode === "existing"
+            ? { company_id: companyId }
+            : {
+                company_name: manualCompanyName.trim(),
+                company_tier: manualCompanyTier,
+                company_sector: manualCompanySector.trim() || undefined,
+              }),
+          ...(createRecMode === "existing" && createRecruiterId ? { recruiter_id: createRecruiterId } : {}),
+          ...(createRecMode === "invite" && createHrName.trim() && createHrEmail.trim()
+            ? {
+                recruiter_invite: {
+                  full_name: createHrName.trim(),
+                  email: createHrEmail.trim(),
+                  designation: createHrDesignation.trim() || undefined,
+                },
+              }
+            : {}),
           allowed_batch_ids: selectedBatchId ? [selectedBatchId] : [],
+          allowed_branch_ids: selectedBranchIds,
           title: String(fd.get("title")),
           job_type: String(fd.get("job_type")),
           work_mode: String(fd.get("work_mode") || "onsite"),
@@ -225,7 +306,8 @@ export function DrivesPage() {
           ctc_max: fd.get("ctc_max") ? Number(fd.get("ctc_max")) : undefined,
           stipend_monthly: fd.get("stipend_monthly") ? Number(fd.get("stipend_monthly")) : undefined,
           compensation_details: String(fd.get("compensation_details") || "") || undefined,
-          location: String(fd.get("location") || ""),
+          location: String(fd.get("location") || "") || undefined,
+          vacancy_count: vacancyRaw ? Number.parseInt(vacancyRaw, 10) : undefined,
           required_skills: skills,
           jd_markdown: String(fd.get("jd_markdown") || "") || undefined,
           min_cgpa: Number(fd.get("min_cgpa") || 0),
@@ -237,9 +319,24 @@ export function DrivesPage() {
         }),
       });
       form.reset();
-      showNotice("Drive created in draft state. Run Eligibility Preview before publishing.");
-      load();
+      setManualCompanyName("");
+      setManualCompanySector("");
+      setSelectedBranchIds([]);
+      setCreateRecMode("none");
+      setCreateRecruiterId("");
+      setCreateHrName("");
+      setCreateHrEmail("");
+      setCreateHrDesignation("");
+      const inviteMsg = res.data.recruiter_invite
+        ? ` HR invite created (${res.data.recruiter_invite.email_delivery?.status ?? "queued"}). Link: ${window.location.origin}${res.data.recruiter_invite.activation_path}`
+        : "";
+      showNotice(`Draft drive "${res.data.drive.title}" created for ${res.data.company.name}.${inviteMsg} Preview eligibility & publish below.`);
+      const latestDrives = await load();
       setTab("list");
+      const createdFull = latestDrives.find((x) => x.id === res.data.drive.id);
+      if (createdFull) {
+        await openDrivePanel(createdFull, "overview");
+      }
     } catch (err) {
       showError(err, "Failed to create drive.");
     } finally {
@@ -288,8 +385,12 @@ export function DrivesPage() {
 
   useEffect(() => {
     const requestedNewForCompany = searchParams.get("newForCompany");
+    const requestedTabParam = searchParams.get("tab");
     if (requestedNewForCompany) {
+      setCompanyMode("existing");
       setCompanyId(requestedNewForCompany);
+      setTab("create");
+    } else if (requestedTabParam === "create") {
       setTab("create");
     }
 
@@ -405,23 +506,66 @@ export function DrivesPage() {
   }
 
   async function handleAssignRecruiter() {
-    if (busy || !selectedDrive || !assignRecruiterId) return;
+    if (busy || !selectedDrive) return;
+    if (overviewRecMode === "existing" && !assignRecruiterId) return;
+    if (overviewRecMode === "invite") {
+      if (!overviewHrName.trim() || !overviewHrEmail.trim()) {
+        showError(new Error("Enter HR name and work email."), "Enter HR name and work email.");
+        return;
+      }
+      if (overviewHrEmailCheck.isBlocked && overviewHrEmailCheck.conflictMessage) {
+        showError(new Error(overviewHrEmailCheck.conflictMessage), overviewHrEmailCheck.conflictMessage);
+        return;
+      }
+    }
     setBusy("assign");
     try {
-      await apiRequest(`/api/v1/drives/${selectedDrive.id}/recruiters`, {
+      if (overviewRecMode === "invite") {
+        const precheck = await checkEmailAvailability(overviewHrEmail.trim());
+        if (!precheck.data.available && precheck.data.conflict) {
+          throw new Error(precheck.data.conflict.message);
+        }
+      }
+
+      const res = await apiRequest<{
+        data: { invited?: boolean; activation_path?: string; email_delivery?: { status?: string } };
+      }>(`/api/v1/drives/${selectedDrive.id}/recruiters`, {
         method: "POST",
-        body: JSON.stringify({
-          recruiter_id: assignRecruiterId,
-          can_update_stages: canUpdateStages,
-          can_schedule_interviews: canScheduleInterviews,
-          can_export_applicants: canExportApplicants,
-        }),
+        body: JSON.stringify(
+          overviewRecMode === "existing"
+            ? {
+                recruiter_id: assignRecruiterId,
+                can_update_stages: canUpdateStages,
+                can_schedule_interviews: canScheduleInterviews,
+                can_export_applicants: canExportApplicants,
+              }
+            : {
+                recruiter_invite: {
+                  full_name: overviewHrName.trim(),
+                  email: overviewHrEmail.trim(),
+                  designation: overviewHrDesignation.trim() || undefined,
+                },
+                can_update_stages: canUpdateStages,
+                can_schedule_interviews: canScheduleInterviews,
+                can_export_applicants: canExportApplicants,
+              }
+        ),
       });
-      showNotice("Recruiter assigned to drive.");
-      setAssignRecruiterId("");
-      load();
+
+      if (res.data.invited) {
+        showNotice(
+          `HR invitation sent (${res.data.email_delivery?.status ?? "queued"}). Auto-assigned on activation: ${window.location.origin}${res.data.activation_path}`
+        );
+        setOverviewHrName("");
+        setOverviewHrEmail("");
+        setOverviewHrDesignation("");
+      } else {
+        showNotice("Recruiter assigned to drive.");
+        setAssignRecruiterId("");
+      }
+      await load();
     } catch (err) {
-      showError(err, "Failed to assign recruiter.");
+      showError(err, "Failed to assign or invite recruiter.");
     } finally {
       setBusy(null);
     }
@@ -508,149 +652,382 @@ export function DrivesPage() {
         ]}
       />
 
-      {tab === "create" && (
-        <Card className="p-6 max-w-2xl">
-          <h2 className="text-base font-semibold text-slate-900 mb-4">New Placement Drive</h2>
-          <form onSubmit={handleCreateDrive} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <FieldLabel>Company</FieldLabel>
-                <select
-                  required
-                  value={companyId}
-                  onChange={(e) => setCompanyId(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                >
-                  <option value="">Select company...</option>
-                  {companies.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+      {tab === "create" && (() => {
+        const createSkillTags = skillsInput
+          .split(/[\n,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 30);
+        return (
+          <Card className="p-6 max-w-3xl">
+            <h2 className="text-base font-semibold text-slate-900 mb-1">Create Placement Drive</h2>
+            <p className="text-xs text-slate-500 mb-4">
+              Select an existing partner company or type a new one manually, configure role variations, eligibility criteria, and optionally assign or invite the HR contact.
+            </p>
+            <form onSubmit={handleCreateDrive} className="space-y-5">
+              {/* 1. Company (Existing OR Manual Type) */}
+              <div className="p-4 rounded-md bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    1. Hiring Partner / Company
+                  </div>
+                  {companies.length > 0 && (
+                    <div className="inline-flex rounded border border-slate-200 bg-white p-0.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setCompanyMode("existing")}
+                        className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
+                          companyMode === "existing" ? "bg-slate-900 text-white" : "text-slate-600"
+                        }`}
+                      >
+                        Select Existing
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCompanyMode("manual")}
+                        className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
+                          companyMode === "manual" ? "bg-slate-900 text-white" : "text-slate-600"
+                        }`}
+                      >
+                        + Type New Company
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {companyMode === "existing" && companies.length > 0 ? (
+                  <select
+                    required
+                    value={companyId}
+                    onChange={(e) => setCompanyId(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                  >
+                    <option value="">Select company...</option>
+                    {companies.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <FieldLabel>Company Name</FieldLabel>
+                      <Input
+                        required
+                        value={manualCompanyName}
+                        onChange={(e) => setManualCompanyName(e.target.value)}
+                        placeholder="e.g. Acme Cloud Systems"
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>Tier</FieldLabel>
+                      <select
+                        value={manualCompanyTier}
+                        onChange={(e) => setManualCompanyTier(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                      >
+                        <option value="Product">Product</option>
+                        <option value="IT Services">IT Services</option>
+                        <option value="Core">Core</option>
+                        <option value="Startup">Startup</option>
+                        <option value="Analytics">Analytics</option>
+                        <option value="PSU">PSU</option>
+                      </select>
+                    </div>
+                    <div>
+                      <FieldLabel>Sector (optional)</FieldLabel>
+                      <Input
+                        value={manualCompanySector}
+                        onChange={(e) => setManualCompanySector(e.target.value)}
+                        placeholder="SaaS / FinTech / Core"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
-              <div>
-                <FieldLabel>Target Grad Batch / Year</FieldLabel>
-                <select
-                  value={selectedBatchId}
-                  onChange={(e) => setSelectedBatchId(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                >
-                  <option value="">All Batches (All eligible cohorts)</option>
-                  {batches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.label}
-                      {b.graduationYear ? ` — ${formatBatchStanding(b.graduationYear)}` : ""}
-                    </option>
-                  ))}
-                </select>
+
+              {/* 2. Role, Variations & Compensation */}
+              <div className="space-y-3.5">
+                <div className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                  2. Role, Drive Variation &amp; Compensation
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <FieldLabel>Role / Drive Title</FieldLabel>
+                    <Input name="title" required placeholder="Software Engineer — Full Stack (2027)" />
+                  </div>
+                  <div>
+                    <FieldLabel>Openings / Vacancies (optional)</FieldLabel>
+                    <Input name="vacancy_count" type="number" min="1" max="10000" placeholder="e.g. 15" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <FieldLabel>Employment Variation</FieldLabel>
+                    <select name="job_type" className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white">
+                      <option value="full_time">Full Time (FTE)</option>
+                      <option value="internship">Internship Only</option>
+                      <option value="internship_plus_ppo">Internship + PPO</option>
+                      <option value="ppo">Direct PPO</option>
+                      <option value="trainee">Trainee / Graduate Engineer</option>
+                      <option value="contract_to_hire">Contract to Hire</option>
+                      <option value="part_time">Part Time</option>
+                    </select>
+                  </div>
+                  <div>
+                    <FieldLabel>Work Mode</FieldLabel>
+                    <select name="work_mode" className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white">
+                      <option value="onsite">Onsite</option>
+                      <option value="hybrid">Hybrid</option>
+                      <option value="remote">Remote</option>
+                    </select>
+                  </div>
+                  <div>
+                    <FieldLabel>Location</FieldLabel>
+                    <Input name="location" placeholder="Bengaluru / Hyderabad" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <FieldLabel>Min CTC (INR / year)</FieldLabel>
+                    <Input name="ctc_min" type="number" min="0" placeholder="800000" />
+                  </div>
+                  <div>
+                    <FieldLabel>Max CTC (INR / year)</FieldLabel>
+                    <Input name="ctc_max" type="number" min="0" placeholder="1400000" />
+                  </div>
+                  <div>
+                    <FieldLabel>Monthly Stipend (INR)</FieldLabel>
+                    <Input name="stipend_monthly" type="number" min="0" placeholder="45000" />
+                  </div>
+                </div>
+                <div>
+                  <FieldLabel>Compensation &amp; Variation Notes (PPO, variable pay, bond, relocation)</FieldLabel>
+                  <Input
+                    name="compensation_details"
+                    placeholder="e.g. Rs. 45,000/mo during 6-month internship; 12–14 LPA post-PPO conversion, zero bond"
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Required Skills (comma-separated)</FieldLabel>
+                  <Input
+                    value={skillsInput}
+                    onChange={(e) => setSkillsInput(e.target.value)}
+                    placeholder="React, TypeScript, Node.js, PostgreSQL"
+                  />
+                  {createSkillTags.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {createSkillTags.map((sk) => (
+                        <Badge key={sk} tone="info">
+                          {sk}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <FieldLabel>Job Description (JD)</FieldLabel>
+                  <textarea
+                    name="jd_markdown"
+                    rows={3}
+                    placeholder="Role responsibilities, selection rounds, assessment pattern, and growth path..."
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                </div>
               </div>
-            </div>
-            <div>
-              <FieldLabel>Role / Drive Title</FieldLabel>
-              <Input name="title" required placeholder="Software Engineer (2027)" />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <FieldLabel>Job Variation</FieldLabel>
-                <select name="job_type" className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white">
-                  <option value="full_time">Full Time (FTE)</option>
-                  <option value="internship">Internship</option>
-                  <option value="internship_plus_ppo">Intern + PPO</option>
-                  <option value="ppo">Direct PPO</option>
-                  <option value="trainee">Trainee</option>
-                  <option value="contract_to_hire">Contract to Hire</option>
-                  <option value="part_time">Part Time</option>
-                </select>
+
+              {/* 3. Target Cohort & Deterministic Eligibility */}
+              <div className="border-t border-slate-200 pt-4 space-y-3.5">
+                <div className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                  3. Target Cohorts, Eligibility Rules &amp; Dates
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <FieldLabel>Target Grad Batch / Year</FieldLabel>
+                    <select
+                      value={selectedBatchId}
+                      onChange={(e) => setSelectedBatchId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                    >
+                      <option value="">All Batches (Open to all eligible cohorts)</option>
+                      {batches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.label}
+                          {b.graduationYear ? ` — ${formatBatchStanding(b.graduationYear)}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <FieldLabel>Placed Student Policy</FieldLabel>
+                    <select
+                      name="placed_student_policy"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                    >
+                      <option value="allow_all">Allow All Eligible</option>
+                      <option value="unplaced_only">Unplaced Students Only</option>
+                    </select>
+                  </div>
+                </div>
+
+                {branches.length > 0 && (
+                  <div>
+                    <FieldLabel>Eligible Branches (leave all unchecked for All Branches)</FieldLabel>
+                    <div className="flex flex-wrap gap-2 mt-1">
+                      {branches.map((br) => {
+                        const checked = selectedBranchIds.includes(br.id);
+                        return (
+                          <label
+                            key={br.id}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs cursor-pointer ${
+                              checked
+                                ? "bg-slate-900 text-white border-slate-900"
+                                : "bg-white text-slate-700 border-slate-300"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              className="sr-only"
+                              checked={checked}
+                              onChange={(e) =>
+                                setSelectedBranchIds((prev) =>
+                                  e.target.checked ? [...prev, br.id] : prev.filter((id) => id !== br.id)
+                                )
+                              }
+                            />
+                            {br.code ?? br.name}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <FieldLabel>Min CGPA</FieldLabel>
+                    <Input name="min_cgpa" type="number" step="0.01" min="0" max="10" defaultValue="7.0" />
+                  </div>
+                  <div>
+                    <FieldLabel>Max Backlogs</FieldLabel>
+                    <Input name="max_active_backlogs" type="number" min="0" max="20" defaultValue="0" />
+                  </div>
+                  <div>
+                    <FieldLabel>Registration Deadline</FieldLabel>
+                    <Input name="registration_end_at" type="datetime-local" />
+                  </div>
+                  <div>
+                    <FieldLabel>Target Drive Date</FieldLabel>
+                    <Input name="drive_date" type="datetime-local" />
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-sm text-slate-700">
+                  <input type="checkbox" name="require_resume" defaultChecked />
+                  Require primary PDF resume to apply
+                </label>
               </div>
-              <div>
-                <FieldLabel>Work Mode</FieldLabel>
-                <select name="work_mode" className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white">
-                  <option value="onsite">Onsite</option>
-                  <option value="hybrid">Hybrid</option>
-                  <option value="remote">Remote</option>
-                </select>
+
+              {/* 4. Optional HR / Recruiter Assignment OR Invite */}
+              <div className="p-4 rounded-md bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    4. Company HR / Recruiter (optional)
+                  </div>
+                  <div className="inline-flex rounded border border-slate-200 bg-white p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setCreateRecMode("none")}
+                      className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
+                        createRecMode === "none" ? "bg-slate-900 text-white" : "text-slate-600"
+                      }`}
+                    >
+                      Assign Later
+                    </button>
+                    {recruiters.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setCreateRecMode("existing")}
+                        className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
+                          createRecMode === "existing" ? "bg-slate-900 text-white" : "text-slate-600"
+                        }`}
+                      >
+                        Existing HR
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCreateRecMode("invite")}
+                      className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
+                        createRecMode === "invite" ? "bg-slate-900 text-white" : "text-slate-600"
+                      }`}
+                    >
+                      + Invite New HR
+                    </button>
+                  </div>
+                </div>
+
+                {createRecMode === "existing" && (
+                  <select
+                    value={createRecruiterId}
+                    onChange={(e) => setCreateRecruiterId(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                  >
+                    <option value="">Select authorized recruiter...</option>
+                    {recruiters.map((r) => (
+                      <option key={r.recruiterId} value={r.recruiterId}>
+                        {r.fullName} ({r.companyName})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {createRecMode === "invite" && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <FieldLabel>HR / Recruiter Name</FieldLabel>
+                      <Input
+                        required
+                        value={createHrName}
+                        onChange={(e) => setCreateHrName(e.target.value)}
+                        placeholder="Rohan Kulkarni"
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>Work Email</FieldLabel>
+                      <Input
+                        type="email"
+                        required
+                        value={createHrEmail}
+                        onChange={(e) => setCreateHrEmail(e.target.value)}
+                        placeholder="rohan@company.com"
+                      />
+                      {createHrEmailCheck.checking && (
+                        <p className="text-xs text-slate-500 mt-1">Checking email...</p>
+                      )}
+                      {createHrEmailCheck.conflictMessage && (
+                        <p className="text-xs text-rose-700 font-medium mt-1">{createHrEmailCheck.conflictMessage}</p>
+                      )}
+                    </div>
+                    <div>
+                      <FieldLabel>Designation (optional)</FieldLabel>
+                      <Input
+                        value={createHrDesignation}
+                        onChange={(e) => setCreateHrDesignation(e.target.value)}
+                        placeholder="Campus Lead"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
-              <div>
-                <FieldLabel>Location</FieldLabel>
-                <Input name="location" placeholder="Bengaluru / Hybrid" />
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <FieldLabel>Min CTC (INR)</FieldLabel>
-                <Input name="ctc_min" type="number" min="0" placeholder="600000" />
-              </div>
-              <div>
-                <FieldLabel>Max CTC (INR)</FieldLabel>
-                <Input name="ctc_max" type="number" min="0" placeholder="1200000" />
-              </div>
-              <div>
-                <FieldLabel>Monthly Stipend (INR)</FieldLabel>
-                <Input name="stipend_monthly" type="number" min="0" placeholder="40000" />
-              </div>
-            </div>
-            <div>
-              <FieldLabel>Compensation &amp; Variation Details</FieldLabel>
-              <Input name="compensation_details" placeholder="Stipend + PPO conversion, retention bonus, bond info..." />
-            </div>
-            <div>
-              <FieldLabel>Required Skills (comma-separated)</FieldLabel>
-              <Input
-                value={skillsInput}
-                onChange={(e) => setSkillsInput(e.target.value)}
-                placeholder="React, TypeScript, Node.js, PostgreSQL"
-              />
-            </div>
-            <div>
-              <FieldLabel>Job Description (JD)</FieldLabel>
-              <textarea
-                name="jd_markdown"
-                rows={3}
-                placeholder="Role responsibilities, selection rounds, and expectations..."
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
-              />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <FieldLabel>Min CGPA</FieldLabel>
-                <Input name="min_cgpa" type="number" step="0.01" min="0" max="10" defaultValue="7.0" />
-              </div>
-              <div>
-                <FieldLabel>Max Active Backlogs</FieldLabel>
-                <Input name="max_active_backlogs" type="number" min="0" max="20" defaultValue="0" />
-              </div>
-              <div>
-                <FieldLabel>Placed Student Policy</FieldLabel>
-                <select
-                  name="placed_student_policy"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                >
-                  <option value="allow_all">Allow All Eligible</option>
-                  <option value="unplaced_only">Unplaced Students Only</option>
-                </select>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <FieldLabel>Registration Deadline (optional)</FieldLabel>
-                <Input name="registration_end_at" type="datetime-local" />
-              </div>
-              <div>
-                <FieldLabel>Target Drive Date (optional)</FieldLabel>
-                <Input name="drive_date" type="datetime-local" />
-              </div>
-            </div>
-            <label className="flex items-center gap-2 text-sm text-slate-700">
-              <input type="checkbox" name="require_resume" defaultChecked />
-              Require primary PDF resume to apply
-            </label>
-            <Button type="submit" disabled={busy !== null}>
-              {busy === "create" ? "Saving..." : "Save Draft Drive"}
-            </Button>
-          </form>
-        </Card>
-      )}
+
+              <Button type="submit" disabled={busy !== null || (createRecMode === "invite" && createHrEmailCheck.isBlocked)}>
+                {busy === "create" ? "Saving Drive..." : "Save Draft Drive"}
+              </Button>
+            </form>
+          </Card>
+        );
+      })()}
 
       {tab === "list" && (
         <div className="space-y-6">
@@ -839,30 +1216,103 @@ export function DrivesPage() {
                   </div>
 
                   <div className="bg-slate-50 p-3.5 rounded-md border border-slate-200 space-y-2.5">
-                    <div className="flex flex-wrap items-end gap-2">
-                      <div className="flex-1 min-w-52">
-                        <FieldLabel>Assign Authorized Recruiter to Drive</FieldLabel>
-                        <select
-                          value={assignRecruiterId}
-                          onChange={(e) => setAssignRecruiterId(e.target.value)}
-                          className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <FieldLabel>Assign or Invite HR / Recruiter for this Drive</FieldLabel>
+                      <div className="inline-flex rounded border border-slate-200 bg-white p-0.5 text-xs">
+                        {recruiters.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setOverviewRecMode("existing")}
+                            className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
+                              overviewRecMode === "existing" ? "bg-slate-900 text-white" : "text-slate-600"
+                            }`}
+                          >
+                            Existing HR
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setOverviewRecMode("invite")}
+                          className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
+                            overviewRecMode === "invite" ? "bg-slate-900 text-white" : "text-slate-600"
+                          }`}
                         >
-                          <option value="">Select recruiter...</option>
-                          {recruiters.map((r) => (
-                            <option key={r.recruiterId} value={r.recruiterId}>
-                              {r.fullName} ({r.companyName})
-                            </option>
-                          ))}
-                        </select>
+                          + Invite New HR
+                        </button>
                       </div>
-                      <Button
-                        variant="secondary"
-                        disabled={busy !== null || !assignRecruiterId}
-                        onClick={handleAssignRecruiter}
-                      >
-                        {busy === "assign" ? "Assigning..." : "Assign Recruiter"}
-                      </Button>
                     </div>
+
+                    {overviewRecMode === "existing" && recruiters.length > 0 ? (
+                      <div className="flex flex-wrap items-end gap-2">
+                        <div className="flex-1 min-w-52">
+                          <select
+                            value={assignRecruiterId}
+                            onChange={(e) => setAssignRecruiterId(e.target.value)}
+                            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                          >
+                            <option value="">Select recruiter...</option>
+                            {recruiters
+                              .slice()
+                              .sort((a, b) =>
+                                a.companyName === selectedDrive.company_name && b.companyName !== selectedDrive.company_name
+                                  ? -1
+                                  : 1
+                              )
+                              .map((r) => (
+                                <option key={r.recruiterId} value={r.recruiterId}>
+                                  {r.fullName} ({r.companyName})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                        <Button
+                          variant="secondary"
+                          disabled={busy !== null || !assignRecruiterId}
+                          onClick={handleAssignRecruiter}
+                        >
+                          {busy === "assign" ? "Assigning..." : "Assign Recruiter"}
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <Input
+                            placeholder="HR Full Name"
+                            value={overviewHrName}
+                            onChange={(e) => setOverviewHrName(e.target.value)}
+                          />
+                          <div>
+                            <Input
+                              type="email"
+                              placeholder="HR Work Email"
+                              value={overviewHrEmail}
+                              onChange={(e) => setOverviewHrEmail(e.target.value)}
+                            />
+                            {overviewHrEmailCheck.conflictMessage && (
+                              <p className="text-xs text-rose-700 mt-1">{overviewHrEmailCheck.conflictMessage}</p>
+                            )}
+                          </div>
+                          <Input
+                            placeholder="Designation (optional)"
+                            value={overviewHrDesignation}
+                            onChange={(e) => setOverviewHrDesignation(e.target.value)}
+                          />
+                        </div>
+                        <Button
+                          variant="secondary"
+                          disabled={
+                            busy !== null ||
+                            !overviewHrName.trim() ||
+                            !overviewHrEmail.trim() ||
+                            overviewHrEmailCheck.isBlocked
+                          }
+                          onClick={handleAssignRecruiter}
+                        >
+                          {busy === "assign" ? "Sending Invite..." : "Invite & Auto-Assign HR"}
+                        </Button>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap gap-4 text-xs text-slate-700">
                       <label className="flex items-center gap-1.5">
                         <input

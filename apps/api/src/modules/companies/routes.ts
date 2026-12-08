@@ -1,11 +1,9 @@
 import {
   companies,
   drives,
-  invitations,
   recruiterDriveAssignments,
   recruiters,
   tenantMemberships,
-  tenants,
   users,
   withTenantTx,
 } from "@campusbridge/db";
@@ -17,15 +15,12 @@ import {
 } from "@campusbridge/shared";
 import { and, count, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
-import { generateOpaqueToken, sha256Hex } from "../../lib/crypto.js";
-import { findGlobalEmailConflict } from "../../lib/email-uniqueness.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
-import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
-import { buildRecruiterInviteEmail } from "../notifications/templates.js";
+import { dispatchRecruiterInviteEmail, prepareRecruiterInvitation, resolveOrCreateCompany } from "./service.js";
 
 export const companiesRouter = new Hono<AppEnv>();
 
@@ -148,23 +143,22 @@ companiesRouter.post("/recruiters/invite", requirePermission("recruiters:authori
   const actor = c.get("actor")!;
   const db = c.get("db");
   const input = parsed.data;
-  const rawToken = generateOpaqueToken();
-  const tokenHash = await sha256Hex(rawToken);
-  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  if (!input.company_id && input.company_name && !hasPermission(actor, "companies:manage")) {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not permitted to create a new company inline.");
+  }
 
   const created = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const [company] = await tx
-      .select()
-      .from(companies)
-      .where(and(eq(companies.tenantId, actor.tenantId!), eq(companies.id, input.company_id)))
-      .limit(1);
+    const company = await resolveOrCreateCompany(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      companyId: input.company_id,
+      companyName: input.company_name,
+      companySector: input.company_sector,
+      companyTier: input.company_tier,
+      requestId: c.get("requestId"),
+    });
 
     if (!company) return { error: "company_not_found" as const };
-
-    const conflict = await findGlobalEmailConflict(tx, input.email);
-    if (conflict) {
-      return { error: "email_exists" as const, message: conflict.message };
-    }
 
     let validAutoDriveIds: string[] = [];
     if (input.auto_assign_drive_ids.length > 0) {
@@ -179,50 +173,18 @@ companiesRouter.post("/recruiters/invite", requirePermission("recruiters:authori
       validAutoDriveIds = uniqueIds;
     }
 
-    const [tenantRow] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
-    const [inviterRow] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
-
-    const [inv] = await tx
-      .insert(invitations)
-      .values({
-        tenantId: actor.tenantId!,
-        email: input.email,
-        role: "recruiter",
-        tokenHash,
-        metadata: {
-          full_name: input.full_name,
-          company_id: company.id,
-          designation: input.designation ?? null,
-          invite_date: input.invite_date ?? null,
-          auto_assign_drive_ids: validAutoDriveIds,
-        },
-        expiresAt,
-        invitedBy: actor.userId,
-      })
-      .returning();
-
-    await recordTenantAudit(tx, {
+    return prepareRecruiterInvitation(tx, {
       tenantId: actor.tenantId!,
       actor,
-      action: "recruiter.authorized",
-      resourceType: "invitation",
-      resourceId: inv!.id,
-      newState: {
-        email: input.email,
-        companyId: company.id,
-        inviteDate: input.invite_date ?? null,
-        autoAssignCount: validAutoDriveIds.length,
-      },
+      companyId: company.id,
+      companyName: company.name,
+      email: input.email,
+      fullName: input.full_name,
+      designation: input.designation,
+      inviteDate: input.invite_date,
+      autoAssignDriveIds: validAutoDriveIds,
       requestId: c.get("requestId"),
     });
-
-    return {
-      error: null,
-      invitation: inv!,
-      companyName: company.name,
-      collegeName: tenantRow?.name ?? "Your Institution",
-      inviterName: inviterRow?.fullName ?? actor.email,
-    };
   });
 
   if (created.error === "company_not_found") {
@@ -235,19 +197,14 @@ companiesRouter.post("/recruiters/invite", requirePermission("recruiters:authori
     return jsonError(c, 409, API_ERROR_CODES.CONFLICT, created.message);
   }
 
-  const activationPath = `/activate?token=${rawToken}`;
-  const emailPayload = buildRecruiterInviteEmail({
-    collegeName: created.collegeName,
-    companyName: created.companyName,
-    recruiterName: input.full_name,
-    inviterName: created.inviterName,
-    activationUrl: buildPublicAppUrl(c.env, activationPath),
-  });
-  const emailDelivery = await sendTrackedEmail(db, c.env, {
+  const { activationPath, emailDelivery } = await dispatchRecruiterInviteEmail(db, c.env, {
     tenantId: actor.tenantId!,
-    to: input.email,
-    templateKey: "recruiter.authorized",
-    ...emailPayload,
+    email: input.email,
+    recruiterName: input.full_name,
+    companyName: created.companyName,
+    collegeName: created.collegeName,
+    inviterName: created.inviterName,
+    rawToken: created.rawToken,
   });
 
   return c.json(

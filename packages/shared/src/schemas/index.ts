@@ -139,21 +139,41 @@ export const CompanyCreateSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
 });
 
-export const InviteRecruiterSchema = z.object({
-  company_id: z.string().uuid(),
-  email: z.string().trim().email().toLowerCase(),
+export const InlineRecruiterInviteSchema = z.object({
   full_name: z.string().trim().min(2).max(120),
+  email: z.string().trim().email().toLowerCase(),
   designation: z.string().trim().max(120).optional(),
-  invite_date: z.string().optional(),
-  auto_assign_drive_ids: z.array(z.string().uuid()).default([]),
 });
 
-export const AssignRecruiterDriveSchema = z.object({
-  recruiter_id: z.string().uuid(),
-  can_update_stages: z.boolean().default(true),
-  can_schedule_interviews: z.boolean().default(false),
-  can_export_applicants: z.boolean().default(false),
-});
+export const InviteRecruiterSchema = z
+  .object({
+    company_id: z.string().uuid().optional(),
+    company_name: z.string().trim().min(2).max(160).optional(),
+    company_sector: z.string().trim().max(60).optional(),
+    company_tier: z.string().trim().min(1).max(30).default("Product"),
+    email: z.string().trim().email().toLowerCase(),
+    full_name: z.string().trim().min(2).max(120),
+    designation: z.string().trim().max(120).optional(),
+    invite_date: z.string().optional(),
+    auto_assign_drive_ids: z.array(z.string().uuid()).default([]),
+  })
+  .refine((d) => Boolean(d.company_id || d.company_name), {
+    message: "Select an existing company or enter a new company name.",
+    path: ["company_name"],
+  });
+
+export const AssignRecruiterDriveSchema = z
+  .object({
+    recruiter_id: z.string().uuid().optional(),
+    recruiter_invite: InlineRecruiterInviteSchema.optional(),
+    can_update_stages: z.boolean().default(true),
+    can_schedule_interviews: z.boolean().default(false),
+    can_export_applicants: z.boolean().default(false),
+  })
+  .refine((d) => Boolean(d.recruiter_id || d.recruiter_invite), {
+    message: "Select an existing recruiter or enter a new recruiter to invite.",
+    path: ["recruiter_id"],
+  });
 
 export const STAGE_CATEGORIES = [
   "registered",
@@ -200,34 +220,44 @@ export const DriveFormConfigUpdateSchema = z.object({
   requires_external_confirmation: z.boolean().default(false),
 });
 
-export const DriveCreateSchema = z.object({
-  company_id: z.string().uuid(),
-  academic_year_id: z.string().uuid().optional(),
-  title: z.string().trim().min(2).max(180),
-  job_type: z.enum(JOB_TYPES).default("full_time"),
-  ctc_min: z.number().min(0).optional(),
-  ctc_max: z.number().min(0).optional(),
-  stipend_monthly: z.number().min(0).optional(),
-  work_mode: z.enum(["onsite", "hybrid", "remote"]).default("onsite"),
-  location: z.string().trim().max(120).optional(),
-  vacancy_count: z.number().int().min(1).max(10000).optional(),
-  jd_markdown: z.string().trim().max(10000).optional(),
-  required_skills: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
-  compensation_details: z.string().trim().max(2000).optional(),
-  form_schema: z.array(DriveFormFieldSchema).max(30).default([]),
-  external_form_url: z.string().trim().url().optional().or(z.literal("")),
-  requires_external_confirmation: z.boolean().default(false),
-  drive_date: z.string().optional(),
-  registration_end_at: z.string().optional(),
-  allow_withdrawal: z.boolean().default(true),
-  allowed_branch_ids: z.array(z.string().uuid()).default([]),
-  allowed_batch_ids: z.array(z.string().uuid()).default([]),
-  min_cgpa: z.number().min(0).max(10).default(0),
-  max_active_backlogs: z.number().int().min(0).max(20).default(0),
-  placed_student_policy: z.enum(["allow_all", "unplaced_only"]).default("allow_all"),
-  require_resume: z.boolean().default(true),
-  stages: z.array(DriveStageInputSchema).optional(),
-});
+export const DriveCreateSchema = z
+  .object({
+    company_id: z.string().uuid().optional(),
+    company_name: z.string().trim().min(2).max(160).optional(),
+    company_sector: z.string().trim().max(60).optional(),
+    company_tier: z.string().trim().min(1).max(30).default("Product"),
+    recruiter_id: z.string().uuid().optional(),
+    recruiter_invite: InlineRecruiterInviteSchema.optional(),
+    academic_year_id: z.string().uuid().optional(),
+    title: z.string().trim().min(2).max(180),
+    job_type: z.enum(JOB_TYPES).default("full_time"),
+    ctc_min: z.number().min(0).optional(),
+    ctc_max: z.number().min(0).optional(),
+    stipend_monthly: z.number().min(0).optional(),
+    work_mode: z.enum(["onsite", "hybrid", "remote"]).default("onsite"),
+    location: z.string().trim().max(120).optional(),
+    vacancy_count: z.number().int().min(1).max(10000).optional(),
+    jd_markdown: z.string().trim().max(10000).optional(),
+    required_skills: z.array(z.string().trim().min(1).max(60)).max(30).default([]),
+    compensation_details: z.string().trim().max(2000).optional(),
+    form_schema: z.array(DriveFormFieldSchema).max(30).default([]),
+    external_form_url: z.string().trim().url().optional().or(z.literal("")),
+    requires_external_confirmation: z.boolean().default(false),
+    drive_date: z.string().optional(),
+    registration_end_at: z.string().optional(),
+    allow_withdrawal: z.boolean().default(true),
+    allowed_branch_ids: z.array(z.string().uuid()).default([]),
+    allowed_batch_ids: z.array(z.string().uuid()).default([]),
+    min_cgpa: z.number().min(0).max(10).default(0),
+    max_active_backlogs: z.number().int().min(0).max(20).default(0),
+    placed_student_policy: z.enum(["allow_all", "unplaced_only"]).default("allow_all"),
+    require_resume: z.boolean().default(true),
+    stages: z.array(DriveStageInputSchema).optional(),
+  })
+  .refine((d) => Boolean(d.company_id || d.company_name), {
+    message: "Select an existing company or enter a new company name.",
+    path: ["company_name"],
+  });
 
 export const DriveStageReorderSchema = z.object({
   stage_ids: z.array(z.string().uuid()).min(1).max(30),

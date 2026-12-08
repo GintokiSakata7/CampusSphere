@@ -241,4 +241,48 @@ describe("CampusBridge authentication & portal boundaries", () => {
     );
     await expect(apiRequest("/api/v1/drives")).rejects.toThrow(/Received an HTML page/i);
   });
+
+  it("allows manual company & recruiter entry directly inside Add Drive without duplicating drive forms in Companies", async () => {
+    const tpoSession: StoredSession = {
+      token: "tpo-token",
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      user: { id: "u1", email: "tpo@college.edu.in", full_name: "Primary TPO" },
+      role: "tpo",
+      membership: {
+        id: "m1",
+        tenant_id: "t1",
+        tenant_name: "Alpha Tech",
+        tenant_slug: "alpha-tech",
+        role: "tpo",
+        is_primary_owner: true,
+      },
+      coordinator_scopes: [],
+    };
+    saveStoredSession(tpoSession);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({ data: { actor: { userId: "u1", role: "tpo", isPrimaryOwner: true }, coordinator_scopes: [] } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    const companiesView = renderRoute("/tpo/companies");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add Company" })).toBeInTheDocument();
+      expect(screen.queryByText(/Register Company & Role/i)).not.toBeInTheDocument();
+    });
+    companiesView.unmount();
+
+    renderRoute("/tpo/drives?tab=create");
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Create Placement Drive" })).toBeInTheDocument();
+      expect(screen.getByPlaceholderText(/Acme Cloud Systems/i)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /\+ Invite New HR/i })).toBeInTheDocument();
+    });
+  });
 });

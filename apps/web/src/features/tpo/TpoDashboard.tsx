@@ -22,7 +22,7 @@ export const TPO_NAV: NavItem[] = [
   { label: "Companies & Recruiters", to: "/tpo/companies", icon: <Briefcase className="w-4 h-4" /> },
   { label: "Drives & Offers", to: "/tpo/drives", icon: <CalendarCheck className="w-4 h-4" /> },
   { label: "Mock Tests & Notices", to: "/tpo/engagement", icon: <BellRing className="w-4 h-4" /> },
-  { label: "Google & Sheets", to: "/tpo/integrations", icon: <FileSpreadsheet className="w-4 h-4" /> },
+  { label: "Google Workspace", to: "/tpo/integrations", icon: <FileSpreadsheet className="w-4 h-4" /> },
 ];
 
 interface TpoDashboardData {

@@ -1,5 +1,6 @@
 import {
   applications,
+  applicationStageHistory,
   batches,
   branches,
   companies,
@@ -7,6 +8,7 @@ import {
   driveEligibilityRules,
   driveGoogleFormLinks,
   driveStages,
+  driveStudentEligibility,
   drives,
   eligibilityOverrides,
   googleOauthConnections,
@@ -20,13 +22,14 @@ import {
 } from "@campusbridge/db";
 import {
   API_ERROR_CODES,
+  DriveReconcileRequestSchema,
   GoogleFormLinkCreateSchema,
   GoogleSheetExportDriveSchema,
   GoogleSheetImportPreviewSchema,
   SheetCombineRequestSchema,
   evaluateStudentEligibility,
 } from "@campusbridge/shared";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { findGlobalEmailConflict } from "../../lib/email-uniqueness.js";
 import { jsonError } from "../../lib/http.js";
@@ -34,7 +37,7 @@ import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
-import { combineSheetRows, type RosterEnrichmentRecord } from "./combine.js";
+import { combineSheetRows, reconcileDriveWithCompanySheet, type DriveReconcileCandidate, type RosterEnrichmentRecord } from "./combine.js";
 import { encryptTenantSecret, signOAuthState, verifyOAuthState } from "./crypto.js";
 import {
   buildGoogleOAuthUrl,
@@ -587,6 +590,298 @@ integrationsRouter.post("/sheets/import-students", async (c) => {
     return c.json({ data: outcome });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to import from Google Sheet.";
+    return jsonError(c, 400, API_ERROR_CODES.VALIDATION_ERROR, msg);
+  }
+});
+
+integrationsRouter.post("/drives/:driveId/reconcile", async (c) => {
+  const driveId = c.req.param("driveId");
+  const raw = await c.req.json().catch(() => null);
+  const parsed = DriveReconcileRequestSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid drive reconciliation request.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const input = parsed.data;
+  if (!input.company_google_sheet && (!input.company_rows || input.company_rows.length === 0)) {
+    return jsonError(
+      c,
+      422,
+      API_ERROR_CODES.VALIDATION_ERROR,
+      "Upload a Company Sheet CSV or provide a connected Google Sheet to reconcile."
+    );
+  }
+
+  try {
+    const outcome = await withTenantTx(db, actor.tenantId!, async (tx) => {
+      const [driveRow] = await tx
+        .select({ drive: drives, companyName: companies.name })
+        .from(drives)
+        .innerJoin(companies, eq(drives.companyId, companies.id))
+        .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+        .limit(1);
+
+      if (!driveRow) return { error: "not_found" as const };
+
+      let targetStage: typeof driveStages.$inferSelect | null = null;
+      if (input.apply_actions?.advance_stage_id) {
+        const [st] = await tx
+          .select()
+          .from(driveStages)
+          .where(
+            and(
+              eq(driveStages.tenantId, actor.tenantId!),
+              eq(driveStages.driveId, driveId),
+              eq(driveStages.id, input.apply_actions.advance_stage_id)
+            )
+          )
+          .limit(1);
+        if (!st) return { error: "stage_not_found" as const };
+        targetStage = st;
+      }
+
+      let companyRows = input.company_rows ?? [];
+      let googleToken: string | null = null;
+      if (input.company_google_sheet || input.push_to_google_title) {
+        const tokenRes = await getValidGoogleAccessToken(tx, c.env, actor.tenantId!);
+        googleToken = tokenRes.accessToken;
+      }
+      if (input.company_google_sheet && googleToken) {
+        companyRows = await fetchSpreadsheetRows(
+          googleToken,
+          input.company_google_sheet.spreadsheet_id,
+          input.company_google_sheet.range
+        );
+      }
+
+      const stageRows = await tx
+        .select()
+        .from(driveStages)
+        .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId)));
+      const stageMap = new Map(stageRows.map((s) => [s.id, s.stageName]));
+
+      const eligRows = await tx
+        .select()
+        .from(driveStudentEligibility)
+        .where(and(eq(driveStudentEligibility.tenantId, actor.tenantId!), eq(driveStudentEligibility.driveId, driveId)));
+      const eligMap = new Map(eligRows.map((e) => [e.studentId, e.isEligible]));
+
+      const appRows = await tx
+        .select({
+          app: applications,
+          profile: studentProfiles,
+          fullName: users.fullName,
+          email: users.email,
+          deptCode: departments.code,
+          batchLabel: batches.label,
+          cgpa: studentAcademicRecords.currentCgpa,
+          backlogs: studentAcademicRecords.activeBacklogs,
+        })
+        .from(applications)
+        .innerJoin(studentProfiles, eq(applications.studentId, studentProfiles.id))
+        .innerJoin(users, eq(studentProfiles.userId, users.id))
+        .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
+        .leftJoin(batches, eq(studentProfiles.batchId, batches.id))
+        .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+        .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.driveId, driveId)));
+
+      const candidateMap = new Map<string, DriveReconcileCandidate>();
+      for (const r of appRows) {
+        candidateMap.set(r.profile.id, {
+          studentId: r.profile.id,
+          applicationId: r.app.id,
+          rollNumber: r.profile.rollNumber,
+          fullName: r.fullName,
+          email: r.email,
+          departmentCode: r.deptCode,
+          batchLabel: r.batchLabel,
+          cgpa: r.cgpa,
+          activeBacklogs: r.backlogs,
+          placementStatus: r.profile.placementStatus,
+          hasResume: Boolean(r.profile.primaryResumeFileId),
+          applied: true,
+          applicationStatus: r.app.status,
+          currentStageName: r.app.currentStageId ? (stageMap.get(r.app.currentStageId) ?? null) : null,
+          externalConfirmed: Boolean(r.app.externalConfirmedAt),
+          isEligibleInDrive: eligMap.get(r.profile.id) ?? true,
+          customAnswers: r.app.customAnswers,
+        });
+      }
+
+      const fullRoster = await tx
+        .select({
+          profile: studentProfiles,
+          fullName: users.fullName,
+          email: users.email,
+          deptCode: departments.code,
+          batchLabel: batches.label,
+          cgpa: studentAcademicRecords.currentCgpa,
+          backlogs: studentAcademicRecords.activeBacklogs,
+        })
+        .from(studentProfiles)
+        .innerJoin(users, eq(studentProfiles.userId, users.id))
+        .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
+        .leftJoin(batches, eq(studentProfiles.batchId, batches.id))
+        .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+        .where(eq(studentProfiles.tenantId, actor.tenantId!));
+
+      const rosterByEmail = new Map<string, RosterEnrichmentRecord>();
+      const rosterByRoll = new Map<string, RosterEnrichmentRecord>();
+      for (const r of fullRoster) {
+        const rec: RosterEnrichmentRecord = {
+          rollNumber: r.profile.rollNumber,
+          fullName: r.fullName,
+          email: r.email,
+          departmentCode: r.deptCode,
+          batchLabel: r.batchLabel,
+          currentCgpa: r.cgpa,
+          activeBacklogs: r.backlogs,
+          placementStatus: r.profile.placementStatus,
+          hasResume: Boolean(r.profile.primaryResumeFileId),
+        };
+        rosterByEmail.set(r.email.toLowerCase(), rec);
+        rosterByRoll.set(r.profile.rollNumber.toUpperCase(), rec);
+
+        if (input.drive_scope === "eligible_and_applicants" && !candidateMap.has(r.profile.id) && eligMap.get(r.profile.id) === true) {
+          candidateMap.set(r.profile.id, {
+            studentId: r.profile.id,
+            applicationId: null,
+            rollNumber: r.profile.rollNumber,
+            fullName: r.fullName,
+            email: r.email,
+            departmentCode: r.deptCode,
+            batchLabel: r.batchLabel,
+            cgpa: r.cgpa,
+            activeBacklogs: r.backlogs,
+            placementStatus: r.profile.placementStatus,
+            hasResume: Boolean(r.profile.primaryResumeFileId),
+            applied: false,
+            applicationStatus: null,
+            currentStageName: null,
+            externalConfirmed: false,
+            isEligibleInDrive: true,
+          });
+        }
+      }
+
+      const reconciled = reconcileDriveWithCompanySheet({
+        driveLabel: `${driveRow.companyName} - ${driveRow.drive.title}`,
+        companyLabel: input.company_label,
+        candidates: Array.from(candidateMap.values()),
+        companyRows,
+        matchOn: input.match_on,
+        companyKeyColumn: input.company_key_column,
+        joinType: input.join_type,
+        rosterByEmail,
+        rosterByRoll,
+      });
+
+      let confirmedCount = 0;
+      let advancedCount = 0;
+      const matchedAppIds = reconciled.matched_application_ids;
+
+      if (matchedAppIds.length > 0 && input.apply_actions) {
+        if (input.apply_actions.confirm_external) {
+          await tx
+            .update(applications)
+            .set({
+              externalConfirmedAt: new Date(),
+              ...(input.apply_actions.external_confirmation_ref
+                ? { externalConfirmationRef: input.apply_actions.external_confirmation_ref }
+                : {}),
+            })
+            .where(and(eq(applications.tenantId, actor.tenantId!), inArray(applications.id, matchedAppIds)));
+          confirmedCount = matchedAppIds.length;
+        }
+
+        if (targetStage) {
+          const outcomeVal = input.apply_actions.stage_outcome;
+          await tx.insert(applicationStageHistory).values(
+            matchedAppIds.map((appId) => ({
+              tenantId: actor.tenantId!,
+              applicationId: appId,
+              driveStageId: targetStage.id,
+              outcome: outcomeVal,
+              remarks: input.apply_actions?.stage_remarks ?? `Reconciled from ${input.company_label}`,
+              updatedByUserId: actor.userId,
+              updatedByRole: actor.role,
+            }))
+          );
+
+          const nextStatus =
+            outcomeVal === "failed"
+              ? "rejected"
+              : targetStage.stageCategory === "selected" && outcomeVal === "passed"
+                ? "selected"
+                : "in_process";
+
+          await tx
+            .update(applications)
+            .set({ currentStageId: targetStage.id, status: nextStatus })
+            .where(and(eq(applications.tenantId, actor.tenantId!), inArray(applications.id, matchedAppIds)));
+          advancedCount = matchedAppIds.length;
+        }
+      }
+
+      let pushedSheet: { spreadsheet_id: string; spreadsheet_url: string } | null = null;
+      if (input.push_to_google_title && googleToken) {
+        const matrixRows = reconciled.rows.map((row) => reconciled.headers.map((h) => row[h] ?? ""));
+        pushedSheet = await createAndPopulateSpreadsheet({
+          accessToken: googleToken,
+          title: input.push_to_google_title,
+          tabName: "Reconciled List",
+          headers: reconciled.headers,
+          rows: matrixRows,
+        });
+      }
+
+      await tx.insert(googleSyncLogs).values({
+        tenantId: actor.tenantId!,
+        driveId,
+        operationType: "drive_reconcile",
+        sourceRef: input.company_label,
+        targetRef: pushedSheet?.spreadsheet_url ?? "Drive Workspace",
+        matchedCount: reconciled.stats.matched_count,
+        createdCount: confirmedCount + advancedCount,
+        skippedCount: reconciled.stats.company_only_count,
+        summary: { ...reconciled.stats, confirmedCount, advancedCount },
+        actorUserId: actor.userId,
+      });
+
+      await recordTenantAudit(tx, {
+        tenantId: actor.tenantId!,
+        actor,
+        action: "integrations.drive_reconciled",
+        resourceType: "drive",
+        resourceId: driveId,
+        newState: {
+          companyLabel: input.company_label,
+          ...reconciled.stats,
+          confirmedCount,
+          advancedCount,
+        },
+        requestId: c.get("requestId"),
+      });
+
+      return {
+        error: null,
+        ...reconciled,
+        applied: { confirmed_count: confirmedCount, advanced_count: advancedCount },
+        pushed_sheet: pushedSheet,
+      };
+    });
+
+    if ("error" in outcome && outcome.error === "not_found") {
+      return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive not found in this institution.");
+    }
+    if ("error" in outcome && outcome.error === "stage_not_found") {
+      return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Target drive stage not found for this drive.");
+    }
+    return c.json({ data: outcome });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to reconcile drive with company sheet.";
     return jsonError(c, 400, API_ERROR_CODES.VALIDATION_ERROR, msg);
   }
 });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import {
   Badge,
   Button,
@@ -14,7 +15,7 @@ import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest, checkEmailAvailability } from "../../lib/api.js";
-import { formatBatchStanding } from "../../lib/format.js";
+import { formatBatchStanding, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./TpoDashboard.js";
 
 interface CompanyRow {
@@ -23,6 +24,7 @@ interface CompanyRow {
   sector: string | null;
   tier: string;
   website: string | null;
+  notes?: string | null;
   drives_count: number;
 }
 
@@ -32,6 +34,7 @@ interface RecruiterRow {
   email: string;
   designation: string | null;
   companyName: string;
+  companyId?: string;
   membershipStatus: string;
   assigned_drives_count: number;
 }
@@ -44,8 +47,12 @@ interface BatchOpt {
 
 interface DriveOpt {
   id: string;
+  companyId?: string;
   title: string;
   company_name: string;
+  status?: string;
+  applicants_count?: number;
+  eligible_count?: number;
 }
 
 function parseSkills(raw: string): string[] {
@@ -61,6 +68,7 @@ export function CompaniesPage() {
   const [recruiters, setRecruiters] = useState<RecruiterRow[]>([]);
   const [batches, setBatches] = useState<BatchOpt[]>([]);
   const [drives, setDrives] = useState<DriveOpt[]>([]);
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string>("");
   const [tab, setTab] = useState<"overview" | "add-company" | "invite-recruiter">("overview");
 
   const [createInitialDrive, setCreateInitialDrive] = useState(true);
@@ -85,6 +93,7 @@ export function CompaniesPage() {
         setRecruiters(r.data);
         setBatches(b.data);
         setDrives(d.data);
+        setSelectedCompanyId((prev) => prev || c.data[0]?.id || "");
       })
       .catch((err) => showError(err, "Failed to load companies."));
   }, [showError]);
@@ -255,62 +264,195 @@ export function CompaniesPage() {
         ]}
       />
 
-      {tab === "overview" && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Card className="overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">Partner Companies ({companies.length})</h2>
-              <Button variant="secondary" onClick={() => setTab("add-company")}>
-                + Add Company
-              </Button>
-            </div>
-            {companies.length === 0 ? (
-              <EmptyState title="No companies registered yet" description="Add your first hiring partner to create placement drives." />
-            ) : (
-              <div className="divide-y divide-slate-100 text-sm">
-                {companies.map((c) => (
-                  <div key={c.id} className="px-4 py-3 flex items-center justify-between">
-                    <div>
-                      <div className="font-medium text-slate-900">{c.name}</div>
-                      <div className="text-xs text-slate-500">
-                        {c.tier}
-                        {c.sector ? ` • ${c.sector}` : ""}
-                      </div>
-                    </div>
-                    <Badge tone="neutral">{c.drives_count} drives</Badge>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
+      {tab === "overview" && (() => {
+        const selectedCompany = companies.find((c) => c.id === selectedCompanyId) ?? companies[0] ?? null;
+        const companyDrives = selectedCompany
+          ? drives.filter((d) => d.companyId === selectedCompany.id || d.company_name === selectedCompany.name)
+          : [];
+        const companyRecruiters = selectedCompany
+          ? recruiters.filter((r) => r.companyId === selectedCompany.id || r.companyName === selectedCompany.name)
+          : [];
 
-          <Card className="overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">Authorized Recruiters ({recruiters.length})</h2>
-              <Button variant="secondary" onClick={() => setTab("invite-recruiter")}>
-                + Invite Recruiter
-              </Button>
-            </div>
-            {recruiters.length === 0 ? (
-              <EmptyState title="No recruiters invited yet" description="Invite company representatives and assign them to specific drives." />
-            ) : (
-              <div className="divide-y divide-slate-100 text-sm">
-                {recruiters.map((r) => (
-                  <div key={r.recruiterId} className="px-4 py-3 flex items-center justify-between">
-                    <div>
-                      <div className="font-medium text-slate-900">{r.fullName}</div>
-                      <div className="text-xs text-slate-500">
-                        {r.companyName} &bull; {r.email}
-                      </div>
-                    </div>
-                    <Badge tone="info">{r.assigned_drives_count} assigned</Badge>
+        return (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <Card className="overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-slate-900">Partner Companies ({companies.length})</h2>
+                  <Button variant="secondary" onClick={() => setTab("add-company")}>
+                    + Add Company
+                  </Button>
+                </div>
+                {companies.length === 0 ? (
+                  <EmptyState title="No companies registered yet" description="Add your first hiring partner to create placement drives." />
+                ) : (
+                  <div className="divide-y divide-slate-100 text-sm">
+                    {companies.map((c) => {
+                      const active = selectedCompany?.id === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setSelectedCompanyId(c.id)}
+                          className={`w-full text-left px-4 py-3 flex items-center justify-between cursor-pointer transition ${
+                            active ? "bg-slate-100/90" : "hover:bg-slate-50"
+                          }`}
+                        >
+                          <div>
+                            <div className="font-medium text-slate-900">{c.name}</div>
+                            <div className="text-xs text-slate-500">
+                              {c.tier}
+                              {c.sector ? ` • ${c.sector}` : ""}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Badge tone={active ? "info" : "neutral"}>{c.drives_count} drives</Badge>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
-                ))}
-              </div>
+                )}
+              </Card>
+
+              <Card className="overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-slate-900">Authorized Recruiters ({recruiters.length})</h2>
+                  <Button variant="secondary" onClick={() => setTab("invite-recruiter")}>
+                    + Invite Recruiter
+                  </Button>
+                </div>
+                {recruiters.length === 0 ? (
+                  <EmptyState title="No recruiters invited yet" description="Invite company representatives and assign them to specific drives." />
+                ) : (
+                  <div className="divide-y divide-slate-100 text-sm">
+                    {recruiters.map((r) => (
+                      <div key={r.recruiterId} className="px-4 py-3 flex items-center justify-between">
+                        <div>
+                          <div className="font-medium text-slate-900">{r.fullName}</div>
+                          <div className="text-xs text-slate-500">
+                            {r.companyName} &bull; {r.email}
+                          </div>
+                        </div>
+                        <Badge tone="info">{r.assigned_drives_count} assigned</Badge>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            </div>
+
+            {selectedCompany && (
+              <Card className="p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-semibold text-slate-900">{selectedCompany.name}</h3>
+                      <Badge tone="neutral">{selectedCompany.tier}</Badge>
+                      {selectedCompany.sector && <Badge tone="info">{selectedCompany.sector}</Badge>}
+                    </div>
+                    <div className="text-xs text-slate-500 mt-1 flex flex-wrap gap-3">
+                      {selectedCompany.website && (
+                        <a
+                          href={selectedCompany.website}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-blue-900 underline"
+                        >
+                          {selectedCompany.website}
+                        </a>
+                      )}
+                      {selectedCompany.notes && <span>{selectedCompany.notes}</span>}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Link
+                      to={`/tpo/drives?newForCompany=${selectedCompany.id}`}
+                      className="inline-flex items-center px-3 py-1.5 rounded-md text-xs font-medium bg-slate-900 text-white hover:bg-slate-800"
+                    >
+                      + New Drive for {selectedCompany.name}
+                    </Link>
+                    <Button variant="secondary" onClick={() => setTab("invite-recruiter")}>
+                      Invite HR
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  <div className="lg:col-span-2 space-y-2">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      Drives for {selectedCompany.name} ({companyDrives.length})
+                    </div>
+                    {companyDrives.length === 0 ? (
+                      <div className="p-4 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                        No drives created for {selectedCompany.name} yet. Click{" "}
+                        <Link to={`/tpo/drives?newForCompany=${selectedCompany.id}`} className="text-blue-900 font-medium underline">
+                          + New Drive
+                        </Link>{" "}
+                        to launch one.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-md">
+                        {companyDrives.map((d) => (
+                          <div key={d.id} className="p-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+                            <div>
+                              <div className="font-medium text-slate-900">{d.title}</div>
+                              <div className="text-xs text-slate-500">
+                                {d.status ? formatLabel(d.status) : "Drive"} &bull; {d.eligible_count ?? 0} eligible &bull;{" "}
+                                {d.applicants_count ?? 0} applied
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              <Link
+                                to={`/tpo/drives?driveId=${d.id}&tab=forms-sheets`}
+                                className="px-2.5 py-1.5 rounded-md border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                Forms &amp; Sheets
+                              </Link>
+                              <Link
+                                to={`/tpo/drives?driveId=${d.id}`}
+                                className="px-2.5 py-1.5 rounded-md bg-slate-900 text-xs font-medium text-white hover:bg-slate-800"
+                              >
+                                Manage Drive &rarr;
+                              </Link>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      Company HRs ({companyRecruiters.length})
+                    </div>
+                    {companyRecruiters.length === 0 ? (
+                      <div className="p-4 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                        No HR contacts invited for {selectedCompany.name} yet.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-md">
+                        {companyRecruiters.map((r) => (
+                          <div key={r.recruiterId} className="p-3 text-xs">
+                            <div className="font-medium text-slate-900">{r.fullName}</div>
+                            <div className="text-slate-500">{r.email}</div>
+                            <div className="mt-1 flex items-center justify-between text-slate-500">
+                              <span>{r.designation || "Recruiter"}</span>
+                              <Badge tone={r.membershipStatus === "active" ? "success" : "neutral"}>
+                                {formatLabel(r.membershipStatus)}
+                              </Badge>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </Card>
             )}
-          </Card>
-        </div>
-      )}
+          </div>
+        );
+      })()}
 
       {tab === "add-company" && (
         <Card className="p-6 max-w-3xl">

@@ -416,3 +416,25 @@ export const GoogleFormLinkCreateSchema = z.object({
     .max(30)
     .default([]),
 });
+
+export const DriveReconcileRequestSchema = z.object({
+  drive_scope: z.enum(["applicants", "eligible_and_applicants"]).default("applicants"),
+  company_label: z.string().trim().min(1).max(80).default("Company Sheet"),
+  company_rows: z.array(z.record(z.string())).max(2000).optional(),
+  company_google_sheet: z
+    .object({ spreadsheet_id: z.string().trim().min(5).max(200), range: z.string().trim().min(1).max(120) })
+    .optional(),
+  match_on: z.enum(["email", "roll_number"]).default("email"),
+  company_key_column: z.string().trim().min(1).max(120),
+  join_type: z.enum(["outer", "inner", "left"]).default("outer"),
+  apply_actions: z
+    .object({
+      confirm_external: z.boolean().default(false),
+      external_confirmation_ref: z.string().trim().max(160).optional(),
+      advance_stage_id: z.string().uuid().optional(),
+      stage_outcome: z.enum(["passed", "failed", "on_hold"]).default("passed"),
+      stage_remarks: z.string().trim().max(300).optional(),
+    })
+    .optional(),
+  push_to_google_title: z.string().trim().min(1).max(160).optional(),
+});

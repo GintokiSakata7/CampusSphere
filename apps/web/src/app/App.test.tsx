@@ -3,7 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiRequest, saveStoredSession, type StoredSession } from "../lib/api.js";
-import { formatBatchStanding } from "../lib/format.js";
+import { formatBatchStanding, parseCsvRecords } from "../lib/format.js";
 import { AppRoutes } from "./App.js";
 import { AuthProvider } from "./AuthContext.js";
 
@@ -134,5 +134,78 @@ describe("CampusBridge authentication & portal boundaries", () => {
     const res = await apiRequest<{ data: { ok: boolean } }>("/api/v1/health");
     expect(res.data.ok).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("parses quoted CSV fields cleanly and loads Google Workspace Hub for TPO sessions", async () => {
+    const parsed = parseCsvRecords('Name,Location\n"Aarav ""Ace""","Bengaluru, Karnataka"\nDiya,Pune');
+    expect(parsed).toEqual([
+      { Name: 'Aarav "Ace"', Location: "Bengaluru, Karnataka" },
+      { Name: "Diya", Location: "Pune" },
+    ]);
+
+    const tpoSession: StoredSession = {
+      token: "tpo-token",
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      user: { id: "u1", email: "tpo@college.edu.in", full_name: "Primary TPO" },
+      role: "tpo",
+      membership: {
+        id: "m1",
+        tenant_id: "t1",
+        tenant_name: "Alpha Tech",
+        tenant_slug: "alpha-tech",
+        role: "tpo",
+        is_primary_owner: true,
+      },
+      coordinator_scopes: [],
+    };
+    saveStoredSession(tpoSession);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              actor: {
+                userId: tpoSession.user.id,
+                role: "tpo",
+                isPrimaryOwner: true,
+              },
+              coordinator_scopes: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/v1/integrations/google/status")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              oauth_configured: true,
+              callback_url: "https://api.example.com/callback",
+              connection: null,
+              form_links: [],
+              recent_logs: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/v1/drives")) {
+        return new Response(
+          JSON.stringify({ data: [{ id: "d1", title: "SDE Intern", company_name: "Acme" }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    renderRoute("/tpo/integrations");
+
+    await waitFor(() => {
+      expect(screen.getByText(/Google Workspace Hub/i)).toBeInTheDocument();
+      expect(screen.getByText(/Where Workflows Live Now/i)).toBeInTheDocument();
+      expect(screen.getByText(/Open Drive Forms & Sheets/i)).toBeInTheDocument();
+    });
   });
 });

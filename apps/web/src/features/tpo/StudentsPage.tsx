@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
+  Alert,
   Badge,
   Button,
   Card,
@@ -103,6 +104,26 @@ export function StudentsPage() {
   const [csvPreview, setCsvPreview] = useState<ParsedCsvRow[]>([]);
   const [csvReport, setCsvReport] = useState<CsvImportReport | null>(null);
 
+  const [importSource, setImportSource] = useState<"csv" | "gsheet">("csv");
+  const [googleConnected, setGoogleConnected] = useState(false);
+  const [gsheetUrl, setGsheetUrl] = useState("");
+  const [gsheetTabs, setGsheetTabs] = useState<string[]>([]);
+  const [gsheetTab, setGsheetTab] = useState("");
+  const [gsheetCols, setGsheetCols] = useState<string[]>([]);
+  const [colRoll, setColRoll] = useState("roll_number");
+  const [colName, setColName] = useState("full_name");
+  const [colEmail, setColEmail] = useState("email");
+  const [colDept, setColDept] = useState("department_code");
+  const [colYear, setColYear] = useState("graduation_year");
+  const [colCgpa, setColCgpa] = useState("current_cgpa");
+  const [colBacklogs, setColBacklogs] = useState("active_backlogs");
+  const [gsheetReport, setGsheetReport] = useState<{
+    dry_run: boolean;
+    created_or_valid_count: number;
+    skipped_count: number;
+    results: Array<{ roll_number: string; email: string; status: string; reason?: string }>;
+  } | null>(null);
+
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
@@ -110,11 +131,15 @@ export function StudentsPage() {
       apiRequest<{ data: StudentRow[] }>("/api/v1/students"),
       apiRequest<{ data: OrgOpt[] }>("/api/v1/org/departments"),
       apiRequest<{ data: OrgOpt[] }>("/api/v1/org/batches"),
+      apiRequest<{ data: { connection: { status: string } | null } }>("/api/v1/integrations/google/status").catch(() => ({
+        data: { connection: null },
+      })),
     ])
-      .then(([s, d, ba]) => {
+      .then(([s, d, ba, gs]) => {
         setStudents(s.data);
         setDepartments(d.data);
         setBatches(ba.data);
+        setGoogleConnected(gs.data.connection?.status === "active");
         setDeptId((prev) => prev || (d.data.length === 1 ? d.data[0]!.id : ""));
         setBatchId((prev) => prev || (ba.data.length === 1 ? ba.data[0]!.id : ""));
       })
@@ -249,6 +274,62 @@ export function StudentsPage() {
     }
   }
 
+  async function handleInspectGoogleSheet() {
+    if (busy || !gsheetUrl.trim()) return;
+    setBusy("inspect-gsheet");
+    try {
+      const encoded = encodeURIComponent(gsheetUrl.trim());
+      const res = await apiRequest<{
+        data: { tabs: string[]; sample_rows: Array<Record<string, string>> };
+      }>(`/api/v1/integrations/google/spreadsheets/${encoded}`);
+      setGsheetTabs(res.data.tabs);
+      setGsheetTab(res.data.tabs[0] ?? "Sheet1");
+      setGsheetCols(res.data.sample_rows[0] ? Object.keys(res.data.sample_rows[0]) : []);
+      showNotice(`Loaded ${res.data.tabs.length} tab(s) from Google Sheet.`);
+    } catch (err) {
+      showError(err, "Unable to inspect Google Sheet.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleRunGoogleImport(dryRun: boolean) {
+    if (busy || !gsheetUrl.trim() || !gsheetTab) return;
+    setBusy(dryRun ? "dry-gsheet" : "commit-gsheet");
+    try {
+      const res = await apiRequest<{ data: typeof gsheetReport }>(
+        `/api/v1/integrations/sheets/import-students?dry_run=${dryRun ? "true" : "false"}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            spreadsheet_id: gsheetUrl.trim(),
+            range: `${gsheetTab}!A1:Z2000`,
+            mapping: {
+              roll_number: colRoll,
+              full_name: colName,
+              email: colEmail,
+              department_code: colDept,
+              graduation_year: colYear,
+              current_cgpa: colCgpa || undefined,
+              active_backlogs: colBacklogs || undefined,
+            },
+          }),
+        }
+      );
+      setGsheetReport(res.data);
+      showNotice(
+        dryRun
+          ? `Dry run checked: ${res.data?.created_or_valid_count ?? 0} valid, ${res.data?.skipped_count ?? 0} skipped.`
+          : `Imported ${res.data?.created_or_valid_count ?? 0} students into college directory.`
+      );
+      if (!dryRun) load();
+    } catch (err) {
+      showError(err, "Google Sheet student import failed.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const visibleStudents = students.filter((s) => {
     if (deptFilter !== "all" && s.departmentId !== deptFilter) return false;
     if (batchFilter !== "all" && s.batchId !== batchFilter) return false;
@@ -312,7 +393,7 @@ export function StudentsPage() {
         items={[
           { id: "directory", label: "Student Directory", count: students.length },
           { id: "add", label: "Add Student" },
-          { id: "csv", label: "CSV Bulk Import" },
+          { id: "csv", label: "Import Roster" },
         ]}
       />
 
@@ -579,99 +660,233 @@ export function StudentsPage() {
       )}
 
       {tab === "csv" && (
-        <Card className="p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <Card className="p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Bulk Import Students via CSV</h2>
+              <h2 className="text-base font-semibold text-slate-900">Import Verified Student Roster</h2>
               <p className="text-sm text-slate-500">
-                Columns: <span className="font-mono text-xs">roll_number,full_name,email,department_code,graduation_year,current_cgpa,active_backlogs</span>
+                Upload a CSV or pull directly from a connected Google Sheet to provision verified student cohorts.
               </p>
             </div>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() =>
-                downloadCsv(
-                  "students-import-template.csv",
-                  ["roll_number", "full_name", "email", "department_code", "graduation_year", "current_cgpa", "active_backlogs"],
-                  [["23CSE101", "Aarav Sharma", "aarav@college.edu.in", departments[0]?.code ?? "CSE", "2027", "8.40", "0"]]
-                )
-              }
-            >
-              Download Sample CSV
-            </Button>
+            <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setImportSource("csv")}
+                className={`px-3 py-1.5 rounded font-medium cursor-pointer transition ${
+                  importSource === "csv" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Upload CSV / Paste
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportSource("gsheet")}
+                className={`px-3 py-1.5 rounded font-medium cursor-pointer transition ${
+                  importSource === "gsheet" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Pull from Google Sheet
+              </button>
+            </div>
           </div>
 
-          <div>
-            <FieldLabel>Upload CSV File or Paste Rows</FieldLabel>
-            <input type="file" accept=".csv,text/csv" onChange={handleCsvFile} className="block text-sm text-slate-600 mb-3" />
-            <textarea
-              rows={5}
-              value={csvText}
-              onChange={(e) => {
-                setCsvText(e.target.value);
-                setCsvPreview(parseStudentCsv(e.target.value));
-                setCsvReport(null);
-              }}
-              placeholder="23CSE101,Aarav Sharma,aarav@college.edu.in,CSE,2027,8.40,0"
-              className="w-full p-3 border border-slate-300 rounded-md text-sm font-mono bg-white"
-            />
-          </div>
-
-          {csvPreview.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="text-sm font-medium text-slate-900">Ready to import {csvPreview.length} row(s)</div>
-                <Button type="button" disabled={busy !== null} onClick={handleRunCsvImport}>
-                  {busy === "csv" ? "Importing..." : `Import ${csvPreview.length} Students`}
+          {importSource === "csv" ? (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <p className="text-xs text-slate-500">
+                  Columns: <span className="font-mono">roll_number,full_name,email,department_code,graduation_year,current_cgpa,active_backlogs</span>
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() =>
+                    downloadCsv(
+                      "students-import-template.csv",
+                      ["roll_number", "full_name", "email", "department_code", "graduation_year", "current_cgpa", "active_backlogs"],
+                      [["23CSE101", "Aarav Sharma", "aarav@college.edu.in", departments[0]?.code ?? "CSE", "2027", "8.40", "0"]]
+                    )
+                  }
+                >
+                  Download Sample CSV
                 </Button>
               </div>
-              <div className="overflow-x-auto max-h-56 border border-slate-200 rounded-md">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
-                    <tr>
-                      <th className="px-3 py-2">Roll No</th>
-                      <th className="px-3 py-2">Name</th>
-                      <th className="px-3 py-2">Email</th>
-                      <th className="px-3 py-2">Dept</th>
-                      <th className="px-3 py-2">Grad Year</th>
-                      <th className="px-3 py-2">CGPA</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {csvPreview.map((r, idx) => (
-                      <tr key={idx}>
-                        <td className="px-3 py-2 font-mono">{r.roll_number}</td>
-                        <td className="px-3 py-2">{r.full_name}</td>
-                        <td className="px-3 py-2">{r.email}</td>
-                        <td className="px-3 py-2">{r.department_code}</td>
-                        <td className="px-3 py-2">{r.graduation_year}</td>
-                        <td className="px-3 py-2">{r.current_cgpa}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
 
-          {csvReport && (
-            <div className="border border-slate-200 rounded-md p-4 bg-slate-50 space-y-2">
-              <div className="text-sm font-semibold text-slate-900">
-                Import Summary: {csvReport.created_count} created, {csvReport.skipped_count} skipped
+              <div>
+                <FieldLabel>Upload CSV File or Paste Rows</FieldLabel>
+                <input type="file" accept=".csv,text/csv" onChange={handleCsvFile} className="block text-sm text-slate-600 mb-3" />
+                <textarea
+                  rows={5}
+                  value={csvText}
+                  onChange={(e) => {
+                    setCsvText(e.target.value);
+                    setCsvPreview(parseStudentCsv(e.target.value));
+                    setCsvReport(null);
+                  }}
+                  placeholder="23CSE101,Aarav Sharma,aarav@college.edu.in,CSE,2027,8.40,0"
+                  className="w-full p-3 border border-slate-300 rounded-md text-sm font-mono bg-white"
+                />
               </div>
-              <div className="max-h-40 overflow-y-auto text-xs space-y-1">
-                {csvReport.results.map((r, i) => (
-                  <div key={i} className="flex justify-between">
-                    <span>
-                      {r.roll_number} ({r.email})
-                    </span>
-                    <span className={r.status === "created" ? "text-emerald-700 font-medium" : "text-rose-700"}>
-                      {r.status === "created" ? "Created" : `Skipped: ${r.reason}`}
-                    </span>
+
+              {csvPreview.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="text-sm font-medium text-slate-900">Ready to import {csvPreview.length} row(s)</div>
+                    <Button type="button" disabled={busy !== null} onClick={handleRunCsvImport}>
+                      {busy === "csv" ? "Importing..." : `Import ${csvPreview.length} Students`}
+                    </Button>
                   </div>
-                ))}
+                  <div className="overflow-x-auto max-h-56 border border-slate-200 rounded-md">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
+                        <tr>
+                          <th className="px-3 py-2">Roll No</th>
+                          <th className="px-3 py-2">Name</th>
+                          <th className="px-3 py-2">Email</th>
+                          <th className="px-3 py-2">Dept</th>
+                          <th className="px-3 py-2">Grad Year</th>
+                          <th className="px-3 py-2">CGPA</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {csvPreview.map((r, idx) => (
+                          <tr key={idx}>
+                            <td className="px-3 py-2 font-mono">{r.roll_number}</td>
+                            <td className="px-3 py-2">{r.full_name}</td>
+                            <td className="px-3 py-2">{r.email}</td>
+                            <td className="px-3 py-2">{r.department_code}</td>
+                            <td className="px-3 py-2">{r.graduation_year}</td>
+                            <td className="px-3 py-2">{r.current_cgpa}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {csvReport && (
+                <div className="border border-slate-200 rounded-md p-4 bg-slate-50 space-y-2">
+                  <div className="text-sm font-semibold text-slate-900">
+                    Import Summary: {csvReport.created_count} created, {csvReport.skipped_count} skipped
+                  </div>
+                  <div className="max-h-40 overflow-y-auto text-xs space-y-1">
+                    {csvReport.results.map((r, i) => (
+                      <div key={i} className="flex justify-between">
+                        <span>
+                          {r.roll_number} ({r.email})
+                        </span>
+                        <span className={r.status === "created" ? "text-emerald-700 font-medium" : "text-rose-700"}>
+                          {r.status === "created" ? "Created" : `Skipped: ${r.reason}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : !googleConnected ? (
+            <Alert tone="info">
+              Connect your TPO Google Account in{" "}
+              <Link to="/tpo/integrations" className="underline font-medium">
+                Google Workspace
+              </Link>{" "}
+              to pull student directories directly from Google Sheets, or switch to &ldquo;Upload CSV / Paste&rdquo;.
+            </Alert>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex gap-2 items-end">
+                <div className="flex-1">
+                  <FieldLabel>Google Sheet URL or Spreadsheet ID</FieldLabel>
+                  <Input
+                    value={gsheetUrl}
+                    onChange={(e) => setGsheetUrl(e.target.value)}
+                    placeholder="https://docs.google.com/spreadsheets/d/..."
+                  />
+                </div>
+                <Button variant="secondary" disabled={busy !== null || !gsheetUrl.trim()} onClick={handleInspectGoogleSheet}>
+                  {busy === "inspect-gsheet" ? "Loading..." : "Load Tabs & Columns"}
+                </Button>
               </div>
+
+              {gsheetTabs.length > 0 && (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                      <FieldLabel>Sheet Tab</FieldLabel>
+                      <select
+                        value={gsheetTab}
+                        onChange={(e) => setGsheetTab(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                      >
+                        {gsheetTabs.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <FieldLabel>Roll No Column</FieldLabel>
+                      <Input value={colRoll} onChange={(e) => setColRoll(e.target.value)} list="gs-student-cols" />
+                    </div>
+                    <div>
+                      <FieldLabel>Full Name Column</FieldLabel>
+                      <Input value={colName} onChange={(e) => setColName(e.target.value)} list="gs-student-cols" />
+                    </div>
+                    <div>
+                      <FieldLabel>Email Column</FieldLabel>
+                      <Input value={colEmail} onChange={(e) => setColEmail(e.target.value)} list="gs-student-cols" />
+                    </div>
+                    <div>
+                      <FieldLabel>Dept Code Column</FieldLabel>
+                      <Input value={colDept} onChange={(e) => setColDept(e.target.value)} list="gs-student-cols" />
+                    </div>
+                    <div>
+                      <FieldLabel>Grad Year Column</FieldLabel>
+                      <Input value={colYear} onChange={(e) => setColYear(e.target.value)} list="gs-student-cols" />
+                    </div>
+                    <div>
+                      <FieldLabel>CGPA Column</FieldLabel>
+                      <Input value={colCgpa} onChange={(e) => setColCgpa(e.target.value)} list="gs-student-cols" />
+                    </div>
+                    <div>
+                      <FieldLabel>Backlogs Column</FieldLabel>
+                      <Input value={colBacklogs} onChange={(e) => setColBacklogs(e.target.value)} list="gs-student-cols" />
+                    </div>
+                    <datalist id="gs-student-cols">
+                      {gsheetCols.map((c) => (
+                        <option key={c} value={c} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <Button variant="secondary" disabled={busy !== null} onClick={() => handleRunGoogleImport(true)}>
+                      Dry-Run Preview
+                    </Button>
+                    <Button disabled={busy !== null} onClick={() => handleRunGoogleImport(false)}>
+                      Commit Student Import
+                    </Button>
+                  </div>
+                </>
+              )}
+
+              {gsheetReport && (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-md text-xs space-y-1">
+                  <div className="font-semibold text-slate-900">
+                    {gsheetReport.dry_run ? "Dry Run" : "Committed"}: {gsheetReport.created_or_valid_count} valid/created,{" "}
+                    {gsheetReport.skipped_count} skipped
+                  </div>
+                  {gsheetReport.results
+                    .filter((r) => r.status === "skipped")
+                    .slice(0, 15)
+                    .map((r, i) => (
+                      <div key={i} className="text-rose-700">
+                        {r.roll_number} ({r.email}): {r.reason}
+                      </div>
+                    ))}
+                </div>
+              )}
             </div>
           )}
         </Card>

@@ -8,6 +8,8 @@ import { PlatformLoginPage } from "../features/auth/PlatformLoginPage.js";
 import { RecruiterLoginPage } from "../features/auth/RecruiterLoginPage.js";
 import { RegisterCollegePage } from "../features/auth/RegisterCollegePage.js";
 import { CoordinatorDashboard } from "../features/coordinator/CoordinatorDashboard.js";
+import { PrivacyPolicyPage } from "../features/legal/PrivacyPolicyPage.js";
+import { TermsOfServicePage } from "../features/legal/TermsOfServicePage.js";
 import { SuperAdminDashboard } from "../features/platform/SuperAdminDashboard.js";
 import { RecruiterDashboard } from "../features/recruiter/RecruiterDashboard.js";
 import { DriveRegistrationPage } from "../features/student/DriveRegistrationPage.js";
@@ -41,6 +43,8 @@ export function AppRoutes() {
       <Route path="/register-college" element={<RegisterCollegePage />} />
       <Route path="/activate" element={<ActivateInvitePage />} />
       <Route path="/apply/:driveId" element={<DriveRegistrationPage />} />
+      <Route path="/privacy" element={<PrivacyPolicyPage />} />
+      <Route path="/terms" element={<TermsOfServicePage />} />
 
       {/* Direct-access Majin operator login (intentionally unlinked from public UI) */}
       <Route path="/platform/login" element={<PlatformLoginPage />} />

@@ -208,4 +208,16 @@ describe("CampusBridge authentication & portal boundaries", () => {
       expect(screen.getByText(/Open Drive Forms & Sheets/i)).toBeInTheDocument();
     });
   });
+
+  it("renders public Privacy Policy (including Google Limited Use disclosure) and Terms of Service routes", () => {
+    const privacyView = renderRoute("/privacy");
+    expect(screen.getByRole("heading", { name: "Privacy Policy" })).toBeInTheDocument();
+    expect(screen.getAllByText(/Google API Services User Data Policy/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Limited Use/i).length).toBeGreaterThan(0);
+    privacyView.unmount();
+
+    renderRoute("/terms");
+    expect(screen.getByRole("heading", { name: "Terms of Service" })).toBeInTheDocument();
+    expect(screen.getByText(/Institutional Ownership & Data Accuracy/i)).toBeInTheDocument();
+  });
 });

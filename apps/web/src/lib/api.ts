@@ -1,7 +1,18 @@
 import type { CollegeRegistrationRequestSchema, Role } from "@campusbridge/shared";
 import type { z } from "zod";
 
-const API_BASE = import.meta.env.VITE_API_URL ?? "";
+export function resolveApiBaseUrl(envBase?: string, hostname?: string): string {
+  const configured = envBase?.trim();
+  if (configured) {
+    return configured.replace(/\/$/, "");
+  }
+  const host = hostname?.toLowerCase() ?? "";
+  if (host === "campussphere.pages.dev" || host.endsWith(".campussphere.pages.dev")) {
+    return "https://campussphere-api.campussphere.workers.dev";
+  }
+  return "";
+}
+
 const SESSION_KEY = "cb_session_v1";
 
 export interface CoordinatorScopeDto {
@@ -89,6 +100,10 @@ function waitMs(ms: number): Promise<void> {
 }
 
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const apiBase = resolveApiBaseUrl(
+    import.meta.env.VITE_API_URL,
+    typeof window !== "undefined" ? window.location.hostname : undefined
+  );
   const session = loadStoredSession();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -113,7 +128,7 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+      res = await fetch(`${apiBase}${path}`, { ...init, headers });
       lastFetchError = null;
       if (!RETRYABLE_GET_STATUSES.has(res.status) || attempt === maxAttempts - 1) {
         break;
@@ -129,6 +144,10 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
 
   if (!res) {
     throw lastFetchError instanceof Error ? lastFetchError : new Error("Network request failed.");
+  }
+  const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+  if (contentType.includes("text/html")) {
+    throw new ApiError("Received an HTML page instead of an API JSON response. Check API URL routing.", res.status);
   }
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {

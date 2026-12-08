@@ -104,9 +104,10 @@ export function IntegrationsPage() {
       apiRequest<{ data: DriveOption[] }>("/api/v1/drives"),
     ])
       .then(([st, dr]) => {
-        setStatusData(st.data);
-        setDrives(dr.data);
-        setJumpDriveId((prev) => prev || dr.data[0]?.id || "");
+        const driveList = Array.isArray(dr?.data) ? dr.data : [];
+        setStatusData(st?.data ?? null);
+        setDrives(driveList);
+        setJumpDriveId((prev) => prev || driveList[0]?.id || "");
       })
       .catch((err) => showError(err, "Failed to load Google Workspace status."));
   }, [showError]);

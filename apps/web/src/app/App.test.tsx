@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apiRequest, saveStoredSession, type StoredSession } from "../lib/api.js";
+import { apiRequest, resolveApiBaseUrl, saveStoredSession, type StoredSession } from "../lib/api.js";
 import { formatBatchStanding, parseCsvRecords } from "../lib/format.js";
 import { AppRoutes } from "./App.js";
 import { AuthProvider } from "./AuthContext.js";
@@ -219,5 +219,26 @@ describe("CampusBridge authentication & portal boundaries", () => {
     renderRoute("/terms");
     expect(screen.getByRole("heading", { name: "Terms of Service" })).toBeInTheDocument();
     expect(screen.getByText(/Institutional Ownership & Data Accuracy/i)).toBeInTheDocument();
+  });
+
+  it("resolves production Pages host to live API Worker and rejects HTML SPA fallbacks", async () => {
+    expect(resolveApiBaseUrl(undefined, "127.0.0.1")).toBe("");
+    expect(resolveApiBaseUrl(undefined, "campussphere.pages.dev")).toBe(
+      "https://campussphere-api.campussphere.workers.dev"
+    );
+    expect(resolveApiBaseUrl(undefined, "72a1aa9a.campussphere.pages.dev")).toBe(
+      "https://campussphere-api.campussphere.workers.dev"
+    );
+    expect(resolveApiBaseUrl("https://api.campussphere.in/", "campussphere.pages.dev")).toBe(
+      "https://api.campussphere.in"
+    );
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("<!doctype html><html></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      })
+    );
+    await expect(apiRequest("/api/v1/drives")).rejects.toThrow(/Received an HTML page/i);
   });
 });

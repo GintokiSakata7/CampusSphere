@@ -7,6 +7,7 @@ import {
   departments,
   driveEligibilityRules,
   driveGoogleFormLinks,
+  driveNudges,
   driveStages,
   driveStudentEligibility,
   drives,
@@ -17,6 +18,7 @@ import {
   studentAcademicRecords,
   studentProfiles,
   tenantMemberships,
+  tenantSettings,
   tenants,
   users,
   withTenantTx,
@@ -26,6 +28,7 @@ import {
   AssignRecruiterDriveSchema,
   DriveCreateSchema,
   DriveFormConfigUpdateSchema,
+  DriveNudgeSchema,
   DriveStageInputSchema,
   DriveStageReorderSchema,
   DriveUpdateSchema,
@@ -33,7 +36,7 @@ import {
   evaluateStudentEligibility,
   hasPermission,
 } from "@campusbridge/shared";
-import { and, asc, count, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { resolveTenantAcademicYearId } from "../../lib/academic-year.js";
@@ -45,7 +48,7 @@ import { recordTenantAudit } from "../audit/service.js";
 import { dispatchRecruiterInviteEmail, prepareRecruiterInvitation, resolveOrCreateCompany } from "../companies/service.js";
 import { ensureDriveGoogleForm } from "../integrations/form-generator.js";
 import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
-import { buildDrivePublishedEmail } from "../notifications/templates.js";
+import { buildDrivePublishedEmail, buildDriveTargetedNudgeEmail } from "../notifications/templates.js";
 import { buildDriveOutcomePdf } from "../reports/pdf.js";
 import { evaluateDriveCohort, materializeDriveEligibility } from "./service.js";
 
@@ -1634,6 +1637,207 @@ drivesRouter.get("/:id/report.pdf", async (c) => {
       "Content-Type": "application/pdf",
       "Content-Disposition": `attachment; filename="campussphere-drive-${safeSlug}.pdf"`,
       "Cache-Control": "no-store",
+    },
+  });
+});
+
+drivesRouter.post("/:id/nudge-unregistered", async (c) => {
+  const actor = c.get("actor")!;
+  const canAll = hasPermission(actor, "drives:manage");
+  const canScoped = hasPermission(actor, "announcements:send_scoped");
+  if (!canAll && !canScoped) {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not authorized to send targeted drive nudges.");
+  }
+
+  const raw = await c.req.json().catch(() => ({}));
+  const parsed = DriveNudgeSchema.safeParse(raw ?? {});
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid drive nudge payload.", parsed.error.flatten());
+  }
+
+  const driveId = c.req.param("id");
+  const db = c.get("db");
+  const scopes = c.get("coordinatorScopes") ?? [];
+  const requestedIds = parsed.data.student_ids ? new Set(parsed.data.student_ids) : null;
+
+  const prep = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [tenant] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
+    const [settingsRow] = await tx
+      .select({ reminderPolicy: tenantSettings.reminderPolicy })
+      .from(tenantSettings)
+      .where(eq(tenantSettings.tenantId, actor.tenantId!))
+      .limit(1);
+    const policy = (settingsRow?.reminderPolicy ?? {}) as { max_daily_nudges_per_user?: unknown };
+    const dailyCap = Math.min(10, Math.max(1, Number(policy.max_daily_nudges_per_user ?? 3) || 3));
+
+    const [driveRow] = await tx
+      .select({
+        id: drives.id,
+        title: drives.title,
+        status: drives.status,
+        registrationEndAt: drives.registrationEndAt,
+        companyName: companies.name,
+      })
+      .from(drives)
+      .innerJoin(companies, eq(drives.companyId, companies.id))
+      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+      .limit(1);
+
+    if (!driveRow) return { error: "not_found" as const };
+    if (driveRow.status !== "registration_open") return { error: "not_open" as const };
+
+    const [senderUser] = await tx.select({ fullName: users.fullName }).from(users).where(eq(users.id, actor.userId)).limit(1);
+
+    const evaluated = await evaluateDriveCohort(tx, actor.tenantId!, driveId);
+    const scopedCohort = canAll ? evaluated : evaluated.filter((s) => isStudentInCoordinatorScopes(s, scopes));
+
+    const existingApps = await tx
+      .select({ studentId: applications.studentId, status: applications.status })
+      .from(applications)
+      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.driveId, driveId)));
+    const appliedIds = new Set(existingApps.filter((a) => a.status !== "withdrawn").map((a) => a.studentId));
+
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const recentNudges = await tx
+      .select({ recipientUserId: driveNudges.recipientUserId })
+      .from(driveNudges)
+      .where(and(eq(driveNudges.tenantId, actor.tenantId!), gte(driveNudges.createdAt, since24h)));
+
+    const usageMap = new Map<string, number>();
+    for (const n of recentNudges) {
+      usageMap.set(n.recipientUserId, (usageMap.get(n.recipientUserId) ?? 0) + 1);
+    }
+
+    const candidates = scopedCohort.filter((s) => {
+      if (!s.evaluation.isEligible) return false;
+      if (appliedIds.has(s.studentId)) return false;
+      if (requestedIds && !requestedIds.has(s.studentId)) return false;
+      return true;
+    });
+
+    const userIds = candidates.map((s) => s.userId);
+    const activeUserRows =
+      userIds.length === 0
+        ? []
+        : await tx
+            .select({ id: users.id, status: users.status })
+            .from(users)
+            .where(inArray(users.id, userIds));
+    const activeUserSet = new Set(activeUserRows.filter((u) => u.status === "active").map((u) => u.id));
+
+    return {
+      error: null,
+      collegeName: tenant?.name ?? "CampusSphere",
+      senderName: senderUser?.fullName ?? "Placement Cell",
+      drive: driveRow,
+      dailyCap,
+      candidates: candidates
+        .filter((cnd) => activeUserSet.has(cnd.userId))
+        .map((cnd) => ({
+          ...cnd,
+          usedLast24h: usageMap.get(cnd.userId) ?? 0,
+        })),
+    };
+  });
+
+  if (prep.error === "not_found") {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive not found.");
+  }
+  if (prep.error === "not_open") {
+    return jsonError(c, 409, API_ERROR_CODES.CONFLICT, "Drive registration must be open to send unregistered nudges.");
+  }
+
+  let sentCount = 0;
+  let queuedOrSkipped = 0;
+  let skippedRateLimited = 0;
+  const rateLimitedStudentIds: string[] = [];
+  const deadlineText = prep.drive.registrationEndAt
+    ? prep.drive.registrationEndAt.toISOString()
+    : "Until registration closes";
+  const applyUrl = buildPublicAppUrl(c.env, `/apply/${driveId}`);
+
+  const sentRecords: Array<{
+    studentId: string;
+    userId: string;
+    emailStatus: "sent" | "queued_retry" | "skipped";
+  }> = [];
+
+  for (const stu of prep.candidates) {
+    if (stu.usedLast24h >= prep.dailyCap) {
+      skippedRateLimited++;
+      rateLimitedStudentIds.push(stu.studentId);
+      continue;
+    }
+
+    const template = buildDriveTargetedNudgeEmail({
+      collegeName: prep.collegeName,
+      studentName: stu.fullName,
+      companyName: prep.drive.companyName,
+      driveTitle: prep.drive.title,
+      senderName: prep.senderName,
+      deadlineText,
+      customMessage: parsed.data.custom_message,
+      portalUrl: applyUrl,
+    });
+    const mail = await sendTrackedEmail(db, c.env, {
+      tenantId: actor.tenantId!,
+      to: stu.email,
+      templateKey: "drive.targeted_nudge",
+      ...template,
+    });
+    if (mail.status === "sent") sentCount++;
+    else queuedOrSkipped++;
+
+    sentRecords.push({
+      studentId: stu.studentId,
+      userId: stu.userId,
+      emailStatus: mail.status === "sent" ? "sent" : mail.status === "failed" ? "queued_retry" : "skipped",
+    });
+  }
+
+  await withTenantTx(db, actor.tenantId!, async (tx) => {
+    if (sentRecords.length > 0) {
+      await tx.insert(driveNudges).values(
+        sentRecords.map((rec) => ({
+          tenantId: actor.tenantId!,
+          driveId,
+          studentId: rec.studentId,
+          recipientUserId: rec.userId,
+          sentByUserId: actor.userId,
+          channel: "email",
+          nudgeKind: "manual_nudge",
+          emailStatus: rec.emailStatus,
+          customMessage: parsed.data.custom_message ?? null,
+        }))
+      );
+    }
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "drive.unregistered_nudged",
+      resourceType: "drive",
+      resourceId: driveId,
+      newState: {
+        targeted_count: prep.candidates.length,
+        sent_count: sentCount,
+        queued_or_skipped: queuedOrSkipped,
+        skipped_rate_limited: skippedRateLimited,
+        daily_cap: prep.dailyCap,
+      },
+      requestId: c.get("requestId"),
+    });
+  });
+
+  return c.json({
+    data: {
+      targeted_count: prep.candidates.length,
+      nudged_count: sentRecords.length,
+      emails_sent: sentCount,
+      emails_queued_or_skipped: queuedOrSkipped,
+      skipped_rate_limited: skippedRateLimited,
+      daily_cap: prep.dailyCap,
+      rate_limited_student_ids: rateLimitedStudentIds,
     },
   });
 });

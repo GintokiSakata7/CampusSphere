@@ -377,3 +377,34 @@ export function buildDriveDeadlineReminderEmail(input: {
   });
   return { subject, ...content };
 }
+
+export function buildDriveTargetedNudgeEmail(input: {
+  collegeName: string;
+  studentName: string;
+  companyName: string;
+  driveTitle: string;
+  senderName: string;
+  deadlineText: string;
+  customMessage?: string;
+  portalUrl: string;
+}) {
+  const subject = `Action Needed: Apply for ${input.companyName} — ${input.driveTitle}`;
+  const intro = input.customMessage
+    ? `Hello ${input.studentName}, ${input.senderName} (${input.collegeName} Placement Cell) sent a targeted reminder regarding ${input.companyName} — ${input.driveTitle}: "${input.customMessage}"`
+    : `Hello ${input.studentName}, your profile is eligible for ${input.companyName} — ${input.driveTitle}, and you have not submitted an application yet.`;
+  const content = renderInvitationShell({
+    eyebrow: `${input.collegeName} • Placement Cell Reminder`,
+    heading: `Don't miss ${input.companyName} — ${input.driveTitle}`,
+    badgeText: "Eligible • Pending Application",
+    intro,
+    details: [
+      { label: "Company", value: input.companyName },
+      { label: "Role", value: input.driveTitle },
+      { label: "Registration Cutoff", value: input.deadlineText },
+    ],
+    ctaLabel: "Apply on CampusSphere",
+    ctaUrl: input.portalUrl,
+    expiryNote: "You can apply directly using 1-Click Auto-Apply in CampusSphere.",
+  });
+  return { subject, ...content };
+}

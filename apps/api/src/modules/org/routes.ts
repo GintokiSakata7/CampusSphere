@@ -5,6 +5,7 @@ import {
   BatchCreateSchema,
   BranchCreateSchema,
   DepartmentCreateSchema,
+  ReminderPolicyUpdateSchema,
   RetentionExecuteSchema,
   RetentionPolicyUpdateSchema,
 } from "@campusbridge/shared";
@@ -374,4 +375,55 @@ orgRouter.post("/jobs/run", requirePermission("org:settings:write"), async (c) =
   }
 
   return c.json({ data: { processed: due.length, completed, failed } });
+});
+
+orgRouter.get("/reminder-policy", requirePermission("org:settings:write"), async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const [row] = await withTenantTx(db, actor.tenantId!, (tx) =>
+    tx
+      .select({ reminderPolicy: tenantSettings.reminderPolicy })
+      .from(tenantSettings)
+      .where(eq(tenantSettings.tenantId, actor.tenantId!))
+      .limit(1)
+  );
+  const raw = (row?.reminderPolicy ?? {}) as { hours_before_deadline?: unknown; max_daily_nudges_per_user?: unknown };
+  const hours = Array.isArray(raw.hours_before_deadline)
+    ? raw.hours_before_deadline.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
+    : [48, 12, 2];
+  const dailyCap = Math.min(10, Math.max(1, Number(raw.max_daily_nudges_per_user ?? 3) || 3));
+  return c.json({ data: { hours_before_deadline: hours, max_daily_nudges_per_user: dailyCap } });
+});
+
+orgRouter.put("/reminder-policy", requirePermission("org:settings:write"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = ReminderPolicyUpdateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid reminder policy payload.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const next = {
+    hours_before_deadline: Array.from(new Set(parsed.data.hours_before_deadline)).sort((a, b) => b - a),
+    max_daily_nudges_per_user: parsed.data.max_daily_nudges_per_user,
+  };
+
+  await withTenantTx(db, actor.tenantId!, async (tx) => {
+    await tx
+      .update(tenantSettings)
+      .set({ reminderPolicy: next, updatedAt: new Date() })
+      .where(eq(tenantSettings.tenantId, actor.tenantId!));
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "org.reminder_policy_updated",
+      resourceType: "tenant_settings",
+      resourceId: actor.tenantId!,
+      newState: next,
+      requestId: c.get("requestId"),
+    });
+  });
+
+  return c.json({ data: next });
 });

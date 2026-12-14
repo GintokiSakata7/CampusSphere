@@ -18,6 +18,7 @@ import { and, eq } from "drizzle-orm";
 
 export interface EvaluatedStudentRow {
   studentId: string;
+  userId: string;
   rollNumber: string;
   fullName: string;
   email: string;
@@ -67,6 +68,7 @@ export async function evaluateDriveCohort(
   const students = await tx
     .select({
       studentId: studentProfiles.id,
+      userId: studentProfiles.userId,
       rollNumber: studentProfiles.rollNumber,
       departmentId: studentProfiles.departmentId,
       branchId: studentProfiles.branchId,
@@ -117,6 +119,7 @@ export async function evaluateDriveCohort(
 
     return {
       studentId: s.studentId,
+      userId: s.userId,
       rollNumber: s.rollNumber,
       fullName: s.fullName,
       email: s.email,

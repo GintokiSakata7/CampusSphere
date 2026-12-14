@@ -88,6 +88,8 @@ interface StudentAnnouncement {
   isPinned: boolean;
   authorName: string;
   createdAt: string;
+  my_read_at?: string | null;
+  my_acknowledged_at?: string | null;
 }
 
 interface StudentMockQuestion {
@@ -188,6 +190,16 @@ interface StudentDashboardData {
     batches: Array<{ id: string; label: string; graduationYear: number | null }>;
   };
   radar: RadarDrive[];
+  pending_nudges?: Array<{
+    id: string;
+    drive_id: string;
+    drive_title: string;
+    company_name: string;
+    nudge_kind: string;
+    custom_message: string | null;
+    registration_end_at: string | null;
+    created_at: string;
+  }>;
   stage_history?: StageHistoryItem[];
   schedules?: ScheduleEntry[];
   offers: StudentOfferItem[];
@@ -904,6 +916,29 @@ export function StudentDashboard() {
         </div>
       )}
 
+      {tab === "overview" && (data?.pending_nudges ?? []).length > 0 && (
+        <div className="mb-5">
+          <Alert tone="info">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="font-semibold">
+                  Missed Drive Prevention: {(data?.pending_nudges ?? []).length} open drive reminder(s)
+                </div>
+                <div className="text-xs mt-0.5">
+                  {(data?.pending_nudges ?? [])
+                    .slice(0, 2)
+                    .map((n) => `${n.company_name} — ${n.drive_title}${n.custom_message ? ` ("${n.custom_message}")` : ""}`)
+                    .join(" • ")}
+                </div>
+              </div>
+              <Button type="button" onClick={() => navigate(`/apply/${data!.pending_nudges![0]!.drive_id}`)}>
+                Apply Now
+              </Button>
+            </div>
+          </Alert>
+        </div>
+      )}
+
       {tab === "overview" && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1336,22 +1371,78 @@ export function StudentDashboard() {
 
       {tab === "notices" && (
         <Card className="overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200">
+          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-slate-900">Placement Cell Announcements ({announcements.length})</h2>
+            <span className="text-xs text-slate-500">
+              {announcements.filter((a) => !a.my_read_at).length} unread &bull;{" "}
+              {announcements.filter((a) => a.my_acknowledged_at).length} acknowledged
+            </span>
           </div>
           {announcements.length === 0 ? (
             <EmptyState title="No announcements yet" description="Drive announcements, mock test alerts, and deadlines appear here." />
           ) : (
             <div className="divide-y divide-slate-100">
               {announcements.map((a) => (
-                <div key={a.id} className="p-4 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-slate-900">{a.title}</span>
-                    {a.isPinned && <Badge tone="warn">Pinned</Badge>}
-                    <Badge tone="info">{formatLabel(a.category)}</Badge>
+                <div key={a.id} className="p-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-slate-900">{a.title}</span>
+                      {a.isPinned && <Badge tone="warn">Pinned</Badge>}
+                      <Badge tone="info">{formatLabel(a.category)}</Badge>
+                      {!a.my_read_at ? (
+                        <Badge tone="warn">Unread</Badge>
+                      ) : a.my_acknowledged_at ? (
+                        <Badge tone="success">Acknowledged</Badge>
+                      ) : (
+                        <Badge tone="neutral">Read</Badge>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {!a.my_read_at && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={busy !== null}
+                          onClick={async () => {
+                            setBusy(`read-${a.id}`);
+                            try {
+                              await apiRequest(`/api/v1/announcements/${a.id}/read`, { method: "POST" });
+                              load();
+                            } catch (err) {
+                              showError(err, "Failed to mark announcement read.");
+                            } finally {
+                              setBusy(null);
+                            }
+                          }}
+                        >
+                          Mark Read
+                        </Button>
+                      )}
+                      {!a.my_acknowledged_at && (
+                        <Button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={async () => {
+                            setBusy(`ack-${a.id}`);
+                            try {
+                              await apiRequest(`/api/v1/announcements/${a.id}/acknowledge`, { method: "POST" });
+                              showNotice(`Acknowledged "${a.title}".`);
+                              load();
+                            } catch (err) {
+                              showError(err, "Failed to acknowledge announcement.");
+                            } finally {
+                              setBusy(null);
+                            }
+                          }}
+                        >
+                          {busy === `ack-${a.id}` ? "Saving..." : "Acknowledge"}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   <div className="text-xs text-slate-500">
                     {a.authorName} &bull; {formatDateTime(a.createdAt)}
+                    {a.my_acknowledged_at ? ` • Acknowledged ${formatDateTime(a.my_acknowledged_at)}` : ""}
                   </div>
                   <p className="text-sm text-slate-700 whitespace-pre-wrap">{a.body}</p>
                 </div>

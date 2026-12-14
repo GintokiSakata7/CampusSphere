@@ -1810,4 +1810,140 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
     const stuRetDenied = await apiJson("/api/v1/org/retention", {}, studentA2Token);
     expect(stuRetDenied.status).toBe(403);
   });
+
+  it("M2 Missed Drive Prevention: announcement read/ack telemetry, targeted nudges, and daily rate caps", async () => {
+    // 1. Create announcement in College A -> Student A2 reads & acknowledges -> TPO verifies telemetry; College B denied
+    const annCreate = await apiJson<{ data: { id: string } }>(
+      "/api/v1/announcements",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          title: `M2 Mandatory Circular ${TEST_RUN_ID}`,
+          body: "Confirm you reviewed placement guidelines before Friday.",
+          category: "deadline",
+          audience: "all_students",
+          is_pinned: true,
+        }),
+      },
+      tpoAToken
+    );
+    expect(annCreate.status).toBe(201);
+    const annId = annCreate.body.data.id;
+
+    const readRes = await apiJson<{ data: { readAt: string; acknowledgedAt: string | null } }>(
+      `/api/v1/announcements/${annId}/read`,
+      { method: "POST" },
+      studentA2Token
+    );
+    expect(readRes.status).toBe(200);
+    expect(readRes.body.data.readAt).toBeTruthy();
+
+    const ackRes = await apiJson<{ data: { acknowledgedAt: string | null } }>(
+      `/api/v1/announcements/${annId}/acknowledge`,
+      { method: "POST" },
+      studentA2Token
+    );
+    expect(ackRes.status).toBe(200);
+    expect(ackRes.body.data.acknowledgedAt).toBeTruthy();
+
+    const telRes = await apiJson<{
+      data: { read_count: number; acknowledged_count: number; readers: Array<{ email: string }> };
+    }>(`/api/v1/announcements/${annId}/telemetry`, {}, tpoAToken);
+    expect(telRes.status).toBe(200);
+    expect(telRes.body.data.read_count).toBeGreaterThanOrEqual(1);
+    expect(telRes.body.data.acknowledged_count).toBeGreaterThanOrEqual(1);
+
+    const crossTenantTel = await apiJson(`/api/v1/announcements/${annId}/telemetry`, {}, tpoBToken);
+    expect(crossTenantTel.status).toBe(404);
+
+    // 2. Configure reminder daily cap = 1, publish an open drive, nudge unregistered Student A2 once -> 2nd nudge rate-limited
+    const remPut = await apiJson<{ data: { max_daily_nudges_per_user: number } }>(
+      "/api/v1/org/reminder-policy",
+      {
+        method: "PUT",
+        body: JSON.stringify({ hours_before_deadline: [48, 12, 2], max_daily_nudges_per_user: 1 }),
+      },
+      tpoAToken
+    );
+    expect(remPut.status).toBe(200);
+    expect(remPut.body.data.max_daily_nudges_per_user).toBe(1);
+
+    const nudgeDrive = await apiJson<{ data: { drive: { id: string } } }>(
+      "/api/v1/drives",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          company_id: companyAId,
+          academic_year_id: acadYearAId,
+          title: `M2 Nudge Drive ${TEST_RUN_ID}`,
+          job_type: "full_time",
+          min_cgpa: 5.0,
+          max_active_backlogs: 5,
+          require_resume: false,
+        }),
+      },
+      tpoAToken
+    );
+    expect(nudgeDrive.status).toBe(201);
+    const nudgeDriveId = nudgeDrive.body.data.drive.id;
+
+    const pubNudgeDrive = await apiJson(`/api/v1/drives/${nudgeDriveId}/publish`, { method: "POST" }, tpoAToken);
+    expect(pubNudgeDrive.status).toBe(200);
+
+    // Coordinator A (CSE scope) must NOT reach ECE studentA2Id, while TPO A nudges studentA2Id cleanly
+    const coordNudgeEmpty = await apiJson<{ data: { nudged_count: number } }>(
+      `/api/v1/drives/${nudgeDriveId}/nudge-unregistered`,
+      { method: "POST", body: JSON.stringify({ student_ids: [studentA2Id] }) },
+      coordAToken
+    );
+    expect(coordNudgeEmpty.status).toBe(200);
+    expect(coordNudgeEmpty.body.data.nudged_count).toBe(0);
+
+    const tpoNudge1 = await apiJson<{
+      data: { nudged_count: number; skipped_rate_limited: number; daily_cap: number };
+    }>(
+      `/api/v1/drives/${nudgeDriveId}/nudge-unregistered`,
+      { method: "POST", body: JSON.stringify({ student_ids: [studentA2Id], custom_message: "Apply tonight!" }) },
+      tpoAToken
+    );
+    expect(tpoNudge1.status).toBe(200);
+    expect(tpoNudge1.body.data.nudged_count).toBe(1);
+    expect(tpoNudge1.body.data.skipped_rate_limited).toBe(0);
+    expect(tpoNudge1.body.data.daily_cap).toBe(1);
+
+    // Second nudge inside 24h hits daily_cap=1 -> skipped_rate_limited === 1
+    const tpoNudge2 = await apiJson<{
+      data: { nudged_count: number; skipped_rate_limited: number };
+    }>(
+      `/api/v1/drives/${nudgeDriveId}/nudge-unregistered`,
+      { method: "POST", body: JSON.stringify({ student_ids: [studentA2Id] }) },
+      tpoAToken
+    );
+    expect(tpoNudge2.status).toBe(200);
+    expect(tpoNudge2.body.data.nudged_count).toBe(0);
+    expect(tpoNudge2.body.data.skipped_rate_limited).toBe(1);
+
+    // Student dashboard shows in-app pending_nudges banner; cross-tenant & student POST are rejected
+    const stuDash = await apiJson<{ data: { pending_nudges: Array<{ drive_id: string }> } }>(
+      "/api/v1/dashboards/student",
+      {},
+      studentA2Token
+    );
+    expect(stuDash.status).toBe(200);
+    expect(stuDash.body.data.pending_nudges.some((n) => n.drive_id === nudgeDriveId)).toBe(true);
+
+    const stuNudgeDenied = await apiJson(
+      `/api/v1/drives/${nudgeDriveId}/nudge-unregistered`,
+      { method: "POST", body: JSON.stringify({}) },
+      studentA2Token
+    );
+    expect(stuNudgeDenied.status).toBe(403);
+
+    const crossTenantNudge = await apiJson(
+      `/api/v1/drives/${nudgeDriveId}/nudge-unregistered`,
+      { method: "POST", body: JSON.stringify({}) },
+      tpoBToken
+    );
+    expect(crossTenantNudge.status).toBe(404);
+  });
 });

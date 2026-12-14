@@ -41,6 +41,8 @@ export interface NotRegisteredCohortRow {
   activeBacklogs: number;
   placementStatus: string;
   hasPrimaryResume: boolean;
+  last_nudged_at?: string | null;
+  nudges_last_24h?: number;
 }
 
 export interface IneligibleCohortRow {
@@ -158,6 +160,7 @@ export function DriveRegisteredStudentsPanel({
   const [editAnswers, setEditAnswers] = useState<Record<string, string | number | boolean>>({});
   const [editExtConfirmed, setEditExtConfirmed] = useState(false);
   const [editExtRef, setEditExtRef] = useState("");
+  const [nudgeMessage, setNudgeMessage] = useState("");
 
   useEffect(() => {
     setSelectedAppIds([]);
@@ -1201,44 +1204,98 @@ export function DriveRegisteredStudentsPanel({
             description="No eligible unregistered students match your current filter."
           />
         ) : (
-          <div className="overflow-x-auto border border-slate-200 rounded-md bg-white">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-                <tr>
-                  <th className="px-3 py-2.5">Roll No</th>
-                  <th className="px-3 py-2.5">Eligible Student</th>
-                  <th className="px-3 py-2.5">Branch / Batch</th>
-                  <th className="px-3 py-2.5">CGPA / Backlogs</th>
-                  <th className="px-3 py-2.5">Standing</th>
-                  <th className="px-3 py-2.5">Resume</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredNotRegistered.map((s) => (
-                  <tr key={s.studentId}>
-                    <td className="px-3 py-2.5 font-mono text-xs">{s.rollNumber}</td>
-                    <td className="px-3 py-2.5">
-                      <div className="font-medium text-slate-900">{s.fullName}</div>
-                      <div className="text-xs text-slate-500">{s.email}</div>
-                    </td>
-                    <td className="px-3 py-2.5 text-xs text-slate-600">
-                      {s.branchCode} &bull; {s.batchLabel}
-                    </td>
-                    <td className="px-3 py-2.5 text-xs tabular-nums">
-                      {s.currentCgpa.toFixed(2)} CGPA &bull; {s.activeBacklogs} backlogs
-                    </td>
-                    <td className="px-3 py-2.5 text-xs">{formatLabel(s.placementStatus)}</td>
-                    <td className="px-3 py-2.5 text-xs">
-                      {s.hasPrimaryResume ? (
-                        <Badge tone="success">Ready</Badge>
-                      ) : (
-                        <Badge tone="warn">No Resume</Badge>
-                      )}
-                    </td>
+          <div className="space-y-3">
+            <div className="p-3 rounded-md border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <Input
+                value={nudgeMessage}
+                onChange={(e) => setNudgeMessage(e.target.value)}
+                placeholder="Optional custom note (e.g. Upload resume and apply before 6 PM)..."
+                className="flex-1 text-xs bg-white"
+              />
+              <Button
+                type="button"
+                disabled={busy !== null}
+                onClick={async () => {
+                  if (busy) return;
+                  setBusy("nudge-unregistered");
+                  try {
+                    const res = await apiRequest<{
+                      data: {
+                        nudged_count: number;
+                        emails_sent: number;
+                        emails_queued_or_skipped: number;
+                        skipped_rate_limited: number;
+                        daily_cap: number;
+                      };
+                    }>(`/api/v1/drives/${drive.id}/nudge-unregistered`, {
+                      method: "POST",
+                      body: JSON.stringify({
+                        student_ids: filteredNotRegistered.map((s) => s.studentId),
+                        custom_message: nudgeMessage.trim() || undefined,
+                      }),
+                    });
+                    setNudgeMessage("");
+                    onSuccess(
+                      `Nudged ${res.data.nudged_count} eligible student(s) (${res.data.emails_sent} email sent; ${res.data.skipped_rate_limited} skipped by ${res.data.daily_cap}/day cap).`
+                    );
+                    await onReloadAll();
+                  } catch (err) {
+                    onError(err, "Failed to nudge unregistered students.");
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                {busy === "nudge-unregistered"
+                  ? "Sending Nudges..."
+                  : `Send Nudge Email (${filteredNotRegistered.length})`}
+              </Button>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-md bg-white">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                  <tr>
+                    <th className="px-3 py-2.5">Roll No</th>
+                    <th className="px-3 py-2.5">Eligible Student</th>
+                    <th className="px-3 py-2.5">Branch / Batch</th>
+                    <th className="px-3 py-2.5">CGPA / Backlogs</th>
+                    <th className="px-3 py-2.5">Resume</th>
+                    <th className="px-3 py-2.5">24h Nudges</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredNotRegistered.map((s) => (
+                    <tr key={s.studentId}>
+                      <td className="px-3 py-2.5 font-mono text-xs">{s.rollNumber}</td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium text-slate-900">{s.fullName}</div>
+                        <div className="text-xs text-slate-500">{s.email}</div>
+                      </td>
+                      <td className="px-3 py-2.5 text-xs text-slate-600">
+                        {s.branchCode} &bull; {s.batchLabel}
+                      </td>
+                      <td className="px-3 py-2.5 text-xs tabular-nums">
+                        {s.currentCgpa.toFixed(2)} CGPA &bull; {s.activeBacklogs} backlogs
+                      </td>
+                      <td className="px-3 py-2.5 text-xs">
+                        {s.hasPrimaryResume ? (
+                          <Badge tone="success">Ready</Badge>
+                        ) : (
+                          <Badge tone="warn">No Resume</Badge>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-xs text-slate-600">
+                        <span className="tabular-nums font-medium">{s.nudges_last_24h ?? 0} today</span>
+                        {s.last_nudged_at && (
+                          <div className="text-[11px] text-slate-400">Last: {formatDateTime(s.last_nudged_at)}</div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         ))}
 

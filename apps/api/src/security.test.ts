@@ -8,6 +8,7 @@ import {
   ConfirmOffersSchema,
   CsvStudentImportSchema,
   DriveCreateSchema,
+  DriveNudgeSchema,
   DriveScheduleCreateSchema,
   DriveScheduleUpdateSchema,
   DriveUpdateSchema,
@@ -22,6 +23,7 @@ import {
   MockTestCreateSchema,
   OwnershipTransferAcceptSchema,
   OwnershipTransferInitiateSchema,
+  ReminderPolicyUpdateSchema,
   RetentionExecuteSchema,
   RetentionPolicyUpdateSchema,
   StudentContactUpdateSchema,
@@ -50,6 +52,7 @@ import { matchesExpectedMagicBytes } from "./modules/files/storage.js";
 import { buildDriveOutcomePdf, buildInstitutionalSummaryPdf } from "./modules/reports/pdf.js";
 import {
   buildDrivePublishedEmail,
+  buildDriveTargetedNudgeEmail,
   buildOfferReleasedEmail,
   buildPrimaryTpoAcceptedEmail,
   buildRecruiterInviteEmail,
@@ -755,11 +758,41 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
       "/api/v1/drives/00000000-0000-4000-8000-000000000001/report.pdf",
       "/api/v1/auth/mfa/status",
       "/api/v1/org/retention",
+      "/api/v1/org/reminder-policy",
       "/api/v1/files/scans",
       "/api/v1/platform/operations",
+      "/api/v1/announcements/00000000-0000-4000-8000-000000000001/telemetry",
     ]) {
       const r = await app.request(protectedPath, { method: "GET" }, { APP_ENV: "test" });
       expect(r.status).toBe(401);
     }
+
+    // 5. M2 Nudge & Telemetry Contracts
+    expect(DriveNudgeSchema.safeParse({ custom_message: "Apply before 5 PM" }).success).toBe(true);
+    expect(
+      ReminderPolicyUpdateSchema.safeParse({
+        hours_before_deadline: [48, 12, 2],
+        max_daily_nudges_per_user: 3,
+      }).success
+    ).toBe(true);
+    expect(
+      ReminderPolicyUpdateSchema.safeParse({
+        hours_before_deadline: [],
+        max_daily_nudges_per_user: 25,
+      }).success
+    ).toBe(false);
+
+    const nudgeMail = buildDriveTargetedNudgeEmail({
+      collegeName: "Alpha Tech",
+      studentName: "Asha Rao",
+      companyName: "Acme",
+      driveTitle: "Backend Engineer",
+      senderName: "TPO",
+      deadlineText: "2026-12-20",
+      customMessage: "Complete registration today",
+      portalUrl: "https://campussphere.pages.dev/apply/d-1",
+    });
+    expect(nudgeMail.subject).toContain("Acme");
+    expect(nudgeMail.text).toContain("Complete registration today");
   });
 });

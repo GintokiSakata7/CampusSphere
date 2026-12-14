@@ -61,6 +61,7 @@ export const announcements = pgTable(
       foreignColumns: [drives.tenantId, drives.id],
       name: "fk_ann_tenant_drive",
     }).onDelete("set null"),
+    unique("uq_ann_tenant_id").on(t.tenantId, t.id),
     index("idx_ann_tenant_created").on(t.tenantId, t.isPinned, t.createdAt),
   ]
 );
@@ -131,5 +132,65 @@ export const mockTestAttempts = pgTable(
       name: "fk_mock_attempt_tenant_student",
     }).onDelete("cascade"),
     index("idx_mock_attempt_tenant_test_stu").on(t.tenantId, t.mockTestId, t.studentId),
+  ]
+);
+
+export const announcementReceipts = pgTable(
+  "announcement_receipts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    announcementId: uuid("announcement_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    readAt: timestamp("read_at", { withTimezone: true }).notNull().defaultNow(),
+    acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.tenantId, t.announcementId],
+      foreignColumns: [announcements.tenantId, announcements.id],
+      name: "fk_ann_receipt_tenant_ann",
+    }).onDelete("cascade"),
+    unique("uq_ann_receipt_tenant_ann_user").on(t.tenantId, t.announcementId, t.userId),
+    index("idx_ann_receipt_tenant_ann").on(t.tenantId, t.announcementId),
+  ]
+);
+
+export const driveNudges = pgTable(
+  "drive_nudges",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    driveId: uuid("drive_id").notNull(),
+    studentId: uuid("student_id").notNull(),
+    recipientUserId: uuid("recipient_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sentByUserId: uuid("sent_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    channel: varchar("channel", { length: 20 }).notNull().default("email"),
+    nudgeKind: varchar("nudge_kind", { length: 30 }).notNull().default("manual_nudge"),
+    emailStatus: varchar("email_status", { length: 20 }).notNull().default("sent"),
+    customMessage: text("custom_message"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.tenantId, t.driveId],
+      foreignColumns: [drives.tenantId, drives.id],
+      name: "fk_drive_nudge_tenant_drive",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.studentId],
+      foreignColumns: [studentProfiles.tenantId, studentProfiles.id],
+      name: "fk_drive_nudge_tenant_student",
+    }).onDelete("cascade"),
+    index("idx_drive_nudge_rate_limit").on(t.tenantId, t.recipientUserId, t.createdAt),
+    index("idx_drive_nudge_drive_created").on(t.tenantId, t.driveId, t.createdAt),
   ]
 );

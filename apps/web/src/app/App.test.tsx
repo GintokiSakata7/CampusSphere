@@ -1017,4 +1017,124 @@ describe("CampusBridge authentication & portal boundaries", () => {
       expect(screen.getByRole("button", { name: /Download Summary PDF/i })).toBeInTheDocument();
     });
   });
+
+  it("renders M2 Missed Drive Prevention nudges banner and announcement Acknowledge button for students", async () => {
+    saveStoredSession({
+      token: "stu-m2-token",
+      expires_at: "2027-01-01T00:00:00.000Z",
+      user: { id: "s-m2", email: "m2@college.edu.in", full_name: "M2 Student" },
+      role: "student",
+      membership: {
+        id: "m-m2",
+        tenant_id: "t-1",
+        tenant_name: "Alpha College",
+        tenant_slug: "alpha",
+        role: "student",
+        is_primary_owner: false,
+      },
+      coordinator_scopes: [],
+    });
+
+    const ackCalls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({ data: { actor: { userId: "s-m2", role: "student", isPrimaryOwner: false }, coordinator_scopes: [] } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/v1/dashboards/student")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              profile: {
+                id: "sp-1",
+                roll_number: "501",
+                full_name: "M2 Student",
+                email: "m2@college.edu.in",
+                department: "CSE",
+                branch: "CSE",
+                branch_code: "CSE",
+                batch: "23-2027",
+                graduation_year: 2027,
+                current_cgpa: "8.80",
+                active_backlogs: 0,
+                placement_status: "unplaced",
+                primary_resume_file_id: "res-1",
+                photo_file_id: "pho-1",
+                phone: "9876543210",
+                profile_completeness_pct: 90,
+              },
+              radar: [],
+              pending_nudges: [
+                {
+                  id: "n-1",
+                  drive_id: "d-nudge",
+                  drive_title: "SDE Intern",
+                  company_name: "Acme Cloud",
+                  nudge_kind: "manual_nudge",
+                  custom_message: "Apply before 6 PM",
+                  registration_end_at: null,
+                  created_at: "2026-12-14T10:00:00Z",
+                },
+              ],
+              stage_history: [],
+              schedules: [],
+              offers: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/v1/announcements/ann-1/acknowledge")) {
+        ackCalls.push(url);
+        return new Response(
+          JSON.stringify({ data: { id: "rec-1", acknowledgedAt: "2026-12-14T12:00:00Z" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/v1/announcements")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "ann-1",
+                title: "Placement Policy Circular",
+                body: "Please acknowledge.",
+                category: "deadline",
+                isPinned: true,
+                authorName: "TPO",
+                createdAt: "2026-12-14T09:00:00Z",
+                my_read_at: null,
+                my_acknowledged_at: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    renderRoute("/student");
+
+    await waitFor(() => {
+      expect(screen.getByText(/Missed Drive Prevention: 1 open drive reminder/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("link", { name: /Announcements/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Placement Policy Circular")).toBeInTheDocument();
+      expect(screen.getByText("Unread")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^Acknowledge$/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Acknowledge$/i }));
+
+    await waitFor(() => {
+      expect(ackCalls).toHaveLength(1);
+    });
+  });
 });

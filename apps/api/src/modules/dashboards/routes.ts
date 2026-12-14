@@ -9,6 +9,7 @@ import {
   departments,
   driveEligibilityRules,
   driveGoogleFormLinks,
+  driveNudges,
   driveSchedules,
   driveStages,
   drives,
@@ -25,7 +26,7 @@ import {
   withTenantTx,
 } from "@campusbridge/db";
 import { API_ERROR_CODES, evaluateStudentEligibility } from "@campusbridge/shared";
-import { and, asc, count, desc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -599,6 +600,59 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       .where(eq(batches.tenantId, actor.tenantId!))
       .orderBy(desc(batches.graduationYear));
 
+    const since7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const recentNudges = await tx
+      .select({
+        id: driveNudges.id,
+        driveId: driveNudges.driveId,
+        nudgeKind: driveNudges.nudgeKind,
+        customMessage: driveNudges.customMessage,
+        createdAt: driveNudges.createdAt,
+        driveTitle: drives.title,
+        companyName: companies.name,
+        registrationEndAt: drives.registrationEndAt,
+      })
+      .from(driveNudges)
+      .innerJoin(drives, eq(driveNudges.driveId, drives.id))
+      .innerJoin(companies, eq(drives.companyId, companies.id))
+      .where(
+        and(
+          eq(driveNudges.tenantId, actor.tenantId!),
+          eq(driveNudges.studentId, profile.student.id),
+          eq(drives.status, "registration_open"),
+          gte(driveNudges.createdAt, since7d)
+        )
+      )
+      .orderBy(desc(driveNudges.createdAt))
+      .limit(15);
+
+    const appliedDriveIds = new Set(myApps.filter((a) => a.status !== "withdrawn").map((a) => a.driveId));
+    const pendingNudges: Array<{
+      id: string;
+      drive_id: string;
+      drive_title: string;
+      company_name: string;
+      nudge_kind: string;
+      custom_message: string | null;
+      registration_end_at: Date | null;
+      created_at: Date;
+    }> = [];
+    const seenNudgeDrives = new Set<string>();
+    for (const n of recentNudges) {
+      if (appliedDriveIds.has(n.driveId) || seenNudgeDrives.has(n.driveId)) continue;
+      seenNudgeDrives.add(n.driveId);
+      pendingNudges.push({
+        id: n.id,
+        drive_id: n.driveId,
+        drive_title: n.driveTitle,
+        company_name: n.companyName,
+        nudge_kind: n.nudgeKind,
+        custom_message: n.customMessage,
+        registration_end_at: n.registrationEndAt,
+        created_at: n.createdAt,
+      });
+    }
+
     return {
       profile: {
         id: profile.student.id,
@@ -636,6 +690,7 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       },
       radar,
       applications: myApps,
+      pending_nudges: pendingNudges,
       stage_history: stageHistoryRows,
       schedules: mySchedules,
       offers: myOffers,

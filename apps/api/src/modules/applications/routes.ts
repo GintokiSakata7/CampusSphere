@@ -6,6 +6,7 @@ import {
   departments,
   driveEligibilityRules,
   driveGoogleFormLinks,
+  driveNudges,
   driveStages,
   drives,
   eligibilityOverrides,
@@ -14,6 +15,7 @@ import {
   recruiters,
   studentAcademicRecords,
   studentProfiles,
+  tenantSettings,
   users,
   withTenantTx,
 } from "@campusbridge/db";
@@ -26,7 +28,7 @@ import {
   evaluateStudentEligibility,
   hasPermission,
 } from "@campusbridge/shared";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
@@ -501,7 +503,10 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
       activeBacklogs: number;
       placementStatus: string;
       hasPrimaryResume: boolean;
+      last_nudged_at: string | null;
+      nudges_last_24h: number;
     }> = [];
+    let nudgeDailyCap = 3;
     let ineligibleStudents: Array<{
       studentId: string;
       rollNumber: string;
@@ -516,6 +521,35 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
     }> = [];
 
     if (actor.role === "tpo" || actor.role === "coordinator") {
+      const [settingsRow] = await tx
+        .select({ reminderPolicy: tenantSettings.reminderPolicy })
+        .from(tenantSettings)
+        .where(eq(tenantSettings.tenantId, actor.tenantId!))
+        .limit(1);
+      const remPolicy = (settingsRow?.reminderPolicy ?? {}) as { max_daily_nudges_per_user?: unknown };
+      nudgeDailyCap = Math.min(10, Math.max(1, Number(remPolicy.max_daily_nudges_per_user ?? 3) || 3));
+
+      const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const driveNudgeRows = await tx
+        .select({
+          studentId: driveNudges.studentId,
+          recipientUserId: driveNudges.recipientUserId,
+          driveId: driveNudges.driveId,
+          createdAt: driveNudges.createdAt,
+        })
+        .from(driveNudges)
+        .where(and(eq(driveNudges.tenantId, actor.tenantId!), gte(driveNudges.createdAt, since24h)))
+        .orderBy(desc(driveNudges.createdAt));
+
+      const count24hByUser = new Map<string, number>();
+      const lastNudgedForDriveByStudent = new Map<string, string>();
+      for (const n of driveNudgeRows) {
+        count24hByUser.set(n.recipientUserId, (count24hByUser.get(n.recipientUserId) ?? 0) + 1);
+        if (n.driveId === driveId && !lastNudgedForDriveByStudent.has(n.studentId)) {
+          lastNudgedForDriveByStudent.set(n.studentId, n.createdAt.toISOString());
+        }
+      }
+
       const evaluated = await evaluateDriveCohort(tx, actor.tenantId!, driveId);
       const cohort =
         actor.role === "coordinator" ? evaluated.filter((s) => isStudentInCoordinatorScopes(s, scopes)) : evaluated;
@@ -534,6 +568,8 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
           activeBacklogs: s.activeBacklogs,
           placementStatus: s.placementStatus,
           hasPrimaryResume: s.hasPrimaryResume,
+          last_nudged_at: lastNudgedForDriveByStudent.get(s.studentId) ?? null,
+          nudges_last_24h: count24hByUser.get(s.userId) ?? 0,
         }));
 
       ineligibleStudents = cohort
@@ -559,6 +595,7 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
       applicants,
       not_registered: notRegistered,
       ineligible_students: ineligibleStudents,
+      nudge_daily_cap: nudgeDailyCap,
     };
   });
 
@@ -576,6 +613,7 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
         : {
             not_registered: result.not_registered,
             ineligible_students: result.ineligible_students,
+            nudge_daily_cap: result.nudge_daily_cap,
           }),
     },
   });

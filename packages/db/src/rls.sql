@@ -31,6 +31,8 @@ DECLARE
     'offer_status_history',
     'drive_schedules',
     'announcements',
+    'announcement_receipts',
+    'drive_nudges',
     'mock_tests',
     'mock_test_attempts',
     'file_metadata',

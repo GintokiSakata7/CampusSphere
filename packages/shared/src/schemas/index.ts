@@ -587,3 +587,13 @@ export const RetentionExecuteSchema = z.object({
   reason: z.string().trim().min(5, "Audit reason must be at least 5 characters.").max(500),
   dry_run: z.boolean().default(false),
 });
+
+export const DriveNudgeSchema = z.object({
+  student_ids: z.array(z.string().uuid()).max(500).optional(),
+  custom_message: z.string().trim().max(500).optional(),
+});
+
+export const ReminderPolicyUpdateSchema = z.object({
+  hours_before_deadline: z.array(z.number().int().min(1).max(168)).min(1).max(5),
+  max_daily_nudges_per_user: z.number().int().min(1).max(10),
+});

@@ -94,6 +94,10 @@ interface AnnouncementItem {
   departmentName: string | null;
   batchLabel: string | null;
   createdAt: string;
+  telemetry?: {
+    read_count: number;
+    acknowledged_count: number;
+  };
 }
 
 interface CoordinatorMockTestItem {
@@ -745,40 +749,75 @@ export function CoordinatorDashboard() {
                 (driveNotRegistered.length === 0 ? (
                   <EmptyState title="All eligible cohort students have registered" />
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-                        <tr>
-                          <th className="px-4 py-2.5 font-medium">Roll No</th>
-                          <th className="px-4 py-2.5 font-medium">Student</th>
-                          <th className="px-4 py-2.5 font-medium">CGPA</th>
-                          <th className="px-4 py-2.5 font-medium">Placement</th>
-                          <th className="px-4 py-2.5 font-medium">Resume</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {driveNotRegistered.map((s) => (
-                          <tr key={s.studentId}>
-                            <td className="px-4 py-2.5 font-mono text-xs">{s.rollNumber}</td>
-                            <td className="px-4 py-2.5">
-                              <div className="font-medium text-slate-900">{s.fullName}</div>
-                              <div className="text-xs text-slate-500">{s.email}</div>
-                            </td>
-                            <td className="px-4 py-2.5 tabular-nums text-xs">{s.currentCgpa.toFixed(2)}</td>
-                            <td className="px-4 py-2.5">
-                              <Badge tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
-                                {formatLabel(s.placementStatus)}
-                              </Badge>
-                            </td>
-                            <td className="px-4 py-2.5">
-                              <Badge tone={s.hasPrimaryResume ? "success" : "warn"}>
-                                {s.hasPrimaryResume ? "Ready" : "Missing"}
-                              </Badge>
-                            </td>
+                  <div className="space-y-3">
+                    <div className="px-4 pt-3 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-slate-600">
+                        {driveNotRegistered.length} eligible unregistered student(s) in your assigned scope
+                      </span>
+                      <Button
+                        type="button"
+                        disabled={busy !== null || !inspectDriveId}
+                        onClick={async () => {
+                          if (!inspectDriveId || busy) return;
+                          setBusy("coord-nudge");
+                          try {
+                            const res = await apiRequest<{
+                              data: { nudged_count: number; emails_sent: number; skipped_rate_limited: number; daily_cap: number };
+                            }>(`/api/v1/drives/${inspectDriveId}/nudge-unregistered`, {
+                              method: "POST",
+                              body: JSON.stringify({}),
+                            });
+                            showNotice(
+                              `Nudged ${res.data.nudged_count} student(s) in your scope (${res.data.emails_sent} email sent; ${res.data.skipped_rate_limited} rate-limited by ${res.data.daily_cap}/day cap).`
+                            );
+                            await handleInspectDrive(inspectDriveId);
+                          } catch (err) {
+                            showError(err, "Failed to nudge cohort students.");
+                          } finally {
+                            setBusy(null);
+                          }
+                        }}
+                      >
+                        {busy === "coord-nudge"
+                          ? "Sending..."
+                          : `Nudge Cohort via Email (${driveNotRegistered.length})`}
+                      </Button>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-sm">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                          <tr>
+                            <th className="px-4 py-2.5 font-medium">Roll No</th>
+                            <th className="px-4 py-2.5 font-medium">Student</th>
+                            <th className="px-4 py-2.5 font-medium">CGPA</th>
+                            <th className="px-4 py-2.5 font-medium">Placement</th>
+                            <th className="px-4 py-2.5 font-medium">Resume</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {driveNotRegistered.map((s) => (
+                            <tr key={s.studentId}>
+                              <td className="px-4 py-2.5 font-mono text-xs">{s.rollNumber}</td>
+                              <td className="px-4 py-2.5">
+                                <div className="font-medium text-slate-900">{s.fullName}</div>
+                                <div className="text-xs text-slate-500">{s.email}</div>
+                              </td>
+                              <td className="px-4 py-2.5 tabular-nums text-xs">{s.currentCgpa.toFixed(2)}</td>
+                              <td className="px-4 py-2.5">
+                                <Badge tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
+                                  {formatLabel(s.placementStatus)}
+                                </Badge>
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <Badge tone={s.hasPrimaryResume ? "success" : "warn"}>
+                                  {s.hasPrimaryResume ? "Ready" : "Missing"}
+                                </Badge>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 ))}
 
@@ -870,9 +909,13 @@ export function CoordinatorDashboard() {
               ) : (
                 announcements.map((a) => (
                   <div key={a.id} className="p-3 rounded-md bg-slate-50 border border-slate-200 text-xs space-y-1">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-slate-900">{a.title}</span>
-                      <Badge tone={a.isPinned ? "warn" : "info"}>{formatLabel(a.category)}</Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge tone="neutral">Read {a.telemetry?.read_count ?? 0}</Badge>
+                        <Badge tone="success">Ack {a.telemetry?.acknowledged_count ?? 0}</Badge>
+                        <Badge tone={a.isPinned ? "warn" : "info"}>{formatLabel(a.category)}</Badge>
+                      </div>
                     </div>
                     <p className="text-slate-700">{a.body}</p>
                   </div>

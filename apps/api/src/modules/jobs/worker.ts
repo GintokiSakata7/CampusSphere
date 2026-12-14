@@ -3,6 +3,7 @@ import {
   backgroundJobs,
   companies,
   createDatabase,
+  driveNudges,
   driveStudentEligibility,
   drives,
   studentProfiles,
@@ -92,29 +93,76 @@ export async function processSingleBackgroundJob(
       const to = String(payload.to ?? "");
       const collegeName = String(payload.collegeName ?? "CampusSphere");
       const studentName = String(payload.studentName ?? "Student");
+      const studentId = String(payload.studentId ?? "");
+      const recipientUserId = String(payload.userId ?? "");
       const companyName = String(payload.companyName ?? "");
       const driveTitle = String(payload.driveTitle ?? "");
       const hoursRemaining = Number(payload.hoursRemaining ?? 24);
+      const matchedWindow = Number(payload.matchedWindow ?? hoursRemaining);
       const deadlineText = String(payload.deadlineText ?? "");
       const driveId = String(payload.driveId ?? "");
-      const mail = buildDriveDeadlineReminderEmail({
-        collegeName,
-        studentName,
-        companyName,
-        driveTitle,
-        hoursRemaining,
-        deadlineText,
-        portalUrl: buildPublicAppUrl(env, `/apply/${driveId}`),
-      });
-      const res = await sendTrackedEmail(db, env, {
-        tenantId: tenantId || null,
-        to,
-        templateKey: "drive.deadline_reminder",
-        ...mail,
-        disableRetryEnqueue: true,
-      });
-      if (res.status === "failed") {
-        throw new Error(res.error ?? "Deadline reminder email failed.");
+
+      let skippedByCap = false;
+      if (tenantId && studentId && recipientUserId) {
+        skippedByCap = await withTenantTx(db, tenantId, async (tx) => {
+          const [settingsRow] = await tx
+            .select({ reminderPolicy: tenantSettings.reminderPolicy })
+            .from(tenantSettings)
+            .where(eq(tenantSettings.tenantId, tenantId))
+            .limit(1);
+          const pol = (settingsRow?.reminderPolicy ?? {}) as { max_daily_nudges_per_user?: unknown };
+          const dailyCap = Math.min(10, Math.max(1, Number(pol.max_daily_nudges_per_user ?? 3) || 3));
+          const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+          const usedToday = await tx
+            .select({ id: driveNudges.id })
+            .from(driveNudges)
+            .where(
+              and(
+                eq(driveNudges.tenantId, tenantId),
+                eq(driveNudges.recipientUserId, recipientUserId),
+                gte(driveNudges.createdAt, since24h)
+              )
+            );
+          return usedToday.length >= dailyCap;
+        });
+      }
+
+      if (!skippedByCap) {
+        const mail = buildDriveDeadlineReminderEmail({
+          collegeName,
+          studentName,
+          companyName,
+          driveTitle,
+          hoursRemaining,
+          deadlineText,
+          portalUrl: buildPublicAppUrl(env, `/apply/${driveId}`),
+        });
+        const res = await sendTrackedEmail(db, env, {
+          tenantId: tenantId || null,
+          to,
+          templateKey: "drive.deadline_reminder",
+          ...mail,
+          disableRetryEnqueue: true,
+        });
+        if (res.status === "failed") {
+          throw new Error(res.error ?? "Deadline reminder email failed.");
+        }
+        if (tenantId && studentId && recipientUserId && driveId) {
+          const nudgeKind =
+            matchedWindow <= 2 ? "deadline_t2" : matchedWindow <= 12 ? "deadline_t12" : "deadline_t48";
+          await withTenantTx(db, tenantId, (tx) =>
+            tx.insert(driveNudges).values({
+              tenantId,
+              driveId,
+              studentId,
+              recipientUserId,
+              sentByUserId: null,
+              channel: "email",
+              nudgeKind,
+              emailStatus: res.status === "sent" ? "sent" : "skipped",
+            })
+          );
+        }
       }
     }
 
@@ -249,6 +297,7 @@ export async function enqueueDriveDeadlineReminders(db: CampusBridgeDatabase, en
         const eligibleRows = await tx
           .select({
             studentId: studentProfiles.id,
+            userId: studentProfiles.userId,
             email: users.email,
             fullName: users.fullName,
           })
@@ -273,12 +322,15 @@ export async function enqueueDriveDeadlineReminders(db: CampusBridgeDatabase, en
             payload: {
               tenantId: tenant.id,
               driveId: drive.id,
+              studentId: stu.studentId,
+              userId: stu.userId,
               collegeName: tenant.name,
               studentName: stu.fullName,
               to: stu.email,
               companyName: drive.companyName,
               driveTitle: drive.title,
               hoursRemaining: hoursLeft,
+              matchedWindow,
               deadlineText: drive.registrationEndAt.toISOString(),
             },
           });

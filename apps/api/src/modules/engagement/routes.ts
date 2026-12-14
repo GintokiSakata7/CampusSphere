@@ -1,4 +1,5 @@
 import {
+  announcementReceipts,
   announcements,
   applications,
   batches,
@@ -17,7 +18,7 @@ import {
   MockTestCreateSchema,
   hasPermission,
 } from "@campusbridge/shared";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { jsonError } from "../../lib/http.js";
@@ -71,6 +72,16 @@ announcementsRouter.get("/", async (c) => {
         .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.studentId, stu.id)));
       const appliedDriveIds = new Set(myApps.map((a) => a.driveId));
 
+      const myReceipts = await tx
+        .select({
+          announcementId: announcementReceipts.announcementId,
+          readAt: announcementReceipts.readAt,
+          acknowledgedAt: announcementReceipts.acknowledgedAt,
+        })
+        .from(announcementReceipts)
+        .where(and(eq(announcementReceipts.tenantId, actor.tenantId!), eq(announcementReceipts.userId, actor.userId)));
+      const receiptByAnn = new Map(myReceipts.map((r) => [r.announcementId, r]));
+
       return all
         .filter(({ announcement: a }) => {
           if (a.audience === "staff") return false;
@@ -81,13 +92,62 @@ announcementsRouter.get("/", async (c) => {
           if (a.targetBatchId && a.targetBatchId !== stu.batchId) return false;
           return true;
         })
-        .map((r) => ({
-          ...r.announcement,
-          authorName: r.authorName,
-          departmentName: r.departmentName,
-          batchLabel: r.batchLabel,
-          driveTitle: r.driveTitle,
-        }));
+        .map((r) => {
+          const rec = receiptByAnn.get(r.announcement.id);
+          return {
+            ...r.announcement,
+            authorName: r.authorName,
+            departmentName: r.departmentName,
+            batchLabel: r.batchLabel,
+            driveTitle: r.driveTitle,
+            my_read_at: rec?.readAt ?? null,
+            my_acknowledged_at: rec?.acknowledgedAt ?? null,
+          };
+        });
+    }
+
+    const receiptRows = await tx
+      .select({
+        announcementId: announcementReceipts.announcementId,
+        userId: announcementReceipts.userId,
+        acknowledgedAt: announcementReceipts.acknowledgedAt,
+        departmentId: studentProfiles.departmentId,
+        branchId: studentProfiles.branchId,
+        batchId: studentProfiles.batchId,
+        classSection: studentProfiles.classSection,
+      })
+      .from(announcementReceipts)
+      .leftJoin(
+        studentProfiles,
+        and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, announcementReceipts.userId))
+      )
+      .where(eq(announcementReceipts.tenantId, actor.tenantId!));
+
+    const scopes = c.get("coordinatorScopes") ?? [];
+    const telemetryByAnn = new Map<string, { read_count: number; acknowledged_count: number }>();
+    for (const r of receiptRows) {
+      if (actor.role === "coordinator") {
+        if (
+          !r.departmentId ||
+          !r.branchId ||
+          !r.batchId ||
+          !isStudentInCoordinatorScopes(
+            {
+              departmentId: r.departmentId,
+              branchId: r.branchId,
+              batchId: r.batchId,
+              classSection: r.classSection,
+            },
+            scopes
+          )
+        ) {
+          continue;
+        }
+      }
+      const cur = telemetryByAnn.get(r.announcementId) ?? { read_count: 0, acknowledged_count: 0 };
+      cur.read_count += 1;
+      if (r.acknowledgedAt) cur.acknowledged_count += 1;
+      telemetryByAnn.set(r.announcementId, cur);
     }
 
     return all.map((r) => ({
@@ -96,6 +156,7 @@ announcementsRouter.get("/", async (c) => {
       departmentName: r.departmentName,
       batchLabel: r.batchLabel,
       driveTitle: r.driveTitle,
+      telemetry: telemetryByAnn.get(r.announcement.id) ?? { read_count: 0, acknowledged_count: 0 },
     }));
   });
 
@@ -214,6 +275,185 @@ announcementsRouter.delete("/:id", async (c) => {
   }
 
   return c.json({ data: { deleted: true } });
+});
+
+async function recordAnnouncementInteraction(
+  db: NonNullable<AppEnv["Variables"]["db"]>,
+  actor: NonNullable<AppEnv["Variables"]["actor"]>,
+  announcementId: string,
+  acknowledge: boolean,
+  requestId?: string
+) {
+  return withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [ann] = await tx
+      .select()
+      .from(announcements)
+      .where(and(eq(announcements.tenantId, actor.tenantId!), eq(announcements.id, announcementId)))
+      .limit(1);
+    if (!ann) return { error: "not_found" as const };
+
+    if (actor.role === "student") {
+      if (ann.audience === "staff") return { error: "forbidden" as const };
+      const [stu] = await tx
+        .select()
+        .from(studentProfiles)
+        .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, actor.userId)))
+        .limit(1);
+      if (!stu) return { error: "forbidden" as const };
+      if (ann.targetDepartmentId && ann.targetDepartmentId !== stu.departmentId) return { error: "forbidden" as const };
+      if (ann.targetBatchId && ann.targetBatchId !== stu.batchId) return { error: "forbidden" as const };
+      if (ann.audience === "drive_applicants" && ann.targetDriveId) {
+        const [appRow] = await tx
+          .select({ id: applications.id })
+          .from(applications)
+          .where(
+            and(
+              eq(applications.tenantId, actor.tenantId!),
+              eq(applications.driveId, ann.targetDriveId),
+              eq(applications.studentId, stu.id)
+            )
+          )
+          .limit(1);
+        if (!appRow) return { error: "forbidden" as const };
+      }
+    }
+
+    const now = new Date();
+    const [receipt] = await tx
+      .insert(announcementReceipts)
+      .values({
+        tenantId: actor.tenantId!,
+        announcementId,
+        userId: actor.userId,
+        readAt: now,
+        acknowledgedAt: acknowledge ? now : null,
+      })
+      .onConflictDoUpdate({
+        target: [announcementReceipts.tenantId, announcementReceipts.announcementId, announcementReceipts.userId],
+        set: acknowledge
+          ? {
+              readAt: sql`COALESCE(${announcementReceipts.readAt}, NOW())`,
+              acknowledgedAt: sql`COALESCE(${announcementReceipts.acknowledgedAt}, NOW())`,
+            }
+          : { readAt: sql`COALESCE(${announcementReceipts.readAt}, NOW())` },
+      })
+      .returning();
+
+    if (acknowledge) {
+      await recordTenantAudit(tx, {
+        tenantId: actor.tenantId!,
+        actor,
+        action: "announcement.acknowledged",
+        resourceType: "announcement",
+        resourceId: announcementId,
+        requestId,
+      });
+    }
+
+    return { error: null, receipt: receipt! };
+  });
+}
+
+announcementsRouter.post("/:id/read", async (c) => {
+  const actor = c.get("actor")!;
+  if (actor.role === "recruiter") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Recruiters cannot access campus announcements.");
+  }
+  const outcome = await recordAnnouncementInteraction(c.get("db"), actor, c.req.param("id"), false, c.get("requestId"));
+  if (outcome.error === "not_found") return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Announcement not found.");
+  if (outcome.error === "forbidden") return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Announcement is outside your audience.");
+  return c.json({ data: outcome.receipt });
+});
+
+announcementsRouter.post("/:id/acknowledge", async (c) => {
+  const actor = c.get("actor")!;
+  if (actor.role === "recruiter") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Recruiters cannot access campus announcements.");
+  }
+  const outcome = await recordAnnouncementInteraction(c.get("db"), actor, c.req.param("id"), true, c.get("requestId"));
+  if (outcome.error === "not_found") return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Announcement not found.");
+  if (outcome.error === "forbidden") return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Announcement is outside your audience.");
+  return c.json({ data: outcome.receipt });
+});
+
+announcementsRouter.get("/:id/telemetry", async (c) => {
+  const actor = c.get("actor")!;
+  const canAll = hasPermission(actor, "announcements:send_all");
+  const canScoped = hasPermission(actor, "announcements:send_scoped");
+  if (!canAll && !canScoped) {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not authorized to inspect announcement telemetry.");
+  }
+
+  const announcementId = c.req.param("id");
+  const db = c.get("db");
+  const scopes = c.get("coordinatorScopes") ?? [];
+
+  const result = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [ann] = await tx
+      .select({ id: announcements.id, title: announcements.title })
+      .from(announcements)
+      .where(and(eq(announcements.tenantId, actor.tenantId!), eq(announcements.id, announcementId)))
+      .limit(1);
+    if (!ann) return null;
+
+    const rows = await tx
+      .select({
+        user_id: announcementReceipts.userId,
+        read_at: announcementReceipts.readAt,
+        acknowledged_at: announcementReceipts.acknowledgedAt,
+        full_name: users.fullName,
+        email: users.email,
+        roll_number: studentProfiles.rollNumber,
+        departmentId: studentProfiles.departmentId,
+        branchId: studentProfiles.branchId,
+        batchId: studentProfiles.batchId,
+        classSection: studentProfiles.classSection,
+      })
+      .from(announcementReceipts)
+      .innerJoin(users, eq(announcementReceipts.userId, users.id))
+      .leftJoin(
+        studentProfiles,
+        and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, announcementReceipts.userId))
+      )
+      .where(and(eq(announcementReceipts.tenantId, actor.tenantId!), eq(announcementReceipts.announcementId, announcementId)))
+      .orderBy(desc(announcementReceipts.acknowledgedAt), desc(announcementReceipts.readAt));
+
+    const visible = canAll
+      ? rows
+      : rows.filter(
+          (r) =>
+            r.departmentId &&
+            r.branchId &&
+            r.batchId &&
+            isStudentInCoordinatorScopes(
+              {
+                departmentId: r.departmentId,
+                branchId: r.branchId,
+                batchId: r.batchId,
+                classSection: r.classSection,
+              },
+              scopes
+            )
+        );
+
+    return {
+      announcement_id: ann.id,
+      title: ann.title,
+      read_count: visible.length,
+      acknowledged_count: visible.filter((r) => r.acknowledged_at !== null).length,
+      readers: visible.map((r) => ({
+        user_id: r.user_id,
+        full_name: r.full_name,
+        email: r.email,
+        roll_number: r.roll_number,
+        read_at: r.read_at,
+        acknowledged_at: r.acknowledged_at,
+      })),
+    };
+  });
+
+  if (!result) return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Announcement not found.");
+  return c.json({ data: result });
 });
 
 mockTestsRouter.get("/", async (c) => {

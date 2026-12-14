@@ -29,6 +29,24 @@ interface AnnouncementRow {
   batchLabel: string | null;
   driveTitle: string | null;
   createdAt: string;
+  telemetry?: {
+    read_count: number;
+    acknowledged_count: number;
+  };
+}
+
+interface AnnouncementTelemetryDetail {
+  announcement_id: string;
+  read_count: number;
+  acknowledged_count: number;
+  readers: Array<{
+    user_id: string;
+    full_name: string;
+    email: string;
+    roll_number: string | null;
+    read_at: string;
+    acknowledged_at: string | null;
+  }>;
 }
 
 interface MockTestRow {
@@ -88,6 +106,7 @@ export function TpoEngagementPage() {
 
   const [inspectTestId, setInspectTestId] = useState<string | null>(null);
   const [attempts, setAttempts] = useState<AttemptRow[]>([]);
+  const [telemetryDetail, setTelemetryDetail] = useState<AnnouncementTelemetryDetail | null>(null);
 
   const [testTitle, setTestTitle] = useState("");
   const [testTopic, setTestTopic] = useState("aptitude");
@@ -678,6 +697,8 @@ export function TpoEngagementPage() {
                           {a.isPinned && <Badge tone="warn">Pinned</Badge>}
                           <Badge tone="info">{formatLabel(a.category)}</Badge>
                           <Badge tone="neutral">{formatLabel(a.audience)}</Badge>
+                          <Badge tone="neutral">Read {a.telemetry?.read_count ?? 0}</Badge>
+                          <Badge tone="success">Ack {a.telemetry?.acknowledged_count ?? 0}</Badge>
                         </div>
                         <div className="text-xs text-slate-500 mt-0.5">
                           By {a.authorName} &bull; {formatDateTime(a.createdAt)}
@@ -686,16 +707,65 @@ export function TpoEngagementPage() {
                           {a.driveTitle ? ` • Drive: ${a.driveTitle}` : ""}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteAnnouncement(a.id)}
-                        className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                        title="Delete announcement"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (telemetryDetail?.announcement_id === a.id) {
+                              setTelemetryDetail(null);
+                              return;
+                            }
+                            try {
+                              const res = await apiRequest<{ data: AnnouncementTelemetryDetail }>(
+                                `/api/v1/announcements/${a.id}/telemetry`
+                              );
+                              setTelemetryDetail(res.data);
+                            } catch (err) {
+                              showError(err, "Failed to load read/ack telemetry.");
+                            }
+                          }}
+                          className="px-2 py-1 rounded text-xs font-medium text-blue-900 hover:bg-blue-50 cursor-pointer"
+                        >
+                          {telemetryDetail?.announcement_id === a.id ? "Hide Telemetry" : "Telemetry"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAnnouncement(a.id)}
+                          className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          title="Delete announcement"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                     <p className="text-sm text-slate-700 whitespace-pre-wrap">{a.body}</p>
+                    {telemetryDetail?.announcement_id === a.id && (
+                      <div className="mt-2 p-3 rounded-md bg-slate-50 border border-slate-200 text-xs space-y-1.5">
+                        <div className="font-semibold text-slate-800">
+                          Read &amp; Acknowledgement Telemetry ({telemetryDetail.read_count} read,{" "}
+                          {telemetryDetail.acknowledged_count} acknowledged)
+                        </div>
+                        {telemetryDetail.readers.length === 0 ? (
+                          <div className="text-slate-500">No students have opened this announcement yet.</div>
+                        ) : (
+                          <div className="divide-y divide-slate-200 max-h-40 overflow-y-auto">
+                            {telemetryDetail.readers.map((r) => (
+                              <div key={r.user_id} className="py-1 flex items-center justify-between gap-2">
+                                <span>
+                                  {r.roll_number ? `${r.roll_number} — ` : ""}
+                                  {r.full_name} ({r.email})
+                                </span>
+                                <span className="text-slate-500 shrink-0">
+                                  {r.acknowledged_at
+                                    ? `Ack ${formatDateTime(r.acknowledged_at)}`
+                                    : `Read ${formatDateTime(r.read_at)}`}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

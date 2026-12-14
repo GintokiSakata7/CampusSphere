@@ -1,18 +1,23 @@
 import {
   coordinatorScopes,
   invitations,
+  mfaChallenges,
   platformUsers,
   recruiterDriveAssignments,
   recruiters,
   sessions,
   tenantMemberships,
   tenants,
+  userMfaSecrets,
   users,
 } from "@campusbridge/db";
 import {
   API_ERROR_CODES,
   AcceptInvitationSchema,
   LoginSchema,
+  MfaCodeSchema,
+  MfaDisableSchema,
+  MfaVerifyLoginSchema,
   PlatformLoginSchema,
   StudentOtpRequestSchema,
   StudentOtpVerifyPasswordSchema,
@@ -24,9 +29,17 @@ import { Hono } from "hono";
 import { generateNumericOtp, generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from "../../lib/crypto.js";
 import { findGlobalEmailConflict } from "../../lib/email-uniqueness.js";
 import { jsonError } from "../../lib/http.js";
+import {
+  buildOtpAuthUri,
+  generateMfaBackupCodes,
+  generateTotpSecret,
+  normalizeAndHashBackupCode,
+  verifyTotpCode,
+} from "../../lib/totp.js";
 import { requireAuth } from "../../middleware/auth.js";
 import type { AppEnv } from "../../types.js";
 import { recordPlatformAudit, recordTenantAudit } from "../audit/service.js";
+import { decryptTenantSecret, encryptTenantSecret } from "../integrations/crypto.js";
 import { sendTrackedEmail } from "../notifications/email.js";
 import { buildStudentPasswordOtpEmail } from "../notifications/templates.js";
 
@@ -59,6 +72,134 @@ const LOGIN_ROLE_PRIORITY: Record<string, number> = {
   student: 1,
 };
 
+const MFA_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+
+function resolveMfaEncryptionKey(env: AppEnv["Bindings"]): string {
+  const key = env.TOKEN_ENCRYPTION_KEY?.trim() || env.AUTH_SECRET?.trim();
+  if (!key) {
+    if (env.APP_ENV === "production") {
+      throw new Error("AUTH_SECRET or TOKEN_ENCRYPTION_KEY is required in production for MFA.");
+    }
+    return "campusbridge-dev-mfa-encryption-key";
+  }
+  return key;
+}
+
+async function resolveSelectedMembershipForPortal(
+  db: NonNullable<AppEnv["Variables"]["db"]>,
+  userId: string,
+  portal: "student" | "staff" | "recruiter",
+  tenantSlug?: string
+) {
+  const memberships = await db
+    .select({
+      membershipId: tenantMemberships.id,
+      tenantId: tenantMemberships.tenantId,
+      role: tenantMemberships.role,
+      isPrimaryOwner: tenantMemberships.isPrimaryOwner,
+      membershipStatus: tenantMemberships.status,
+      tenantName: tenants.name,
+      tenantSlug: tenants.slug,
+      tenantStatus: tenants.status,
+    })
+    .from(tenantMemberships)
+    .innerJoin(tenants, eq(tenantMemberships.tenantId, tenants.id))
+    .where(eq(tenantMemberships.userId, userId));
+
+  const allowedRoles: ReadonlySet<string> =
+    portal === "student"
+      ? new Set(["student"])
+      : portal === "staff"
+        ? new Set(["tpo", "coordinator"])
+        : new Set(["recruiter"]);
+
+  return memberships
+    .filter((m) => allowedRoles.has(m.role) && (!tenantSlug || m.tenantSlug === tenantSlug))
+    .sort((a, b) => {
+      const activeDiff =
+        Number(b.membershipStatus === "active" && b.tenantStatus === "active") -
+        Number(a.membershipStatus === "active" && a.tenantStatus === "active");
+      if (activeDiff !== 0) return activeDiff;
+      const ownerDiff = Number(b.isPrimaryOwner) - Number(a.isPrimaryOwner);
+      if (ownerDiff !== 0) return ownerDiff;
+      return (LOGIN_ROLE_PRIORITY[b.role] ?? 0) - (LOGIN_ROLE_PRIORITY[a.role] ?? 0);
+    })[0];
+}
+
+async function issueTenantLoginSession(
+  db: NonNullable<AppEnv["Variables"]["db"]>,
+  params: {
+    userRow: { id: string; email: string; fullName: string };
+    selected: NonNullable<Awaited<ReturnType<typeof resolveSelectedMembershipForPortal>>>;
+    requestId?: string;
+    auditAction?: string;
+  }
+) {
+  const rawToken = generateOpaqueToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+
+  await db.insert(sessions).values({
+    userId: params.userRow.id,
+    tokenHash,
+    expiresAt,
+  });
+
+  const scopes =
+    params.selected.role === "coordinator"
+      ? await db
+          .select({
+            scopeType: coordinatorScopes.scopeType,
+            departmentId: coordinatorScopes.departmentId,
+            branchId: coordinatorScopes.branchId,
+            academicYearId: coordinatorScopes.academicYearId,
+            batchId: coordinatorScopes.batchId,
+            classSection: coordinatorScopes.classSection,
+          })
+          .from(coordinatorScopes)
+          .where(
+            and(
+              eq(coordinatorScopes.tenantId, params.selected.tenantId),
+              eq(coordinatorScopes.membershipId, params.selected.membershipId)
+            )
+          )
+      : [];
+
+  await recordTenantAudit(db, {
+    tenantId: params.selected.tenantId,
+    actor: {
+      userId: params.userRow.id,
+      email: params.userRow.email,
+      role: params.selected.role as Role,
+      tenantId: params.selected.tenantId,
+      membershipId: params.selected.membershipId,
+      isPrimaryOwner: params.selected.isPrimaryOwner,
+    },
+    action: params.auditAction ?? "auth.login",
+    resourceType: "session",
+    requestId: params.requestId,
+  });
+
+  return {
+    token: rawToken,
+    expires_at: expiresAt.toISOString(),
+    user: {
+      id: params.userRow.id,
+      email: params.userRow.email,
+      full_name: params.userRow.fullName,
+    },
+    membership: {
+      id: params.selected.membershipId,
+      tenant_id: params.selected.tenantId,
+      tenant_name: params.selected.tenantName,
+      tenant_slug: params.selected.tenantSlug,
+      role: params.selected.role,
+      is_primary_owner: params.selected.isPrimaryOwner,
+    },
+    coordinator_scopes: scopes,
+  };
+}
+
 /**
  * Public college portal login for Student, Staff (TPO / Coordinator), and Recruiter.
  * Super Admin accounts are deliberately rejected here and must use /auth/platform/login.
@@ -86,41 +227,7 @@ authRouter.post("/login", async (c) => {
     return jsonError(c, 403, API_ERROR_CODES.TENANT_SUSPENDED, "Your account is currently suspended.");
   }
 
-  const memberships = await db
-    .select({
-      membershipId: tenantMemberships.id,
-      tenantId: tenantMemberships.tenantId,
-      role: tenantMemberships.role,
-      isPrimaryOwner: tenantMemberships.isPrimaryOwner,
-      membershipStatus: tenantMemberships.status,
-      tenantName: tenants.name,
-      tenantSlug: tenants.slug,
-      tenantStatus: tenants.status,
-    })
-    .from(tenantMemberships)
-    .innerJoin(tenants, eq(tenantMemberships.tenantId, tenants.id))
-    .where(eq(tenantMemberships.userId, userRow.id));
-
-  const allowedRoles: ReadonlySet<string> =
-    portal === "student"
-      ? new Set(["student"])
-      : portal === "staff"
-        ? new Set(["tpo", "coordinator"])
-        : new Set(["recruiter"]);
-
-  const filtered = memberships
-    .filter((m) => allowedRoles.has(m.role) && (!tenant_slug || m.tenantSlug === tenant_slug))
-    .sort((a, b) => {
-      const activeDiff =
-        Number(b.membershipStatus === "active" && b.tenantStatus === "active") -
-        Number(a.membershipStatus === "active" && a.tenantStatus === "active");
-      if (activeDiff !== 0) return activeDiff;
-      const ownerDiff = Number(b.isPrimaryOwner) - Number(a.isPrimaryOwner);
-      if (ownerDiff !== 0) return ownerDiff;
-      return (LOGIN_ROLE_PRIORITY[b.role] ?? 0) - (LOGIN_ROLE_PRIORITY[a.role] ?? 0);
-    });
-
-  const selected = filtered[0];
+  const selected = await resolveSelectedMembershipForPortal(db, userRow.id, portal, tenant_slug);
   if (!selected) {
     return jsonError(
       c,
@@ -138,71 +245,32 @@ authRouter.post("/login", async (c) => {
     return jsonError(c, 403, API_ERROR_CODES.TENANT_SUSPENDED, "Your institution or account is currently suspended.");
   }
 
-  const rawToken = generateOpaqueToken();
-  const tokenHash = await sha256Hex(rawToken);
-  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-
-  await db.insert(sessions).values({
-    userId: userRow.id,
-    tokenHash,
-    expiresAt,
-  });
-
-  const scopes =
-    selected.role === "coordinator"
-      ? await db
-          .select({
-            scopeType: coordinatorScopes.scopeType,
-            departmentId: coordinatorScopes.departmentId,
-            branchId: coordinatorScopes.branchId,
-            academicYearId: coordinatorScopes.academicYearId,
-            batchId: coordinatorScopes.batchId,
-            classSection: coordinatorScopes.classSection,
-          })
-          .from(coordinatorScopes)
-          .where(
-            and(
-              eq(coordinatorScopes.tenantId, selected.tenantId),
-              eq(coordinatorScopes.membershipId, selected.membershipId)
-            )
-          )
-      : [];
-
-  await recordTenantAudit(db, {
-    tenantId: selected.tenantId,
-    actor: {
+  if (userRow.mfaEnabled) {
+    const mfaToken = generateOpaqueToken();
+    const tokenHash = await sha256Hex(mfaToken);
+    await db.insert(mfaChallenges).values({
       userId: userRow.id,
-      email: userRow.email,
-      role: selected.role as Role,
-      tenantId: selected.tenantId,
-      membershipId: selected.membershipId,
-      isPrimaryOwner: selected.isPrimaryOwner,
-    },
-    action: "auth.login",
-    resourceType: "session",
+      tokenHash,
+      portal,
+      tenantSlug: selected.tenantSlug,
+      expiresAt: new Date(Date.now() + MFA_CHALLENGE_TTL_MS),
+    });
+    return c.json({
+      data: {
+        mfa_required: true,
+        mfa_token: mfaToken,
+        portal,
+        email: userRow.email,
+      },
+    });
+  }
+
+  const sessionPayload = await issueTenantLoginSession(db, {
+    userRow,
+    selected,
     requestId: c.get("requestId"),
   });
-
-  return c.json({
-    data: {
-      token: rawToken,
-      expires_at: expiresAt.toISOString(),
-      user: {
-        id: userRow.id,
-        email: userRow.email,
-        full_name: userRow.fullName,
-      },
-      membership: {
-        id: selected.membershipId,
-        tenant_id: selected.tenantId,
-        tenant_name: selected.tenantName,
-        tenant_slug: selected.tenantSlug,
-        role: selected.role,
-        is_primary_owner: selected.isPrimaryOwner,
-      },
-      coordinator_scopes: scopes,
-    },
-  });
+  return c.json({ data: sessionPayload });
 });
 
 /**
@@ -238,6 +306,25 @@ authRouter.post("/platform/login", async (c) => {
     return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid credentials.");
   }
 
+  if (row.user.mfaEnabled) {
+    const mfaToken = generateOpaqueToken();
+    const tokenHash = await sha256Hex(mfaToken);
+    await db.insert(mfaChallenges).values({
+      userId: row.user.id,
+      tokenHash,
+      portal: "platform",
+      expiresAt: new Date(Date.now() + MFA_CHALLENGE_TTL_MS),
+    });
+    return c.json({
+      data: {
+        mfa_required: true,
+        mfa_token: mfaToken,
+        portal: "platform",
+        email: row.user.email,
+      },
+    });
+  }
+
   const rawToken = generateOpaqueToken();
   const tokenHash = await sha256Hex(rawToken);
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
@@ -266,6 +353,271 @@ authRouter.post("/platform/login", async (c) => {
       role: "super_admin",
     },
   });
+});
+
+authRouter.post("/mfa/verify-login", async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = MfaVerifyLoginSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid MFA verification payload.", parsed.error.flatten());
+  }
+
+  const db = c.get("db");
+  const now = new Date();
+  const tokenHash = await sha256Hex(parsed.data.mfa_token);
+
+  const [challenge] = await db
+    .select()
+    .from(mfaChallenges)
+    .where(and(eq(mfaChallenges.tokenHash, tokenHash), isNull(mfaChallenges.consumedAt), gt(mfaChallenges.expiresAt, now)))
+    .limit(1);
+
+  if (!challenge) {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "MFA session challenge expired or invalid. Sign in again.");
+  }
+
+  const [userRow] = await db.select().from(users).where(eq(users.id, challenge.userId)).limit(1);
+  const [mfaSecretRow] = await db
+    .select()
+    .from(userMfaSecrets)
+    .where(eq(userMfaSecrets.userId, challenge.userId))
+    .limit(1);
+
+  if (!userRow || userRow.status !== "active" || !userRow.mfaEnabled || !mfaSecretRow) {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "MFA configuration not active for this account.");
+  }
+
+  const secretBase32 = await decryptTenantSecret(
+    mfaSecretRow.encryptedSecret,
+    resolveMfaEncryptionKey(c.env),
+    userRow.id
+  );
+  let verified = await verifyTotpCode(secretBase32, parsed.data.code);
+  let consumedBackupHash: string | null = null;
+
+  if (!verified) {
+    const candidateBackupHash = await normalizeAndHashBackupCode(parsed.data.code);
+    if ((mfaSecretRow.backupCodeHashes ?? []).includes(candidateBackupHash)) {
+      verified = true;
+      consumedBackupHash = candidateBackupHash;
+    }
+  }
+
+  if (!verified) {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid 6-digit authenticator or backup code.");
+  }
+
+  await db.update(mfaChallenges).set({ consumedAt: now }).where(eq(mfaChallenges.id, challenge.id));
+  if (consumedBackupHash) {
+    const remaining = (mfaSecretRow.backupCodeHashes ?? []).filter((h) => h !== consumedBackupHash);
+    await db
+      .update(userMfaSecrets)
+      .set({ backupCodeHashes: remaining, updatedAt: now })
+      .where(eq(userMfaSecrets.userId, userRow.id));
+  }
+
+  if (challenge.portal === "platform") {
+    const [plat] = await db
+      .select()
+      .from(platformUsers)
+      .where(eq(platformUsers.userId, userRow.id))
+      .limit(1);
+    if (!plat || !plat.isActive) {
+      return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Platform access disabled.");
+    }
+    const rawToken = generateOpaqueToken();
+    const sessionHash = await sha256Hex(rawToken);
+    const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+    await db.insert(sessions).values({ userId: userRow.id, tokenHash: sessionHash, expiresAt });
+    await recordPlatformAudit(db, {
+      actorUserId: userRow.id,
+      action: "platform.login_mfa",
+      resourceType: "session",
+    });
+    return c.json({
+      data: {
+        token: rawToken,
+        expires_at: expiresAt.toISOString(),
+        user: { id: userRow.id, email: userRow.email, full_name: userRow.fullName },
+        role: "super_admin",
+      },
+    });
+  }
+
+  const portal = challenge.portal as "student" | "staff" | "recruiter";
+  const selected = await resolveSelectedMembershipForPortal(db, userRow.id, portal, challenge.tenantSlug ?? undefined);
+  if (!selected || selected.tenantStatus !== "active" || selected.membershipStatus !== "active") {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "No active membership found for this login.");
+  }
+
+  const sessionPayload = await issueTenantLoginSession(db, {
+    userRow,
+    selected,
+    requestId: c.get("requestId"),
+    auditAction: "auth.login_mfa",
+  });
+  return c.json({ data: sessionPayload });
+});
+
+authRouter.get("/mfa/status", requireAuth, async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const [userRow] = await db
+    .select({ mfaEnabled: users.mfaEnabled })
+    .from(users)
+    .where(eq(users.id, actor.userId))
+    .limit(1);
+  const [mfaRow] = await db
+    .select({ backupCodeHashes: userMfaSecrets.backupCodeHashes, verifiedAt: userMfaSecrets.verifiedAt })
+    .from(userMfaSecrets)
+    .where(eq(userMfaSecrets.userId, actor.userId))
+    .limit(1);
+
+  return c.json({
+    data: {
+      mfa_enabled: Boolean(userRow?.mfaEnabled),
+      has_secret_configured: Boolean(mfaRow?.verifiedAt),
+      backup_codes_remaining: (mfaRow?.backupCodeHashes ?? []).length,
+      recommended_or_required: actor.role === "super_admin" || actor.role === "tpo",
+    },
+  });
+});
+
+authRouter.post("/mfa/setup", requireAuth, async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const secret = generateTotpSecret();
+  const { codes, hashes } = await generateMfaBackupCodes(6);
+  const encryptedSecret = await encryptTenantSecret(secret, resolveMfaEncryptionKey(c.env), actor.userId);
+  const now = new Date();
+
+  await db
+    .insert(userMfaSecrets)
+    .values({
+      userId: actor.userId,
+      encryptedSecret,
+      backupCodeHashes: hashes,
+      verifiedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: userMfaSecrets.userId,
+      set: {
+        encryptedSecret,
+        backupCodeHashes: hashes,
+        verifiedAt: null,
+        updatedAt: now,
+      },
+    });
+
+  return c.json({
+    data: {
+      secret,
+      otpauth_uri: buildOtpAuthUri({ accountEmail: actor.email, secret }),
+      backup_codes: codes,
+    },
+  });
+});
+
+authRouter.post("/mfa/confirm", requireAuth, async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = MfaCodeSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid authenticator code.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const [mfaRow] = await db.select().from(userMfaSecrets).where(eq(userMfaSecrets.userId, actor.userId)).limit(1);
+  if (!mfaRow) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Run MFA setup before confirming.");
+  }
+
+  const secret = await decryptTenantSecret(mfaRow.encryptedSecret, resolveMfaEncryptionKey(c.env), actor.userId);
+  const valid = await verifyTotpCode(secret, parsed.data.code);
+  if (!valid) {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid 6-digit authenticator code.");
+  }
+
+  const now = new Date();
+  await db.update(userMfaSecrets).set({ verifiedAt: now, updatedAt: now }).where(eq(userMfaSecrets.userId, actor.userId));
+  await db.update(users).set({ mfaEnabled: true, updatedAt: now }).where(eq(users.id, actor.userId));
+
+  if (actor.tenantId) {
+    await recordTenantAudit(db, {
+      tenantId: actor.tenantId,
+      actor,
+      action: "auth.mfa_enabled",
+      resourceType: "user",
+      resourceId: actor.userId,
+      requestId: c.get("requestId"),
+    });
+  } else {
+    await recordPlatformAudit(db, {
+      actorUserId: actor.userId,
+      action: "platform.mfa_enabled",
+      resourceType: "user",
+      resourceId: actor.userId,
+    });
+  }
+
+  return c.json({ data: { mfa_enabled: true } });
+});
+
+authRouter.post("/mfa/disable", requireAuth, async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = MfaDisableSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Current password and 6-digit/backup code required.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const [userRow] = await db.select().from(users).where(eq(users.id, actor.userId)).limit(1);
+  const [mfaRow] = await db.select().from(userMfaSecrets).where(eq(userMfaSecrets.userId, actor.userId)).limit(1);
+
+  if (!userRow || !(await verifyPassword(parsed.data.current_password, userRow.passwordHash))) {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Current password is incorrect.");
+  }
+  if (!userRow.mfaEnabled || !mfaRow) {
+    return jsonError(c, 400, API_ERROR_CODES.VALIDATION_ERROR, "MFA is not currently enabled.");
+  }
+
+  const secret = await decryptTenantSecret(mfaRow.encryptedSecret, resolveMfaEncryptionKey(c.env), actor.userId);
+  let codeValid = await verifyTotpCode(secret, parsed.data.code);
+  if (!codeValid) {
+    const backupHash = await normalizeAndHashBackupCode(parsed.data.code);
+    codeValid = (mfaRow.backupCodeHashes ?? []).includes(backupHash);
+  }
+  if (!codeValid) {
+    return jsonError(c, 401, API_ERROR_CODES.UNAUTHORIZED, "Invalid authenticator or backup code.");
+  }
+
+  const now = new Date();
+  await db.update(users).set({ mfaEnabled: false, updatedAt: now }).where(eq(users.id, actor.userId));
+  await db.delete(userMfaSecrets).where(eq(userMfaSecrets.userId, actor.userId));
+
+  if (actor.tenantId) {
+    await recordTenantAudit(db, {
+      tenantId: actor.tenantId,
+      actor,
+      action: "auth.mfa_disabled",
+      resourceType: "user",
+      resourceId: actor.userId,
+      requestId: c.get("requestId"),
+    });
+  } else {
+    await recordPlatformAudit(db, {
+      actorUserId: actor.userId,
+      action: "platform.mfa_disabled",
+      resourceType: "user",
+      resourceId: actor.userId,
+    });
+  }
+
+  return c.json({ data: { mfa_enabled: false } });
 });
 
 authRouter.post("/logout", requireAuth, async (c) => {

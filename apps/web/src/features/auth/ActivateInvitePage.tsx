@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { getHomeRouteForRole, useAuth } from "../../app/AuthContext.js";
+import { PasswordConfirmationFields } from "../../components/PasswordConfirmationFields.js";
 import { Alert, Badge, Button, FieldLabel, Input } from "../../components/ui/primitives.js";
 import { AuthLayout } from "../../layouts/AuthLayout.js";
 import { acceptInvitation, getInvitationPreview } from "../../lib/api.js";
+import { validateNewPassword } from "../../lib/password.js";
 
 export function ActivateInvitePage() {
   const [params] = useSearchParams();
@@ -41,8 +43,9 @@ export function ActivateInvitePage() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (password !== confirmPassword) {
-      setSubmitError("Passwords do not match.");
+    const passwordError = validateNewPassword(password, confirmPassword);
+    if (passwordError) {
+      setSubmitError(passwordError);
       return;
     }
     setSubmitError(null);
@@ -97,28 +100,16 @@ export function ActivateInvitePage() {
             <FieldLabel htmlFor="act-name">Full Name</FieldLabel>
             <Input id="act-name" required value={fullName} onChange={(e) => setFullName(e.target.value)} />
           </div>
-          <div>
-            <FieldLabel htmlFor="act-pass">Create Password (min 8 chars)</FieldLabel>
-            <Input
-              id="act-pass"
-              type="password"
-              required
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </div>
-          <div>
-            <FieldLabel htmlFor="act-pass2">Confirm Password</FieldLabel>
-            <Input
-              id="act-pass2"
-              type="password"
-              required
-              minLength={8}
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-            />
-          </div>
+          <PasswordConfirmationFields
+            passwordId="act-pass"
+            confirmId="act-pass2"
+            password={password}
+            confirmPassword={confirmPassword}
+            onPasswordChange={setPassword}
+            onConfirmPasswordChange={setConfirmPassword}
+            passwordLabel="Create Password (min 8 chars)"
+            confirmLabel="Confirm Password"
+          />
 
           {submitError && <Alert tone="danger">{submitError}</Alert>}
           <Button type="submit" disabled={submitting} className="w-full">

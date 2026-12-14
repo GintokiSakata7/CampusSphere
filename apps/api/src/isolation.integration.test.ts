@@ -42,6 +42,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { app } from "./app.js";
 import type { Bindings } from "./env.js";
 import { hashPassword } from "./lib/crypto.js";
+import { generateTotpCode } from "./lib/totp.js";
 
 function loadDatabaseUrl(): string | null {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
@@ -1688,5 +1689,125 @@ describe("CampusBridge Blueprint TS-01..TS-11 & TS-15 Isolation and M1 Workflow 
     const betaRow = combineRes.body.data.rows.find((r) => r.match_key === `${TEST_RUN_ID}_b1@beta.edu.in`)!;
     expect(betaRow._campus_match).toBe("Not in Roster");
     expect(betaRow.department).toBe("");
+  });
+
+  it("Pilot Hardening: TOTP MFA login challenge, PDF reports with coordinator scope, and PD-05 retention dry-run", async () => {
+    // 1. TPO A enables TOTP MFA -> subsequent login issues mfa_required challenge until verified
+    const setupRes = await apiJson<{
+      data: { secret: string; otpauth_uri: string; backup_codes: string[] };
+    }>("/api/v1/auth/mfa/setup", { method: "POST" }, tpoAToken);
+    expect(setupRes.status).toBe(200);
+    const code = await generateTotpCode(setupRes.body.data.secret);
+
+    const confirmRes = await apiJson<{ data: { mfa_enabled: boolean } }>(
+      "/api/v1/auth/mfa/confirm",
+      { method: "POST", body: JSON.stringify({ code }) },
+      tpoAToken
+    );
+    expect(confirmRes.status).toBe(200);
+    expect(confirmRes.body.data.mfa_enabled).toBe(true);
+
+    const mfaChallengeLogin = await apiJson<{
+      data: { mfa_required?: boolean; mfa_token?: string; token?: string };
+    }>("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({
+        email: `${TEST_RUN_ID}_tpo_a@alpha.edu.in`,
+        password: PASS,
+        portal: "staff",
+      }),
+    });
+    expect(mfaChallengeLogin.status).toBe(200);
+    expect(mfaChallengeLogin.body.data.mfa_required).toBe(true);
+    expect(mfaChallengeLogin.body.data.token).toBeUndefined();
+
+    const wrongMfa = await apiJson(
+      "/api/v1/auth/mfa/verify-login",
+      {
+        method: "POST",
+        body: JSON.stringify({ mfa_token: mfaChallengeLogin.body.data.mfa_token, code: "000000" }),
+      }
+    );
+    expect(wrongMfa.status).toBe(401);
+
+    const verifiedMfa = await apiJson<{ data: { token: string } }>("/api/v1/auth/mfa/verify-login", {
+      method: "POST",
+      body: JSON.stringify({ mfa_token: mfaChallengeLogin.body.data.mfa_token, code }),
+    });
+    expect(verifiedMfa.status).toBe(200);
+    expect(verifiedMfa.body.data.token).toBeTruthy();
+
+    const disableRes = await apiJson<{ data: { mfa_enabled: boolean } }>(
+      "/api/v1/auth/mfa/disable",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: PASS,
+          code: setupRes.body.data.backup_codes[0],
+        }),
+      },
+      verifiedMfa.body.data.token
+    );
+    expect(disableRes.status).toBe(200);
+    expect(disableRes.body.data.mfa_enabled).toBe(false);
+
+    // 2. Formatted PDF Reports (PD-03) + role guards
+    const headersTpo = new Headers({ Authorization: `Bearer ${tpoAToken}` });
+    const summaryPdfRes = await app.request("/api/v1/dashboards/tpo/report.pdf", { method: "GET", headers: headersTpo }, testEnv);
+    expect(summaryPdfRes.status).toBe(200);
+    expect(summaryPdfRes.headers.get("content-type")).toBe("application/pdf");
+    const summaryBytes = new Uint8Array(await summaryPdfRes.arrayBuffer());
+    expect(new TextDecoder("latin1").decode(summaryBytes.subarray(0, 5))).toBe("%PDF-");
+
+    const studentPdfDenied = await app.request(
+      "/api/v1/dashboards/tpo/report.pdf",
+      { method: "GET", headers: { Authorization: `Bearer ${studentA2Token}` } },
+      testEnv
+    );
+    expect(studentPdfDenied.status).toBe(403);
+
+    const crossTenantDrivePdfDenied = await app.request(
+      `/api/v1/drives/${driveAId}/report.pdf`,
+      { method: "GET", headers: { Authorization: `Bearer ${tpoBToken}` } },
+      testEnv
+    );
+    expect(crossTenantDrivePdfDenied.status).toBe(404);
+
+    const coordDrivePdf = await app.request(
+      `/api/v1/drives/${driveAId}/report.pdf`,
+      { method: "GET", headers: { Authorization: `Bearer ${coordAToken}` } },
+      testEnv
+    );
+    expect(coordDrivePdf.status).toBe(200);
+    expect(coordDrivePdf.headers.get("content-type")).toBe("application/pdf");
+
+    // 3. Retention policy (PD-05) & job queue endpoints
+    const retUpdate = await apiJson<{ data: { policy: { graduate_retention_years: number } } }>(
+      "/api/v1/org/retention",
+      {
+        method: "PUT",
+        body: JSON.stringify({ graduate_retention_years: 3, auto_anonymize: false }),
+      },
+      tpoAToken
+    );
+    expect(retUpdate.status).toBe(200);
+    expect(retUpdate.body.data.policy.graduate_retention_years).toBe(3);
+
+    const retDryRun = await apiJson<{ data: { dry_run: boolean; preview: { cutoff_graduation_year: number } } }>(
+      "/api/v1/org/retention/execute",
+      {
+        method: "POST",
+        body: JSON.stringify({ reason: "Annual retention audit dry run", dry_run: true }),
+      },
+      tpoAToken
+    );
+    expect(retDryRun.status).toBe(200);
+    expect(retDryRun.body.data.dry_run).toBe(true);
+
+    const jobsList = await apiJson<{ data: unknown[] }>("/api/v1/org/jobs", {}, tpoAToken);
+    expect(jobsList.status).toBe(200);
+
+    const stuRetDenied = await apiJson("/api/v1/org/retention", {}, studentA2Token);
+    expect(stuRetDenied.status).toBe(403);
   });
 });

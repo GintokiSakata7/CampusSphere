@@ -1,5 +1,7 @@
 import {
+  backgroundJobs,
   collegeRegistrationRequests,
+  fileMetadata,
   invitations,
   platformAuditLogs,
   tenantSettings,
@@ -19,6 +21,7 @@ import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordPlatformAudit } from "../audit/service.js";
+import { runScheduledCronTick } from "../jobs/worker.js";
 import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
 import { buildCollegeRejectedEmail, buildPrimaryTpoAcceptedEmail } from "../notifications/templates.js";
 
@@ -410,4 +413,54 @@ platformRouter.post("/tenants/:id/reactivate", requirePermission("platform:tenan
   });
 
   return c.json({ data: updated });
+});
+
+platformRouter.get("/operations", requirePermission("platform:tenants:manage"), async (c) => {
+  const db = c.get("db");
+  const jobs = await db
+    .select({
+      id: backgroundJobs.id,
+      tenant_id: backgroundJobs.tenantId,
+      job_type: backgroundJobs.jobType,
+      status: backgroundJobs.status,
+      attempts: backgroundJobs.attempts,
+      max_attempts: backgroundJobs.maxAttempts,
+      run_after: backgroundJobs.runAfter,
+      completed_at: backgroundJobs.completedAt,
+      last_error: backgroundJobs.lastError,
+      created_at: backgroundJobs.createdAt,
+    })
+    .from(backgroundJobs)
+    .orderBy(desc(backgroundJobs.createdAt))
+    .limit(40);
+
+  const scanSummaryRows = await db
+    .select({
+      scanStatus: fileMetadata.scanStatus,
+      total: count(),
+    })
+    .from(fileMetadata)
+    .groupBy(fileMetadata.scanStatus);
+
+  return c.json({
+    data: {
+      jobs,
+      scan_summary: scanSummaryRows.map((r) => ({ status: r.scanStatus, count: r.total })),
+    },
+  });
+});
+
+platformRouter.post("/jobs/run-cron", requirePermission("platform:tenants:manage"), async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const outcome = await runScheduledCronTick(db, c.env);
+
+  await recordPlatformAudit(db, {
+    actorUserId: actor.userId,
+    action: "platform.cron_triggered",
+    resourceType: "background_job",
+    newState: outcome,
+  });
+
+  return c.json({ data: outcome });
 });

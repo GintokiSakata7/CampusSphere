@@ -1,7 +1,10 @@
 import {
   batches,
   branches,
+  companies,
   departments,
+  drives,
+  fileAccessLogs,
   fileMetadata,
   studentAcademicRecords,
   studentProfiles,
@@ -10,6 +13,7 @@ import {
   withTenantTx,
 } from "@campusbridge/db";
 import {
+  AtsAnalyzeRequestSchema,
   CsvStudentImportSchema,
   ERROR_CODES,
   PaginationQuerySchema,
@@ -17,9 +21,10 @@ import {
   StudentCreateSchema,
   StudentSelfProfileUpdateSchema,
   UpdateStudentAcademicsSchema,
+  analyzeResumeAts,
   hasPermission,
 } from "@campusbridge/shared";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { generateInitialPassword, hashPassword } from "../../lib/crypto.js";
@@ -29,6 +34,8 @@ import { requireAuth } from "../../middleware/auth.js";
 import { isStudentInCoordinatorScopes, requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
+import { createStorageFromEnv } from "../files/storage.js";
+import { extractTextFromPdfBytes } from "./pdf-text.js";
 
 export const studentsRouter = new Hono<AppEnv>();
 
@@ -758,6 +765,226 @@ studentsRouter.patch("/:id/academics", async (c) => {
   }
 
   return c.json({ data: { updated: true } });
+});
+
+studentsRouter.post("/me/ats-analyze", requirePermission("students:passport_own"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = AtsAnalyzeRequestSchema.safeParse(raw ?? {});
+  if (!parsed.success) {
+    return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Invalid ATS analysis request.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const input = parsed.data;
+
+  const prep = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [profileRow] = await tx
+      .select({
+        profile: studentProfiles,
+        academics: studentAcademicRecords,
+        phone: users.phone,
+      })
+      .from(studentProfiles)
+      .innerJoin(users, eq(studentProfiles.userId, users.id))
+      .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), eq(studentProfiles.userId, actor.userId)))
+      .limit(1);
+
+    if (!profileRow) {
+      return { error: "student_not_found" as const };
+    }
+
+    let driveInfo: {
+      id: string;
+      title: string;
+      companyName: string;
+      jdMarkdown: string | null;
+      compensationDetails: string | null;
+      requiredSkills: string[];
+    } | null = null;
+
+    if (input.drive_id) {
+      const [driveRow] = await tx
+        .select({
+          id: drives.id,
+          title: drives.title,
+          companyName: companies.name,
+          jdMarkdown: drives.jdMarkdown,
+          compensationDetails: drives.compensationDetails,
+          requiredSkills: drives.requiredSkills,
+        })
+        .from(drives)
+        .innerJoin(companies, eq(drives.companyId, companies.id))
+        .where(
+          and(
+            eq(drives.tenantId, actor.tenantId!),
+            eq(drives.id, input.drive_id),
+            inArray(drives.status, ["published", "registration_open", "in_progress", "completed"])
+          )
+        )
+        .limit(1);
+
+      if (!driveRow) {
+        return { error: "drive_not_found" as const };
+      }
+      driveInfo = driveRow;
+    }
+
+    let resumeMeta: { id: string; r2ObjectKey: string; originalFilename: string } | null = null;
+    if (input.source === "primary_resume") {
+      if (!profileRow.profile.primaryResumeFileId) {
+        return { error: "no_primary_resume" as const };
+      }
+      const [meta] = await tx
+        .select({
+          id: fileMetadata.id,
+          r2ObjectKey: fileMetadata.r2ObjectKey,
+          originalFilename: fileMetadata.originalFilename,
+        })
+        .from(fileMetadata)
+        .where(
+          and(
+            eq(fileMetadata.tenantId, actor.tenantId!),
+            eq(fileMetadata.id, profileRow.profile.primaryResumeFileId)
+          )
+        )
+        .limit(1);
+
+      if (!meta) {
+        return { error: "no_primary_resume" as const };
+      }
+      resumeMeta = meta;
+
+      await tx.insert(fileAccessLogs).values({
+        tenantId: actor.tenantId!,
+        fileId: meta.id,
+        actorUserId: actor.userId,
+        action: "ats_analyze",
+      });
+    }
+
+    return { error: null, profileRow, driveInfo, resumeMeta };
+  });
+
+  if (prep.error === "student_not_found") {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Student profile not found.");
+  }
+  if (prep.error === "drive_not_found") {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Selected drive was not found.");
+  }
+  if (prep.error === "no_primary_resume") {
+    return jsonError(
+      c,
+      422,
+      ERROR_CODES.VALIDATION_ERROR,
+      "Upload a Primary Resume (PDF) in Document Vault or select a PDF file to run ATS analysis."
+    );
+  }
+
+  let resumeText = (input.resume_text ?? "").trim();
+  let extractionWarning: string | null = null;
+  let sourceFilename: string | null = prep.resumeMeta?.originalFilename ?? null;
+
+  if (input.source === "primary_resume" && prep.resumeMeta) {
+    try {
+      const bytes = await createStorageFromEnv(c.env).getObjectBytes(prep.resumeMeta.r2ObjectKey);
+      if (!bytes) {
+        return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "Uploaded resume PDF could not be read from storage.");
+      }
+      resumeText = extractTextFromPdfBytes(bytes);
+      if (resumeText.replace(/\s+/g, "").length < 30) {
+        extractionWarning =
+          "This PDF appears to be scanned/image-based or uses custom font encoding. Upload a text-selectable PDF exported from Google Docs, Word, or LaTeX for full ATS analysis.";
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unable to read PDF from storage.";
+      return jsonError(c, 400, ERROR_CODES.VALIDATION_ERROR, msg);
+    }
+  } else if (input.source === "uploaded_pdf") {
+    if (!input.pdf_base64) {
+      return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Select a PDF resume file to analyze.");
+    }
+    try {
+      const cleaned = input.pdf_base64.includes(",")
+        ? input.pdf_base64.slice(input.pdf_base64.indexOf(",") + 1)
+        : input.pdf_base64;
+      const bin = atob(cleaned);
+      if (bin.length > 5 * 1024 * 1024) {
+        return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Resume PDF must be 5 MB or smaller.");
+      }
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      if (bytes.byteLength < 4 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
+        return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Selected file is not a valid PDF.");
+      }
+      sourceFilename = input.pdf_filename || "uploaded-resume.pdf";
+      resumeText = extractTextFromPdfBytes(bytes);
+      if (resumeText.replace(/\s+/g, "").length < 30) {
+        extractionWarning =
+          "This PDF appears to be scanned/image-based or uses custom font encoding. Upload a text-selectable PDF exported from Google Docs, Word, or LaTeX for full ATS analysis.";
+      }
+    } catch {
+      return jsonError(c, 422, ERROR_CODES.VALIDATION_ERROR, "Unable to decode the selected PDF file.");
+    }
+  } else if (resumeText.length < 20) {
+    return jsonError(
+      c,
+      422,
+      ERROR_CODES.VALIDATION_ERROR,
+      "Upload a PDF resume (or provide at least 20 characters) to run ATS analysis."
+    );
+  }
+
+  const combinedJd = prep.driveInfo
+    ? [prep.driveInfo.jdMarkdown ?? "", prep.driveInfo.compensationDetails ?? "", input.job_description ?? ""]
+        .filter(Boolean)
+        .join("\n\n")
+    : input.job_description;
+
+  const requiredSkills = prep.driveInfo
+    ? Array.from(new Set([...(prep.driveInfo.requiredSkills ?? []), ...(input.required_skills ?? [])]))
+    : input.required_skills;
+
+  const targetRole = prep.driveInfo
+    ? `${prep.driveInfo.companyName} — ${prep.driveInfo.title}`
+    : input.target_role;
+
+  const analysis =
+    extractionWarning && resumeText.replace(/\s+/g, "").length < 30
+      ? null
+      : analyzeResumeAts({
+          resumeText,
+          jobDescription: combinedJd,
+          targetRole,
+          requiredSkills,
+          profileHints: {
+            hasEmail: true,
+            hasPhone: Boolean(prep.profileRow.phone),
+            hasLinkedin: Boolean(prep.profileRow.profile.linkedinUrl),
+            hasGithub: Boolean(prep.profileRow.profile.githubUrl),
+            hasPortfolio: Boolean(prep.profileRow.profile.portfolioUrl),
+            cgpa: prep.profileRow.academics?.currentCgpa ?? null,
+          },
+        });
+
+  return c.json({
+    data: {
+      source_filename: sourceFilename,
+      extracted_text: resumeText,
+      extraction_warning: extractionWarning,
+      drive_summary: prep.driveInfo
+        ? {
+            id: prep.driveInfo.id,
+            label: `${prep.driveInfo.companyName} — ${prep.driveInfo.title}`,
+            required_skills: prep.driveInfo.requiredSkills ?? [],
+          }
+        : null,
+      analysis,
+    },
+  });
 });
 
 studentsRouter.post("/:id/reset-initial-password", async (c) => {

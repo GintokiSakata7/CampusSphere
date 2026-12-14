@@ -7,6 +7,7 @@ export interface NavItem {
   label: string;
   to: string;
   icon?: ReactNode;
+  badge?: number | string;
 }
 
 function getRoleSubtitle(role: string | undefined, isPrimaryOwner?: boolean): string {
@@ -52,7 +53,16 @@ export function WorkspaceLayout({
             }`}
           >
             {item.icon && <span className="shrink-0 opacity-85">{item.icon}</span>}
-            <span className="truncate">{item.label}</span>
+            <span className="truncate flex-1">{item.label}</span>
+            {item.badge !== undefined && (
+              <span
+                className={`ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${
+                  active ? "bg-white/15 text-white" : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {item.badge}
+              </span>
+            )}
           </Link>
         );
       })}

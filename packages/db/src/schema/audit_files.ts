@@ -29,6 +29,9 @@ export const fileMetadata = pgTable(
     sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
     uploadStatus: varchar("upload_status", { length: 20 }).notNull().default("pending"),
     scanStatus: varchar("scan_status", { length: 20 }).notNull().default("pending"),
+    scanProvider: varchar("scan_provider", { length: 40 }),
+    scanSummary: text("scan_summary"),
+    scannedAt: timestamp("scanned_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -117,4 +120,28 @@ export const emailLogs = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("idx_email_logs_recipient_created").on(t.recipientEmail, t.createdAt)]
+);
+
+export const backgroundJobs = pgTable(
+  "background_jobs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+    jobType: varchar("job_type", { length: 60 }).notNull(),
+    payloadJson: jsonb("payload_json").$type<Record<string, unknown>>().notNull().default({}),
+    idempotencyKey: varchar("idempotency_key", { length: 180 }).unique(),
+    status: varchar("status", { length: 24 }).notNull().default("pending"),
+    attempts: bigint("attempts", { mode: "number" }).notNull().default(0),
+    maxAttempts: bigint("max_attempts", { mode: "number" }).notNull().default(3),
+    runAfter: timestamp("run_after", { withTimezone: true }).notNull().defaultNow(),
+    lockedAt: timestamp("locked_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_bg_jobs_status_run_after").on(t.status, t.runAfter),
+    index("idx_bg_jobs_tenant_created").on(t.tenantId, t.createdAt),
+  ]
 );

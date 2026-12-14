@@ -200,37 +200,107 @@ export function submitCollegeRegistration(data: CollegeRegistrationInput) {
   });
 }
 
-export function loginPortal(input: {
-  email: string;
-  password: string;
-  portal: "student" | "staff" | "recruiter";
-}) {
-  return apiRequest<{
-    data: {
+export type PortalLoginPayload =
+  | {
+      mfa_required?: false;
       token: string;
       expires_at: string;
       user: { id: string; email: string; full_name: string };
       membership: NonNullable<StoredSession["membership"]>;
       coordinator_scopes: CoordinatorScopeDto[];
+    }
+  | {
+      mfa_required: true;
+      mfa_token: string;
+      portal: string;
+      email: string;
     };
-  }>("/api/v1/auth/login", {
+
+export type PlatformLoginPayload =
+  | {
+      mfa_required?: false;
+      token: string;
+      expires_at: string;
+      user: { id: string; email: string; full_name: string };
+      role: "super_admin";
+    }
+  | {
+      mfa_required: true;
+      mfa_token: string;
+      portal: "platform";
+      email: string;
+    };
+
+export function loginPortal(input: {
+  email: string;
+  password: string;
+  portal: "student" | "staff" | "recruiter";
+}) {
+  return apiRequest<{ data: PortalLoginPayload }>("/api/v1/auth/login", {
     method: "POST",
     body: JSON.stringify(input),
   });
 }
 
 export function loginPlatform(input: { email: string; password: string }) {
-  return apiRequest<{
-    data: {
-      token: string;
-      expires_at: string;
-      user: { id: string; email: string; full_name: string };
-      role: "super_admin";
-    };
-  }>("/api/v1/auth/platform/login", {
+  return apiRequest<{ data: PlatformLoginPayload }>("/api/v1/auth/platform/login", {
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export function verifyMfaLogin(input: { mfa_token: string; code: string }) {
+  return apiRequest<{
+    data:
+      | {
+          token: string;
+          expires_at: string;
+          user: { id: string; email: string; full_name: string };
+          membership: NonNullable<StoredSession["membership"]>;
+          coordinator_scopes: CoordinatorScopeDto[];
+        }
+      | {
+          token: string;
+          expires_at: string;
+          user: { id: string; email: string; full_name: string };
+          role: "super_admin";
+        };
+  }>("/api/v1/auth/mfa/verify-login", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function downloadAuthenticatedBinary(path: string, filename: string): Promise<void> {
+  const apiBase = resolveApiBaseUrl(
+    import.meta.env.VITE_API_URL,
+    typeof window !== "undefined" ? window.location.hostname : undefined
+  );
+  const session = loadStoredSession();
+  const headers: Record<string, string> = {};
+  if (session?.token) {
+    headers.Authorization = `Bearer ${session.token}`;
+    if (session.membership?.tenant_id) {
+      headers["X-Tenant-ID"] = session.membership.tenant_id;
+    }
+    if (session.role) {
+      headers["X-Portal"] = getPortalHeaderForRole(session.role);
+    }
+  }
+  const res = await fetch(`${apiBase}${path}`, { method: "GET", headers });
+  if (!res.ok) {
+    const errPayload = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+    throw new ApiError(errPayload?.error?.message ?? `Download failed (${res.status})`, res.status);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 export function getInvitationPreview(token: string) {

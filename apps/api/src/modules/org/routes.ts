@@ -1,12 +1,14 @@
-import { academicYears, batches, branches, departments, withTenantTx } from "@campusbridge/db";
+import { academicYears, backgroundJobs, batches, branches, departments, tenantSettings, withTenantTx } from "@campusbridge/db";
 import {
   API_ERROR_CODES,
   AcademicYearCreateSchema,
   BatchCreateSchema,
   BranchCreateSchema,
   DepartmentCreateSchema,
+  RetentionExecuteSchema,
+  RetentionPolicyUpdateSchema,
 } from "@campusbridge/shared";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { resolveTenantAcademicYearId } from "../../lib/academic-year.js";
 import { jsonError } from "../../lib/http.js";
@@ -14,6 +16,12 @@ import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
+import { processSingleBackgroundJob } from "../jobs/worker.js";
+import {
+  executeTenantRetentionPolicy,
+  normalizeRetentionPolicy,
+  previewTenantRetentionPolicy,
+} from "./retention.js";
 
 export const orgRouter = new Hono<AppEnv>();
 
@@ -241,4 +249,129 @@ orgRouter.post("/batches", requirePermission("org:structure:write"), async (c) =
   }
 
   return c.json({ data: created }, 201);
+});
+
+orgRouter.get("/retention", requirePermission("org:settings:write"), async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const summary = await withTenantTx(db, actor.tenantId!, (tx) => previewTenantRetentionPolicy(tx, actor.tenantId!));
+  return c.json({ data: summary });
+});
+
+orgRouter.put("/retention", requirePermission("org:settings:write"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = RetentionPolicyUpdateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid retention policy payload.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const updated = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [existing] = await tx
+      .select({ retentionPolicy: tenantSettings.retentionPolicy })
+      .from(tenantSettings)
+      .where(eq(tenantSettings.tenantId, actor.tenantId!))
+      .limit(1);
+
+    const prev = normalizeRetentionPolicy(existing?.retentionPolicy);
+    const next = {
+      graduate_retention_years: parsed.data.graduate_retention_years,
+      auto_anonymize: parsed.data.auto_anonymize,
+      last_executed_at: prev.last_executed_at,
+    };
+
+    await tx
+      .update(tenantSettings)
+      .set({ retentionPolicy: next, updatedAt: new Date() })
+      .where(eq(tenantSettings.tenantId, actor.tenantId!));
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "org.retention_policy_updated",
+      resourceType: "tenant_settings",
+      resourceId: actor.tenantId!,
+      prevState: prev,
+      newState: next,
+      requestId: c.get("requestId"),
+    });
+
+    return previewTenantRetentionPolicy(tx, actor.tenantId!);
+  });
+
+  return c.json({ data: updated });
+});
+
+orgRouter.post("/retention/execute", requirePermission("org:settings:write"), async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  const parsed = RetentionExecuteSchema.safeParse(raw);
+  if (!parsed.success) {
+    return jsonError(c, 422, API_ERROR_CODES.VALIDATION_ERROR, "Invalid retention execution payload.", parsed.error.flatten());
+  }
+
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+
+  const outcome = await withTenantTx(db, actor.tenantId!, (tx) =>
+    executeTenantRetentionPolicy(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      reason: parsed.data.reason,
+      dryRun: parsed.data.dry_run,
+      requestId: c.get("requestId"),
+    })
+  );
+
+  return c.json({ data: outcome });
+});
+
+orgRouter.get("/jobs", requirePermission("org:settings:write"), async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const rows = await db
+    .select({
+      id: backgroundJobs.id,
+      job_type: backgroundJobs.jobType,
+      status: backgroundJobs.status,
+      attempts: backgroundJobs.attempts,
+      max_attempts: backgroundJobs.maxAttempts,
+      run_after: backgroundJobs.runAfter,
+      completed_at: backgroundJobs.completedAt,
+      last_error: backgroundJobs.lastError,
+      created_at: backgroundJobs.createdAt,
+    })
+    .from(backgroundJobs)
+    .where(eq(backgroundJobs.tenantId, actor.tenantId!))
+    .orderBy(desc(backgroundJobs.createdAt))
+    .limit(30);
+
+  return c.json({ data: rows });
+});
+
+orgRouter.post("/jobs/run", requirePermission("org:settings:write"), async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const due = await db
+    .select({ id: backgroundJobs.id })
+    .from(backgroundJobs)
+    .where(
+      and(
+        eq(backgroundJobs.tenantId, actor.tenantId!),
+        inArray(backgroundJobs.status, ["pending", "failed"])
+      )
+    )
+    .orderBy(asc(backgroundJobs.createdAt))
+    .limit(20);
+
+  let completed = 0;
+  let failed = 0;
+  for (const job of due) {
+    const res = await processSingleBackgroundJob(db, c.env, job.id);
+    if (res.status === "completed") completed++;
+    else if (res.status === "failed" || res.status === "dead_letter") failed++;
+  }
+
+  return c.json({ data: { processed: due.length, completed, failed } });
 });

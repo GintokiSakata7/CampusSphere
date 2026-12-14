@@ -40,6 +40,7 @@ export const studentProfiles = pgTable(
     customAttributes: jsonb("custom_attributes").notNull().default({}),
     profileCompletenessPct: smallint("profile_completeness_pct").notNull().default(0),
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

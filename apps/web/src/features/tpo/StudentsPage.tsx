@@ -113,9 +113,6 @@ export function StudentsPage() {
   const [studentEmail, setStudentEmail] = useState("");
   const [initialPasswordInput, setInitialPasswordInput] = useState("");
   const [createdCredentials, setCreatedCredentials] = useState<StudentCredentialRow | null>(null);
-  const [quickDeptCode, setQuickDeptCode] = useState("");
-  const [quickDeptName, setQuickDeptName] = useState("");
-  const [quickBatchYear, setQuickBatchYear] = useState(String(new Date().getFullYear() + 1));
   const studentEmailCheck = useEmailAvailability(studentEmail, tab === "add");
   const [editTarget, setEditTarget] = useState<{ id: string; name: string; cgpa: string; backlogs: string } | null>(null);
 
@@ -185,51 +182,6 @@ export function StudentsPage() {
       pass += chars[arr[i]! % chars.length];
     }
     setInitialPasswordInput(pass);
-  }
-
-  async function handleQuickAddDepartment() {
-    if (!quickDeptCode.trim() || !quickDeptName.trim() || busy) return;
-    setBusy("quick-dept");
-    try {
-      const res = await apiRequest<{ data: { department: { id: string; code: string; name: string } } }>(
-        "/api/v1/org/departments",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            code: quickDeptCode.trim().toUpperCase(),
-            name: quickDeptName.trim(),
-          }),
-        }
-      );
-      setDeptId(res.data.department.id);
-      setQuickDeptCode("");
-      setQuickDeptName("");
-      showNotice(`Department ${res.data.department.code} added and selected.`);
-      load();
-    } catch (err) {
-      showError(err, "Failed to add department.");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function handleQuickAddBatch() {
-    const gradYear = Number.parseInt(quickBatchYear, 10);
-    if (!gradYear || busy) return;
-    setBusy("quick-batch");
-    try {
-      const res = await apiRequest<{ data: { id: string; label: string } }>("/api/v1/org/batches", {
-        method: "POST",
-        body: JSON.stringify({ graduation_year: gradYear }),
-      });
-      setBatchId(res.data.id);
-      showNotice(`Batch ${res.data.label} created and selected.`);
-      load();
-    } catch (err) {
-      showError(err, "Failed to create graduation batch.");
-    } finally {
-      setBusy(null);
-    }
   }
 
   async function handleCreate(e: FormEvent<HTMLFormElement>) {
@@ -772,79 +724,62 @@ export function StudentsPage() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <FieldLabel>Department</FieldLabel>
-                {departments.length > 0 ? (
-                  <select
-                    required
-                    value={deptId}
-                    onChange={(e) => setDeptId(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                  >
-                    <option value="">Select department...</option>
-                    {departments.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.code} — {d.name}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="p-2.5 rounded border border-slate-200 bg-slate-50 space-y-2">
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <Input
-                        value={quickDeptCode}
-                        onChange={(e) => setQuickDeptCode(e.target.value)}
-                        placeholder="CSE"
-                      />
-                      <div className="col-span-2">
-                        <Input
-                          value={quickDeptName}
-                          onChange={(e) => setQuickDeptName(e.target.value)}
-                          placeholder="Computer Science"
-                        />
-                      </div>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={busy !== null}
-                      onClick={handleQuickAddDepartment}
-                    >
-                      {busy === "quick-dept" ? "Adding..." : "+ Quick-Add Department"}
-                    </Button>
-                  </div>
+                <FieldLabel>Department *</FieldLabel>
+                <select
+                  required
+                  aria-label="Department"
+                  value={deptId}
+                  onChange={(e) => setDeptId(e.target.value)}
+                  disabled={departments.length === 0}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white disabled:bg-slate-100 disabled:text-slate-500"
+                >
+                  <option value="">
+                    {departments.length === 0 ? "No departments configured" : "Select department..."}
+                  </option>
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.code} — {d.name}
+                    </option>
+                  ))}
+                </select>
+                {departments.length === 0 && (
+                  <p className="text-xs text-amber-700">
+                    Configure departments in{" "}
+                    <Link to="/tpo/org" className="underline font-medium">
+                      Organization Setup
+                    </Link>{" "}
+                    first.
+                  </p>
                 )}
               </div>
               <div className="space-y-1.5">
-                <FieldLabel>Graduation Batch</FieldLabel>
-                {batches.length > 0 ? (
-                  <select
-                    required
-                    value={batchId}
-                    onChange={(e) => setBatchId(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                  >
-                    <option value="">Select batch...</option>
-                    {batches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.label}
-                        {b.graduationYear ? ` — ${formatBatchStanding(b.graduationYear)}` : ""}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="p-2.5 rounded border border-slate-200 bg-slate-50 flex items-center gap-2">
-                    <Input
-                      type="number"
-                      min="2020"
-                      max="2040"
-                      value={quickBatchYear}
-                      onChange={(e) => setQuickBatchYear(e.target.value)}
-                      placeholder="2027"
-                    />
-                    <Button type="button" variant="secondary" disabled={busy !== null} onClick={handleQuickAddBatch}>
-                      {busy === "quick-batch" ? "Adding..." : "+ Quick-Add Batch"}
-                    </Button>
-                  </div>
+                <FieldLabel>Graduation Batch *</FieldLabel>
+                <select
+                  required
+                  aria-label="Graduation Batch"
+                  value={batchId}
+                  onChange={(e) => setBatchId(e.target.value)}
+                  disabled={batches.length === 0}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white disabled:bg-slate-100 disabled:text-slate-500"
+                >
+                  <option value="">
+                    {batches.length === 0 ? "No graduation batches configured" : "Select batch..."}
+                  </option>
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.label}
+                      {b.graduationYear ? ` — ${formatBatchStanding(b.graduationYear)}` : ""}
+                    </option>
+                  ))}
+                </select>
+                {batches.length === 0 && (
+                  <p className="text-xs text-amber-700">
+                    Configure graduation batches in{" "}
+                    <Link to="/tpo/org" className="underline font-medium">
+                      Organization Setup
+                    </Link>{" "}
+                    first.
+                  </p>
                 )}
               </div>
             </div>
@@ -858,7 +793,15 @@ export function StudentsPage() {
                 <Input name="active_backlogs" type="number" min="0" max="20" defaultValue="0" />
               </div>
             </div>
-            <Button type="submit" disabled={busy !== null || studentEmailCheck.isBlocked}>
+            <Button
+              type="submit"
+              disabled={
+                busy !== null ||
+                studentEmailCheck.isBlocked ||
+                departments.length === 0 ||
+                batches.length === 0
+              }
+            >
               {busy === "add" ? "Creating Account..." : "Create Student Account"}
             </Button>
           </form>

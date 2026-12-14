@@ -24,6 +24,7 @@ import { requireAuth } from "../../middleware/auth.js";
 import { requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
+import { scheduleBackgroundDriveSheetRefresh } from "../integrations/sync-service.js";
 import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
 import { buildOfferReleasedEmail } from "../notifications/templates.js";
 
@@ -247,6 +248,7 @@ offersRouter.post("/drives/:driveId/confirm", requirePermission("offers:confirm_
     })
   );
 
+  scheduleBackgroundDriveSheetRefresh(c, driveId);
   return c.json({ data: { confirmed_count: outcome.createdOffers.length } }, 201);
 });
 

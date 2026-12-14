@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { MfaSecurityCard } from "../../components/MfaSecurityCard.js";
 import {
   Badge,
   Button,
@@ -11,7 +12,7 @@ import {
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
-import { formatBatchStanding } from "../../lib/format.js";
+import { formatBatchStanding, formatDateTime } from "../../lib/format.js";
 import { TPO_NAV } from "./TpoDashboard.js";
 
 interface Department {
@@ -24,6 +25,39 @@ interface Batch {
   id: string;
   graduationYear: number;
   label: string;
+}
+
+interface RetentionSummary {
+  policy: {
+    graduate_retention_years: 3 | 5;
+    auto_anonymize: boolean;
+    last_executed_at: string | null;
+  };
+  cutoff_graduation_year: number;
+  eligible_batches: Array<{ batch_id: string; label: string; graduation_year: number; student_count: number }>;
+  total_eligible_students: number;
+  already_archived_students: number;
+}
+
+interface FileScanRow {
+  id: string;
+  original_filename: string;
+  category: string;
+  scan_status: string;
+  scan_provider: string | null;
+  scan_summary: string | null;
+  owner_name: string;
+  created_at: string;
+}
+
+interface BackgroundJobRow {
+  id: string;
+  job_type: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  last_error: string | null;
+  created_at: string;
 }
 
 function defaultGradYearRange() {
@@ -49,6 +83,12 @@ function makeBatchSpanLabel(startStr: string, gradStr: string): string {
 export function OrgSetupPage() {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
+  const [retention, setRetention] = useState<RetentionSummary | null>(null);
+  const [retentionYears, setRetentionYears] = useState<3 | 5>(5);
+  const [autoAnonymize, setAutoAnonymize] = useState(false);
+  const [retentionReason, setRetentionReason] = useState("Annual graduate PII retention archival");
+  const [fileScans, setFileScans] = useState<FileScanRow[]>([]);
+  const [jobs, setJobs] = useState<BackgroundJobRow[]>([]);
 
   const presets = defaultGradYearRange();
   const [startYear, setStartYear] = useState(String(presets[0]!.startYear));
@@ -68,6 +108,22 @@ export function OrgSetupPage() {
         setBatches(ba.data);
       })
       .catch((err) => showError(err, "Failed to load organization setup."));
+
+    apiRequest<{ data: RetentionSummary }>("/api/v1/org/retention")
+      .then((res) => {
+        setRetention(res.data);
+        setRetentionYears(res.data.policy.graduate_retention_years);
+        setAutoAnonymize(res.data.policy.auto_anonymize);
+      })
+      .catch(() => undefined);
+
+    apiRequest<{ data: FileScanRow[] }>("/api/v1/files/scans")
+      .then((res) => setFileScans(res.data))
+      .catch(() => undefined);
+
+    apiRequest<{ data: BackgroundJobRow[] }>("/api/v1/org/jobs")
+      .then((res) => setJobs(res.data))
+      .catch(() => undefined);
   }, [showError]);
 
   useEffect(() => {
@@ -285,6 +341,217 @@ export function OrgSetupPage() {
             </div>
           )}
         </Card>
+
+        <Card className="p-6 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">3. Graduate Data Retention Policy (PD-05)</h2>
+              <p className="text-sm text-slate-500 mt-0.5">
+                Configure 3-year or 5-year post-graduation PII archival while preserving anonymized institutional placement records.
+              </p>
+            </div>
+            {retention && (
+              <Badge tone={retention.total_eligible_students > 0 ? "warn" : "success"}>
+                {retention.total_eligible_students} eligible for archival (&le; {retention.cutoff_graduation_year})
+              </Badge>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+            <div>
+              <FieldLabel htmlFor="retention-years">Retention Window</FieldLabel>
+              <select
+                id="retention-years"
+                value={retentionYears}
+                onChange={(e) => setRetentionYears(Number(e.target.value) === 3 ? 3 : 5)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+              >
+                <option value={5}>5 Years Post-Graduation (Recommended)</option>
+                <option value={3}>3 Years Post-Graduation</option>
+              </select>
+            </div>
+            <label className="flex items-center gap-2 text-sm text-slate-700 pb-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoAnonymize}
+                onChange={(e) => setAutoAnonymize(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Auto-anonymize eligible cohorts on daily cron
+            </label>
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy !== null}
+                onClick={async () => {
+                  setBusy("retention-save");
+                  try {
+                    const res = await apiRequest<{ data: RetentionSummary }>("/api/v1/org/retention", {
+                      method: "PUT",
+                      body: JSON.stringify({
+                        graduate_retention_years: retentionYears,
+                        auto_anonymize: autoAnonymize,
+                      }),
+                    });
+                    setRetention(res.data);
+                    showNotice("Retention policy updated.");
+                  } catch (err) {
+                    showError(err, "Failed to update retention policy.");
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                {busy === "retention-save" ? "Saving..." : "Save Policy"}
+              </Button>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-end gap-3">
+            <div className="flex-1">
+              <FieldLabel htmlFor="retention-reason">Audit Reason for Manual Archival</FieldLabel>
+              <Input
+                id="retention-reason"
+                value={retentionReason}
+                onChange={(e) => setRetentionReason(e.target.value)}
+                placeholder="Reason for anonymizing graduated cohorts"
+              />
+            </div>
+            <Button
+              type="button"
+              variant="danger"
+              disabled={busy !== null || !retention || retention.total_eligible_students === 0 || retentionReason.trim().length < 5}
+              onClick={async () => {
+                setBusy("retention-exec");
+                try {
+                  const res = await apiRequest<{ data: { anonymized_count: number; purged_files_count: number } }>(
+                    "/api/v1/org/retention/execute",
+                    {
+                      method: "POST",
+                      body: JSON.stringify({ reason: retentionReason.trim(), dry_run: false }),
+                    }
+                  );
+                  showNotice(
+                    `Archived ${res.data.anonymized_count} graduate profile(s) and purged ${res.data.purged_files_count} file record(s).`
+                  );
+                  loadAll();
+                } catch (err) {
+                  showError(err, "Failed to execute retention archival.");
+                } finally {
+                  setBusy(null);
+                }
+              }}
+            >
+              {busy === "retention-exec" ? "Archiving..." : "Run Audited Archival"}
+            </Button>
+          </div>
+          {retention?.policy.last_executed_at && (
+            <p className="text-xs text-slate-500">
+              Last executed: {formatDateTime(retention.policy.last_executed_at)} • Archived records preserved:{" "}
+              {retention.already_archived_students}
+            </p>
+          )}
+        </Card>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Card className="p-6 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-900">Uploaded File Malware Scans</h2>
+              <Badge tone="neutral">{fileScans.length} recent</Badge>
+            </div>
+            {fileScans.length === 0 ? (
+              <p className="text-xs text-slate-500">No uploaded resumes or photos scanned yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                {fileScans.slice(0, 10).map((f) => (
+                  <div key={f.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-900 truncate">{f.original_filename}</div>
+                      <div className="text-slate-500 truncate">
+                        {f.owner_name} • {f.scan_summary ?? f.category}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Badge tone={f.scan_status === "clean" ? "success" : f.scan_status === "flagged" ? "danger" : "warn"}>
+                        {f.scan_status}
+                      </Badge>
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        onClick={async () => {
+                          setBusy(`scan-${f.id}`);
+                          try {
+                            await apiRequest(`/api/v1/files/${f.id}/scan`, { method: "POST" });
+                            showNotice(`Security scan refreshed for ${f.original_filename}.`);
+                            loadAll();
+                          } catch (err) {
+                            showError(err, "Failed to scan file.");
+                          } finally {
+                            setBusy(null);
+                          }
+                        }}
+                        className="text-blue-900 hover:underline cursor-pointer"
+                      >
+                        Scan
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card className="p-6 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-900">Async Background Jobs</h2>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy !== null}
+                onClick={async () => {
+                  setBusy("run-jobs");
+                  try {
+                    const res = await apiRequest<{ data: { processed: number; completed: number; failed: number } }>(
+                      "/api/v1/org/jobs/run",
+                      { method: "POST" }
+                    );
+                    showNotice(`Processed ${res.data.processed} job(s): ${res.data.completed} completed, ${res.data.failed} failed.`);
+                    loadAll();
+                  } catch (err) {
+                    showError(err, "Failed to run background jobs.");
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+              >
+                {busy === "run-jobs" ? "Running..." : "Process Queue"}
+              </Button>
+            </div>
+            {jobs.length === 0 ? (
+              <p className="text-xs text-slate-500">No background jobs recorded yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                {jobs.slice(0, 10).map((j) => (
+                  <div key={j.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-mono text-slate-900">{j.job_type}</div>
+                      <div className="text-slate-500 truncate">
+                        Attempt {j.attempts}/{j.max_attempts}
+                        {j.last_error ? ` • ${j.last_error}` : ""}
+                      </div>
+                    </div>
+                    <Badge tone={j.status === "completed" ? "success" : j.status === "dead_letter" || j.status === "failed" ? "danger" : "info"}>
+                      {j.status}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+
+        <MfaSecurityCard />
       </div>
     </WorkspaceLayout>
   );

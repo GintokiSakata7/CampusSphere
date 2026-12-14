@@ -1,14 +1,18 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { getHomeRouteForRole, useAuth } from "../../app/AuthContext.js";
+import { PasswordConfirmationFields } from "../../components/PasswordConfirmationFields.js";
 import { Alert, Button, FieldLabel, Input } from "../../components/ui/primitives.js";
 import { AuthLayout } from "../../layouts/AuthLayout.js";
-import { apiRequest, loginPortal } from "../../lib/api.js";
+import { apiRequest, loginPortal, verifyMfaLogin } from "../../lib/api.js";
+import { validateNewPassword, validateOtpCode } from "../../lib/password.js";
 
 export function LoginPage() {
   const [portal, setPortal] = useState<"student" | "staff">("student");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [mfaChallenge, setMfaChallenge] = useState<{ mfa_token: string; email: string } | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -19,6 +23,7 @@ export function LoginPage() {
   const [otpStep, setOtpStep] = useState<"request" | "verify">("request");
   const [otpCode, setOtpCode] = useState("");
   const [otpNewPass, setOtpNewPass] = useState("");
+  const [otpConfirmPass, setOtpConfirmPass] = useState("");
   const [otpDevCode, setOtpDevCode] = useState<string | null>(null);
 
   const { setSession } = useAuth();
@@ -33,6 +38,11 @@ export function LoginPage() {
     setLoading(true);
     try {
       const res = await loginPortal({ email, password, portal });
+      if (res.data.mfa_required) {
+        setMfaChallenge({ mfa_token: res.data.mfa_token, email: res.data.email });
+        setMfaCode("");
+        return;
+      }
       setSession({
         token: res.data.token,
         expires_at: res.data.expires_at,
@@ -44,6 +54,32 @@ export function LoginPage() {
       navigate(safeRedirect ?? getHomeRouteForRole(res.data.membership.role), { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleMfaVerify(e: FormEvent) {
+    e.preventDefault();
+    if (!mfaChallenge) return;
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await verifyMfaLogin({ mfa_token: mfaChallenge.mfa_token, code: mfaCode.trim() });
+      if (!("membership" in res.data)) {
+        throw new Error("Invalid portal session returned.");
+      }
+      setSession({
+        token: res.data.token,
+        expires_at: res.data.expires_at,
+        user: res.data.user,
+        role: res.data.membership.role,
+        membership: res.data.membership,
+        coordinator_scopes: res.data.coordinator_scopes,
+      });
+      navigate(safeRedirect ?? getHomeRouteForRole(res.data.membership.role), { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Invalid MFA code.");
     } finally {
       setLoading(false);
     }
@@ -76,6 +112,16 @@ export function LoginPage() {
     e.preventDefault();
     setError(null);
     setNotice(null);
+    const otpError = validateOtpCode(otpCode);
+    if (otpError) {
+      setError(otpError);
+      return;
+    }
+    const passwordError = validateNewPassword(otpNewPass, otpConfirmPass);
+    if (passwordError) {
+      setError(passwordError);
+      return;
+    }
     setLoading(true);
     try {
       await apiRequest("/api/v1/auth/student/password-otp/verify", {
@@ -93,6 +139,7 @@ export function LoginPage() {
       setOtpStep("request");
       setOtpCode("");
       setOtpNewPass("");
+      setOtpConfirmPass("");
       setOtpDevCode(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to verify OTP.");
@@ -149,7 +196,41 @@ export function LoginPage() {
         </button>
       </div>
 
-      {otpMode && portal === "student" ? (
+      {mfaChallenge ? (
+        <form onSubmit={handleMfaVerify} className="space-y-4">
+          <Alert tone="info">
+            Two-factor authentication is enabled for <span className="font-medium">{mfaChallenge.email}</span>. Enter your 6-digit authenticator code or backup code.
+          </Alert>
+          <div>
+            <FieldLabel htmlFor="login-mfa-code">Authenticator or Backup Code</FieldLabel>
+            <Input
+              id="login-mfa-code"
+              required
+              autoComplete="one-time-code"
+              value={mfaCode}
+              onChange={(e) => setMfaCode(e.target.value)}
+              placeholder="123456 or XXXX-XXXX"
+            />
+          </div>
+          {error && <Alert tone="danger">{error}</Alert>}
+          <div className="flex gap-2">
+            <Button type="submit" disabled={loading} className="flex-1">
+              {loading ? "Verifying..." : "Verify & Sign In"}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setMfaChallenge(null);
+                setMfaCode("");
+                setError(null);
+              }}
+            >
+              Back
+            </Button>
+          </div>
+        </form>
+      ) : otpMode && portal === "student" ? (
         otpStep === "request" ? (
           <form onSubmit={handleRequestOtp} className="space-y-4">
             <div className="text-xs text-slate-600">
@@ -195,25 +276,24 @@ export function LoginPage() {
               <Input
                 id="otp-code"
                 required
+                inputMode="numeric"
+                pattern="\d{6}"
                 minLength={6}
                 maxLength={6}
+                autoComplete="one-time-code"
                 value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value)}
+                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
                 placeholder="123456"
               />
             </div>
-            <div>
-              <FieldLabel htmlFor="otp-new-pass">New Password (min 8 chars)</FieldLabel>
-              <Input
-                id="otp-new-pass"
-                type="password"
-                required
-                minLength={8}
-                value={otpNewPass}
-                onChange={(e) => setOtpNewPass(e.target.value)}
-                placeholder="Choose a new password"
-              />
-            </div>
+            <PasswordConfirmationFields
+              passwordId="otp-new-pass"
+              confirmId="otp-confirm-pass"
+              password={otpNewPass}
+              confirmPassword={otpConfirmPass}
+              onPasswordChange={setOtpNewPass}
+              onConfirmPasswordChange={setOtpConfirmPass}
+            />
             {error && <Alert tone="danger">{error}</Alert>}
             {notice && <Alert tone="info">{notice}</Alert>}
             <Button type="submit" disabled={loading} className="w-full">
@@ -223,6 +303,9 @@ export function LoginPage() {
               type="button"
               onClick={() => {
                 setOtpStep("request");
+                setOtpCode("");
+                setOtpNewPass("");
+                setOtpConfirmPass("");
                 setError(null);
               }}
               className="w-full text-xs text-slate-600 hover:text-slate-900 underline cursor-pointer"

@@ -99,4 +99,17 @@ describe('CampusSphere API scaffold', () => {
     );
     expect(url).toBe('https://campussphere.pages.dev/activate?token=abc');
   });
+
+  it('rejects unauthenticated requests to student ATS analyzer with 401', async () => {
+    const res = await app.request(
+      '/api/v1/students/me/ats-analyze',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: 'pasted_text', resume_text: 'Sample student resume text with TypeScript and SQL.' }),
+      },
+      { APP_ENV: 'test' }
+    );
+    expect(res.status).toBe(401);
+  });
 });

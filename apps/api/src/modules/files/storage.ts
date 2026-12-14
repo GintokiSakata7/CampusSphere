@@ -1,4 +1,5 @@
 import { AwsClient } from "aws4fetch";
+import type { Bindings } from "../../env.js";
 
 export interface S3StorageConfig {
   endpoint: string;
@@ -62,6 +63,34 @@ export class S3StorageAdapter {
     const buf = await res.arrayBuffer();
     return new Uint8Array(buf);
   }
+
+  async getObjectBytes(key: string): Promise<Uint8Array | null> {
+    const res = await this.client.fetch(this.objectUrl(key), {
+      method: "GET",
+    });
+    if (!res.ok) return null;
+    const buf = await res.arrayBuffer();
+    return new Uint8Array(buf);
+  }
+}
+
+export function createStorageFromEnv(env: Bindings): S3StorageAdapter {
+  const endpoint = env.S3_ENDPOINT ?? env.AWS_ENDPOINT_URL_S3;
+  const bucket = env.S3_BUCKET ?? "resumes";
+  const accessKeyId = env.S3_ACCESS_KEY_ID ?? env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = env.S3_SECRET_ACCESS_KEY ?? env.AWS_SECRET_ACCESS_KEY;
+  const region = env.S3_REGION ?? env.AWS_REGION ?? "ap-southeast-1";
+
+  if (!endpoint || !accessKeyId || !secretAccessKey) {
+    throw new Error("S3 object storage bindings (Neon Object Storage / R2) are not configured.");
+  }
+  return new S3StorageAdapter({
+    endpoint,
+    region,
+    bucket,
+    accessKeyId,
+    secretAccessKey,
+  });
 }
 
 export function matchesExpectedMagicBytes(mimeType: string, header: Uint8Array): boolean {

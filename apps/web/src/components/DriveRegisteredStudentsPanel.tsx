@@ -1,8 +1,9 @@
+import { RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import type { DriveFormField } from "./DriveFormFieldBuilder.js";
 import { RecruitmentKanbanBoard, type KanbanStage } from "./RecruitmentKanbanBoard.js";
 import { Alert, Badge, Button, Card, EmptyState, FieldLabel, Input } from "./ui/primitives.js";
-import { apiRequest } from "../lib/api.js";
+import { apiRequest, downloadAuthenticatedBinary } from "../lib/api.js";
 import { downloadCsv, formatDateTime, formatLabel } from "../lib/format.js";
 
 export interface RegisteredApplicantRow {
@@ -65,11 +66,14 @@ export interface GoogleFormResponseRow {
   roll_number: string;
   full_name: string;
   department: string;
+  batch_label?: string;
   cgpa: string;
+  active_backlogs?: number | null;
   phone?: string;
   resume_url?: string | null;
   photo_url?: string | null;
   processing_status: string;
+  unmet_reasons?: string[];
   application_id: string | null;
   application_status: string | null;
   student_id: string | null;
@@ -123,7 +127,9 @@ export function DriveRegisteredStudentsPanel({
   // Live filters across both app submissions and Google Form responses
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("all");
+  const [batchFilter, setBatchFilter] = useState("all");
   const [minCgpaFilter, setMinCgpaFilter] = useState("");
+  const [maxBacklogsFilter, setMaxBacklogsFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState<"all" | "app" | "google_form">("all");
   const [stageFilter, setStageFilter] = useState("all");
 
@@ -165,19 +171,30 @@ export function DriveRegisteredStudentsPanel({
   const loadFormResponses = useCallback(() => {
     setLoadingForms(true);
     apiRequest<{
-      data: { links: GoogleFormLinkSummary[]; responses: GoogleFormResponseRow[]; live_error: string | null };
+      data: {
+        links: GoogleFormLinkSummary[];
+        responses: GoogleFormResponseRow[];
+        live_error: string | null;
+        auto_synced_stats?: { created: number; updated_existing: number } | null;
+      };
     }>(`/api/v1/integrations/drives/${drive.id}/form-responses`)
       .then((res) => {
         setFormLinks(res.data.links ?? []);
         setFormResponses(res.data.responses ?? []);
         setFormLiveError(res.data.live_error ?? null);
+        if (
+          res.data.auto_synced_stats &&
+          (res.data.auto_synced_stats.created > 0 || res.data.auto_synced_stats.updated_existing > 0)
+        ) {
+          void onReloadAll();
+        }
       })
       .catch(() => {
         setFormLinks([]);
         setFormResponses([]);
       })
       .finally(() => setLoadingForms(false));
-  }, [drive.id]);
+  }, [drive.id, onReloadAll]);
 
   useEffect(() => {
     loadFormResponses();
@@ -201,7 +218,25 @@ export function DriveRegisteredStudentsPanel({
     return Array.from(set).sort();
   }, [applicants, formResponses, notRegistered, ineligibleStudents]);
 
+  const batchOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of applicants) {
+      if (a.batchLabel) set.add(a.batchLabel);
+    }
+    for (const r of formResponses) {
+      if (r.batch_label && r.batch_label !== "—") set.add(r.batch_label);
+    }
+    for (const s of notRegistered) {
+      if (s.batchLabel) set.add(s.batchLabel);
+    }
+    for (const s of ineligibleStudents) {
+      if (s.batchLabel) set.add(s.batchLabel);
+    }
+    return Array.from(set).sort();
+  }, [applicants, formResponses, notRegistered, ineligibleStudents]);
+
   const minCgpaNum = minCgpaFilter ? Number(minCgpaFilter) : null;
+  const maxBacklogsNum = maxBacklogsFilter !== "" ? Number(maxBacklogsFilter) : null;
   const searchLower = search.trim().toLowerCase();
 
   const filteredApplicants = useMemo(() => {
@@ -214,8 +249,14 @@ export function DriveRegisteredStudentsPanel({
         const code = (a.departmentCode || a.branchCode || "").toLowerCase();
         if (code !== deptFilter.toLowerCase()) return false;
       }
+      if (batchFilter !== "all") {
+        if ((a.batchLabel ?? "").toLowerCase() !== batchFilter.toLowerCase()) return false;
+      }
       if (minCgpaNum !== null && !Number.isNaN(minCgpaNum)) {
         if (Number(a.currentCgpa ?? 0) < minCgpaNum) return false;
+      }
+      if (maxBacklogsNum !== null && !Number.isNaN(maxBacklogsNum)) {
+        if ((a.activeBacklogs ?? 0) > maxBacklogsNum) return false;
       }
       if (sourceFilter !== "all") {
         const src = a.submission_source ?? "app";
@@ -230,7 +271,7 @@ export function DriveRegisteredStudentsPanel({
       }
       return true;
     });
-  }, [applicants, searchLower, deptFilter, minCgpaNum, sourceFilter, stageFilter]);
+  }, [applicants, searchLower, deptFilter, batchFilter, minCgpaNum, maxBacklogsNum, sourceFilter, stageFilter]);
 
   const filteredFormResponses = useMemo(() => {
     return formResponses.filter((r) => {
@@ -241,31 +282,43 @@ export function DriveRegisteredStudentsPanel({
       if (deptFilter !== "all" && r.department.toLowerCase() !== deptFilter.toLowerCase()) {
         return false;
       }
+      if (batchFilter !== "all" && (r.batch_label ?? "").toLowerCase() !== batchFilter.toLowerCase()) {
+        return false;
+      }
       if (minCgpaNum !== null && !Number.isNaN(minCgpaNum)) {
         const parsed = Number(r.cgpa);
         if (!r.cgpa || Number.isNaN(parsed) || parsed < minCgpaNum) return false;
       }
+      if (maxBacklogsNum !== null && !Number.isNaN(maxBacklogsNum)) {
+        if (r.active_backlogs === null || r.active_backlogs === undefined || r.active_backlogs > maxBacklogsNum) {
+          return false;
+        }
+      }
       return true;
     });
-  }, [formResponses, searchLower, deptFilter, minCgpaNum]);
+  }, [formResponses, searchLower, deptFilter, batchFilter, minCgpaNum, maxBacklogsNum]);
 
   const filteredNotRegistered = useMemo(() => {
     return notRegistered.filter((s) => {
       if (searchLower && !`${s.fullName} ${s.rollNumber} ${s.email}`.toLowerCase().includes(searchLower)) return false;
       if (deptFilter !== "all" && s.branchCode.toLowerCase() !== deptFilter.toLowerCase()) return false;
+      if (batchFilter !== "all" && s.batchLabel.toLowerCase() !== batchFilter.toLowerCase()) return false;
       if (minCgpaNum !== null && !Number.isNaN(minCgpaNum) && s.currentCgpa < minCgpaNum) return false;
+      if (maxBacklogsNum !== null && !Number.isNaN(maxBacklogsNum) && s.activeBacklogs > maxBacklogsNum) return false;
       return true;
     });
-  }, [notRegistered, searchLower, deptFilter, minCgpaNum]);
+  }, [notRegistered, searchLower, deptFilter, batchFilter, minCgpaNum, maxBacklogsNum]);
 
   const filteredIneligible = useMemo(() => {
     return ineligibleStudents.filter((s) => {
       if (searchLower && !`${s.fullName} ${s.rollNumber} ${s.email}`.toLowerCase().includes(searchLower)) return false;
       if (deptFilter !== "all" && s.branchCode.toLowerCase() !== deptFilter.toLowerCase()) return false;
+      if (batchFilter !== "all" && s.batchLabel.toLowerCase() !== batchFilter.toLowerCase()) return false;
       if (minCgpaNum !== null && !Number.isNaN(minCgpaNum) && s.currentCgpa < minCgpaNum) return false;
+      if (maxBacklogsNum !== null && !Number.isNaN(maxBacklogsNum) && s.activeBacklogs > maxBacklogsNum) return false;
       return true;
     });
-  }, [ineligibleStudents, searchLower, deptFilter, minCgpaNum]);
+  }, [ineligibleStudents, searchLower, deptFilter, batchFilter, minCgpaNum, maxBacklogsNum]);
 
   const unmatchedFormCount = formResponses.filter((r) => r.processing_status === "unmatched").length;
 
@@ -388,71 +441,9 @@ export function DriveRegisteredStudentsPanel({
 
   return (
     <div className="space-y-4">
-      {/* Unified Filter & Actions Bar */}
-      <Card className="p-4 space-y-3 bg-slate-50/70">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search student name, roll no, or email..."
-          />
-          <select
-            value={deptFilter}
-            onChange={(e) => setDeptFilter(e.target.value)}
-            aria-label="Filter by department"
-            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-          >
-            <option value="all">All Departments</option>
-            {deptOptions.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
-          <select
-            value={minCgpaFilter}
-            onChange={(e) => setMinCgpaFilter(e.target.value)}
-            aria-label="Filter by minimum CGPA"
-            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-          >
-            <option value="">Any CGPA</option>
-            <option value="6">CGPA 6.0+</option>
-            <option value="6.5">CGPA 6.5+</option>
-            <option value="7">CGPA 7.0+</option>
-            <option value="7.5">CGPA 7.5+</option>
-            <option value="8">CGPA 8.0+</option>
-            <option value="8.5">CGPA 8.5+</option>
-            <option value="9">CGPA 9.0+</option>
-          </select>
-          <select
-            value={sourceFilter}
-            onChange={(e) => setSourceFilter(e.target.value as "all" | "app" | "google_form")}
-            aria-label="Filter by submission source"
-            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-          >
-            <option value="all">All Sources</option>
-            <option value="app">CampusSphere Auto-Apply</option>
-            <option value="google_form">Google Form Sync</option>
-          </select>
-          <select
-            value={stageFilter}
-            onChange={(e) => setStageFilter(e.target.value)}
-            aria-label="Filter by stage or status"
-            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-          >
-            <option value="all">All Stages &amp; Statuses</option>
-            {drive.stages.map((st) => (
-              <option key={st.id} value={st.id}>
-                Stage {st.sequenceOrder}: {st.stageName}
-              </option>
-            ))}
-            <option value="status:selected">Status: Selected</option>
-            <option value="status:rejected">Status: Rejected</option>
-            <option value="status:withdrawn">Status: Withdrawn</option>
-          </select>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+      {/* Clean Two-Tier Toolbar: View Tabs + Actions, then Filter Strip */}
+      <Card className="p-4 space-y-3 bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -468,7 +459,7 @@ export function DriveRegisteredStudentsPanel({
                 type="button"
                 onClick={() => setSubView(v.id)}
                 className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition ${
-                  subView === v.id ? "bg-slate-900 text-white" : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
+                  subView === v.id ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
                 {v.label}
@@ -477,14 +468,22 @@ export function DriveRegisteredStudentsPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {(search || deptFilter !== "all" || minCgpaFilter || sourceFilter !== "all" || stageFilter !== "all") && (
+            {(search ||
+              deptFilter !== "all" ||
+              batchFilter !== "all" ||
+              minCgpaFilter ||
+              maxBacklogsFilter !== "" ||
+              sourceFilter !== "all" ||
+              stageFilter !== "all") && (
               <Button
                 type="button"
                 variant="secondary"
                 onClick={() => {
                   setSearch("");
                   setDeptFilter("all");
+                  setBatchFilter("all");
                   setMinCgpaFilter("");
+                  setMaxBacklogsFilter("");
                   setSourceFilter("all");
                   setStageFilter("all");
                 }}
@@ -494,9 +493,29 @@ export function DriveRegisteredStudentsPanel({
             )}
             {formLinks.length > 0 && (
               <Button type="button" variant="secondary" disabled={busy !== null} onClick={handleSyncGoogleForm}>
-                {busy === "sync-form" ? "Syncing Form..." : "Sync Google Form Responses"}
+                <RefreshCw className={`w-3.5 h-3.5 ${busy === "sync-form" ? "animate-spin" : ""}`} />
+                {busy === "sync-form" ? "Syncing..." : "Sync Google Form"}
               </Button>
             )}
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy !== null}
+              onClick={async () => {
+                if (busy) return;
+                setBusy("pdf-export");
+                try {
+                  const slug = drive.company_name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+                  await downloadAuthenticatedBinary(`/api/v1/drives/${drive.id}/report.pdf`, `${slug}-drive-report.pdf`);
+                } catch (err) {
+                  onError(err, "Failed to download drive PDF report.");
+                } finally {
+                  setBusy(null);
+                }
+              }}
+            >
+              {busy === "pdf-export" ? "Generating PDF..." : "Export Drive PDF"}
+            </Button>
             {filteredApplicants.length > 0 && (
               <Button
                 type="button"
@@ -525,6 +544,108 @@ export function DriveRegisteredStudentsPanel({
             )}
           </div>
         </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2">
+          <div className="relative sm:col-span-2 lg:col-span-1">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, roll, email..."
+              className="pl-8 text-xs"
+            />
+          </div>
+          <select
+            value={deptFilter}
+            onChange={(e) => setDeptFilter(e.target.value)}
+            aria-label="Filter by department"
+            className="w-full px-2.5 py-2 border border-slate-300 rounded-md text-xs bg-white"
+          >
+            <option value="all">All Departments</option>
+            {deptOptions.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+          <select
+            value={batchFilter}
+            onChange={(e) => setBatchFilter(e.target.value)}
+            aria-label="Filter by graduation year or batch"
+            className="w-full px-2.5 py-2 border border-slate-300 rounded-md text-xs bg-white"
+          >
+            <option value="all">All Batches / Years</option>
+            {batchOptions.map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </select>
+          <select
+            value={minCgpaFilter}
+            onChange={(e) => setMinCgpaFilter(e.target.value)}
+            aria-label="Filter by minimum CGPA"
+            className="w-full px-2.5 py-2 border border-slate-300 rounded-md text-xs bg-white"
+          >
+            <option value="">Any CGPA</option>
+            <option value="6">CGPA 6.0+</option>
+            <option value="6.5">CGPA 6.5+</option>
+            <option value="7">CGPA 7.0+</option>
+            <option value="7.5">CGPA 7.5+</option>
+            <option value="8">CGPA 8.0+</option>
+            <option value="8.5">CGPA 8.5+</option>
+            <option value="9">CGPA 9.0+</option>
+          </select>
+          <select
+            value={maxBacklogsFilter}
+            onChange={(e) => setMaxBacklogsFilter(e.target.value)}
+            aria-label="Filter by active backlogs"
+            className="w-full px-2.5 py-2 border border-slate-300 rounded-md text-xs bg-white"
+          >
+            <option value="">Any Backlogs</option>
+            <option value="0">0 Backlogs Only</option>
+            <option value="1">Max 1 Backlog</option>
+            <option value="2">Max 2 Backlogs</option>
+            <option value="3">Max 3 Backlogs</option>
+          </select>
+          <select
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value as "all" | "app" | "google_form")}
+            aria-label="Filter by submission source"
+            className="w-full px-2.5 py-2 border border-slate-300 rounded-md text-xs bg-white"
+          >
+            <option value="all">All Sources</option>
+            <option value="app">CampusSphere App</option>
+            <option value="google_form">Google Form</option>
+          </select>
+          <select
+            value={stageFilter}
+            onChange={(e) => setStageFilter(e.target.value)}
+            aria-label="Filter by stage or status"
+            className="w-full px-2.5 py-2 border border-slate-300 rounded-md text-xs bg-white"
+          >
+            <option value="all">All Stages &amp; Statuses</option>
+            {drive.stages.map((st) => (
+              <option key={st.id} value={st.id}>
+                Stage {st.sequenceOrder}: {st.stageName}
+              </option>
+            ))}
+            <option value="status:selected">Status: Selected</option>
+            <option value="status:rejected">Status: Rejected</option>
+            <option value="status:withdrawn">Status: Withdrawn</option>
+          </select>
+        </div>
+
+        {formLinks.length > 0 && (
+          <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span>
+              Linked Google Form auto-syncs into Registered Students and mirrors updates to your connected Google Sheet.
+            </span>
+            {formLinks[0]?.lastSyncedAt && (
+              <span>Last synced: {formatDateTime(formLinks[0].lastSyncedAt)}</span>
+            )}
+          </div>
+        )}
       </Card>
 
       {unmatchedFormCount > 0 && subView !== "form_responses" && (
@@ -840,34 +961,34 @@ export function DriveRegisteredStudentsPanel({
                         <div className="text-xs text-slate-500">{a.email}</div>
                         {a.phone && <div className="text-xs text-slate-500">{a.phone}</div>}
                       </td>
-                      <td className="px-3 py-2.5 text-xs text-slate-700">
+                      <td className="px-3 py-3 whitespace-nowrap text-xs text-slate-700">
                         {a.departmentCode || a.branchCode || "—"}
                         {a.batchLabel ? ` · ${a.batchLabel}` : ""}
                       </td>
-                      <td className="px-3 py-2.5 text-xs tabular-nums">
+                      <td className="px-3 py-3 whitespace-nowrap text-xs tabular-nums">
                         <span className="font-semibold text-slate-900">{a.currentCgpa ?? "0.00"}</span>
                         {" / "}
                         <span className="text-slate-600">{a.activeBacklogs ?? 0}</span>
                       </td>
-                      <td className="px-3 py-2.5">
+                      <td className="px-3 py-3 whitespace-nowrap">
                         <Badge tone={a.submission_source === "google_form" ? "info" : "neutral"}>
-                          {a.submission_source === "google_form" ? "Google Form" : "App Auto-Apply"}
+                          {a.submission_source === "google_form" ? "Google Form" : "CampusSphere App"}
                         </Badge>
                       </td>
-                      <td className="px-3 py-2.5 text-xs">
-                        <div className="text-slate-800 font-medium">{a.current_stage_name ?? "Registered"}</div>
+                      <td className="px-3 py-3 text-xs whitespace-nowrap">
+                        <div className="text-slate-800 font-medium mb-0.5">{a.current_stage_name ?? "Registered"}</div>
                         <Badge tone={a.status === "selected" ? "success" : a.status === "rejected" ? "danger" : "info"}>
                           {formatLabel(a.status)}
                         </Badge>
                       </td>
-                      <td className="px-3 py-2.5 text-xs text-slate-600 max-w-xs">
+                      <td className="px-3 py-3 text-xs text-slate-600 max-w-xs space-y-0.5">
                         {a.externalConfirmedAt && <Badge tone="success">Ext Confirmed</Badge>}
                         {a.customAnswers &&
                           Object.entries(a.customAnswers).slice(0, 3).map(([k, v]) => {
                             const strVal = String(v ?? "");
                             return (
                               <div key={k} className="truncate">
-                                <span className="font-medium text-slate-700">{k}:</span>{" "}
+                                <span className="font-medium text-slate-700">{formatLabel(k)}:</span>{" "}
                                 {typeof v === "boolean" ? (
                                   v ? "Yes" : "No"
                                 ) : strVal.startsWith("file:") ? (
@@ -897,7 +1018,7 @@ export function DriveRegisteredStudentsPanel({
                           (!a.customAnswers || Object.keys(a.customAnswers).length === 0) &&
                           "—"}
                       </td>
-                      <td className="px-3 py-2.5 text-xs space-y-1">
+                      <td className="px-3 py-3 text-xs space-y-1 whitespace-nowrap">
                         {a.resumeFileId ? (
                           <div>
                             <button
@@ -905,7 +1026,7 @@ export function DriveRegisteredStudentsPanel({
                               onClick={() => onOpenResume(a.resumeFileId!)}
                               className="font-medium text-blue-900 hover:underline cursor-pointer"
                             >
-                              View Resume PDF
+                              Resume PDF
                             </button>
                           </div>
                         ) : typeof a.customAnswers?.resume_url === "string" && a.customAnswers.resume_url ? (
@@ -929,7 +1050,7 @@ export function DriveRegisteredStudentsPanel({
                               onClick={() => onOpenResume(a.photoFileId!)}
                               className="font-medium text-emerald-800 hover:underline cursor-pointer"
                             >
-                              View Photo
+                              Photo
                             </button>
                           </div>
                         ) : typeof a.customAnswers?.photo_url === "string" && a.customAnswers.photo_url ? (
@@ -980,7 +1101,7 @@ export function DriveRegisteredStudentsPanel({
                   <tr>
                     <th className="px-3 py-2.5">Student / Email / Phone</th>
                     <th className="px-3 py-2.5">Roll No</th>
-                    <th className="px-3 py-2.5">Dept</th>
+                    <th className="px-3 py-2.5">Dept / Batch</th>
                     <th className="px-3 py-2.5">CGPA</th>
                     <th className="px-3 py-2.5">Submitted</th>
                     <th className="px-3 py-2.5">Sync Status</th>
@@ -995,18 +1116,21 @@ export function DriveRegisteredStudentsPanel({
                         <div className="text-xs text-slate-500">{r.identity_value || r.respondent_email || "—"}</div>
                         {r.phone && <div className="text-xs text-slate-500">{r.phone}</div>}
                       </td>
-                      <td className="px-3 py-2.5 font-mono text-xs">{r.roll_number}</td>
-                      <td className="px-3 py-2.5 text-xs">{r.department}</td>
-                      <td className="px-3 py-2.5 text-xs tabular-nums">{r.cgpa || "—"}</td>
-                      <td className="px-3 py-2.5 text-xs text-slate-500">{formatDateTime(r.submitted_at)}</td>
-                      <td className="px-3 py-2.5">
+                      <td className="px-3 py-2.5 font-mono text-xs whitespace-nowrap">{r.roll_number}</td>
+                      <td className="px-3 py-2.5 text-xs whitespace-nowrap">
+                        {r.department}
+                        {r.batch_label && r.batch_label !== "—" ? ` · ${r.batch_label}` : ""}
+                      </td>
+                      <td className="px-3 py-2.5 text-xs tabular-nums whitespace-nowrap">{r.cgpa || "—"}</td>
+                      <td className="px-3 py-2.5 text-xs text-slate-500 whitespace-nowrap">{formatDateTime(r.submitted_at)}</td>
+                      <td className="px-3 py-2.5 space-y-1">
                         <Badge
                           tone={
                             r.processing_status === "processed"
                               ? "success"
                               : r.processing_status === "unmatched"
                                 ? "warn"
-                                : "neutral"
+                                : "danger"
                           }
                         >
                           {r.processing_status === "processed"
@@ -1015,8 +1139,11 @@ export function DriveRegisteredStudentsPanel({
                               ? "Unmatched Email/Roll"
                               : r.processing_status === "pending_sync"
                                 ? "Ready to Sync"
-                                : "Skipped / Ineligible"}
+                                : "Ineligible / Skipped"}
                         </Badge>
+                        {r.unmet_reasons && r.unmet_reasons.length > 0 && (
+                          <div className="text-[11px] text-rose-700">{r.unmet_reasons.join(" • ")}</div>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-xs text-slate-600 max-w-sm space-y-0.5">
                         <div className="flex flex-wrap gap-2">

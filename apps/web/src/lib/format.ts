@@ -31,6 +31,20 @@ export function formatInr(value: string | number | null | undefined): string {
   return `₹${num.toLocaleString("en-IN")}`;
 }
 
+export function formatCtcRange(
+  ctcMin: string | number | null | undefined,
+  ctcMax: string | number | null | undefined
+): string | null {
+  const minText = formatInr(ctcMin);
+  const maxText = formatInr(ctcMax);
+  if (minText !== "—" && maxText !== "—" && minText !== maxText) {
+    return `${minText} – ${maxText}`;
+  }
+  if (maxText !== "—") return maxText;
+  if (minText !== "—") return minText;
+  return null;
+}
+
 export function formatDate(value: string | null | undefined): string {
   if (!value) return "—";
   const d = new Date(value);

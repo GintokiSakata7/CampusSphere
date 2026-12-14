@@ -1,6 +1,9 @@
-import { Compass } from "lucide-react";
+import { CheckCircle2, ExternalLink, Search } from "lucide-react";
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { MfaSecurityCard } from "../../components/MfaSecurityCard.js";
+import { PasswordConfirmationFields } from "../../components/PasswordConfirmationFields.js";
+import { ResumeAtsAnalyzerCard } from "../../components/ResumeAtsAnalyzerCard.js";
 import {
   Alert,
   Badge,
@@ -12,13 +15,14 @@ import {
   Input,
   PageHeader,
   StatCard,
-  Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
-import { formatDate, formatDateTime, formatInr, formatLabel } from "../../lib/format.js";
+import { formatBatchStanding, formatCtcRange, formatDate, formatDateTime, formatInr, formatLabel } from "../../lib/format.js";
+import { validateNewPassword, validateOtpCode } from "../../lib/password.js";
 import { openStudentAsset, uploadStudentAsset } from "../../lib/student-files.js";
+import { buildStudentNavItems } from "./student-nav.js";
 
 interface StudentOfferItem {
   offer: {
@@ -37,10 +41,14 @@ interface RadarDrive {
   drive_id: string;
   title: string;
   company_name: string;
+  company_sector?: string | null;
+  company_tier?: string | null;
+  company_website?: string | null;
   job_type: string;
   ctc_min: string | null;
   ctc_max: string | null;
   stipend_monthly?: string | null;
+  vacancy_count?: number | null;
   compensation_details?: string | null;
   jd_markdown?: string | null;
   required_skills?: string[];
@@ -49,7 +57,15 @@ interface RadarDrive {
   work_mode: string;
   drive_status: string;
   allow_withdrawal: boolean;
+  registration_start_at?: string | null;
   registration_end_at: string | null;
+  eligibility_criteria?: {
+    min_cgpa: string;
+    max_active_backlogs: number;
+    require_resume: boolean;
+    placed_student_policy: string;
+  } | null;
+  stages?: Array<{ id: string; stage_name: string; sequence_order: number }>;
   form_schema?: Array<{ id: string; key: string; label: string; type: string; required: boolean }>;
   external_form_url?: string | null;
   google_form_url?: string | null;
@@ -156,6 +172,9 @@ interface StudentDashboardData {
     photo_file_id?: string | null;
     current_cgpa: string;
     active_backlogs: number;
+    total_backlogs?: number;
+    academic_status?: string;
+    participation_status?: string;
     tenth_pct?: string | null;
     twelfth_pct?: string | null;
     diploma_pct?: string | null;
@@ -174,12 +193,72 @@ interface StudentDashboardData {
   offers: StudentOfferItem[];
 }
 
+type StudentSection = "overview" | "radar" | "applications" | "mock-tests" | "notices" | "offers" | "ats" | "profile";
+
+const SECTION_META: Record<StudentSection, { title: string; fallbackDescription: string }> = {
+  overview: {
+    title: "Placement Overview",
+    fallbackDescription: "Monitor your placement readiness, eligible drives, upcoming rounds, and offers.",
+  },
+  radar: {
+    title: "Opportunity Radar",
+    fallbackDescription: "Browse campus placement drives, eligibility rules, hiring rounds, and deadlines.",
+  },
+  applications: {
+    title: "Applications & Schedule",
+    fallbackDescription: "Monitor your submitted applications and upcoming placement rounds.",
+  },
+  "mock-tests": {
+    title: "Mock Tests",
+    fallbackDescription: "Practice assessments assigned by your Placement Cell.",
+  },
+  notices: {
+    title: "Announcements",
+    fallbackDescription: "Official updates and placement circulars for your cohort.",
+  },
+  offers: {
+    title: "Official Offers",
+    fallbackDescription: "Review and respond to confirmed placement offers.",
+  },
+  ats: {
+    title: "Resume ATS & Job Match",
+    fallbackDescription: "Scan your resume for ATS readiness, compare against job descriptions, and review fixes.",
+  },
+  profile: {
+    title: "Profile & Security",
+    fallbackDescription: "Complete your placement profile, resume, and account password.",
+  },
+};
+
+function resolveStudentSection(pathname: string): StudentSection {
+  const normalized = pathname.replace(/\/+$/, "");
+  if (normalized === "/student/drives") return "radar";
+  if (normalized === "/student/applications") return "applications";
+  if (normalized === "/student/mock-tests") return "mock-tests";
+  if (normalized === "/student/announcements") return "notices";
+  if (normalized === "/student/offers") return "offers";
+  if (normalized === "/student/ats") return "ats";
+  if (normalized === "/student/profile") return "profile";
+  return "overview";
+}
+
+function getDriveStatusTone(status: string): "success" | "info" | "warn" | "neutral" {
+  if (status === "registration_open") return "success";
+  if (status === "in_progress" || status === "published") return "info";
+  if (status === "completed") return "neutral";
+  return "warn";
+}
+
 export function StudentDashboard() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const tab = resolveStudentSection(location.pathname);
+
   const [data, setData] = useState<StudentDashboardData | null>(null);
   const [announcements, setAnnouncements] = useState<StudentAnnouncement[]>([]);
   const [mockTests, setMockTests] = useState<StudentMockTest[]>([]);
-  const [tab, setTab] = useState<"radar" | "applications" | "mock-tests" | "notices" | "offers" | "profile">("radar");
-  const [radarFilter, setRadarFilter] = useState<"all" | "eligible" | "applied">("all");
+  const [radarFilter, setRadarFilter] = useState<"all" | "eligible" | "open" | "applied">("all");
+  const [radarSearch, setRadarSearch] = useState("");
   const [expandedDriveId, setExpandedDriveId] = useState<string | null>(null);
   const [activeMockId, setActiveMockId] = useState<string | null>(null);
   const [mockAnswers, setMockAnswers] = useState<Record<number, number>>({});
@@ -214,6 +293,7 @@ export function StudentDashboard() {
   const [otpCode, setOtpCode] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [scanMap, setScanMap] = useState<Record<string, { scan_status: string; scan_summary: string | null }>>({});
 
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
@@ -244,6 +324,16 @@ export function StudentDashboard() {
         }
       })
       .catch((err) => showError(err, "Failed to load student dashboard."));
+
+    apiRequest<{ data: Array<{ id: string; scan_status: string; scan_summary: string | null }> }>("/api/v1/files/scans")
+      .then((res) => {
+        const next: Record<string, { scan_status: string; scan_summary: string | null }> = {};
+        for (const f of res.data ?? []) {
+          if (f?.id) next[f.id] = { scan_status: f.scan_status, scan_summary: f.scan_summary };
+        }
+        setScanMap(next);
+      })
+      .catch(() => undefined);
   }, [showError]);
 
   useEffect(() => {
@@ -426,8 +516,14 @@ export function StudentDashboard() {
   async function handleVerifyPasswordOtp(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
-    if (newPassword !== confirmPassword) {
-      showError(new Error("Passwords do not match."), "Passwords do not match.");
+    const otpError = validateOtpCode(otpCode);
+    if (otpError) {
+      showError(new Error(otpError), otpError);
+      return;
+    }
+    const passwordError = validateNewPassword(newPassword, confirmPassword);
+    if (passwordError) {
+      showError(new Error(passwordError), passwordError);
       return;
     }
     setBusy("verify-otp");
@@ -457,279 +553,590 @@ export function StudentDashboard() {
   const offers = data?.offers ?? [];
   const appliedDrives = radar.filter((d) => d.application_id !== null);
   const eligibleCount = radar.filter((d) => d.is_eligible).length;
+  const openDrives = radar.filter((d) => d.drive_status === "registration_open");
+  const openEligibleDrives = openDrives.filter((d) => d.is_eligible);
   const stageHistory = data?.stage_history ?? [];
   const schedules = data?.schedules ?? [];
 
+  const hasCustomRoll = Boolean(p && p.roll_number && !p.roll_number.startsWith("STU-"));
+  const hasPhone = Boolean(p?.phone);
+  const hasScores = Boolean(p?.tenth_pct && (p?.twelfth_pct || p?.diploma_pct));
+  const hasResume = Boolean(p?.primary_resume_file_id);
+  const hasPhoto = Boolean(p?.photo_file_id);
+  const hasLinks = Boolean(p?.linkedin_url || p?.github_url || p?.portfolio_url);
+
+  const missingChecklistItems: string[] = [];
+  if (p) {
+    if (!hasCustomRoll) missingChecklistItems.push("Roll Number");
+    if (!hasPhone) missingChecklistItems.push("Phone Number");
+    if (!hasScores) missingChecklistItems.push("10th / 12th Scores");
+    if (!hasResume) missingChecklistItems.push("Primary Resume (PDF)");
+    if (!hasPhoto) missingChecklistItems.push("Passport Photo");
+  }
+
+  const standingLabel = formatBatchStanding(p?.graduation_year);
+  const normalizedSearch = radarSearch.trim().toLowerCase();
   const filteredRadar = radar.filter((d) => {
-    if (radarFilter === "eligible") return d.is_eligible;
-    if (radarFilter === "applied") return Boolean(d.application_id);
-    return true;
+    if (radarFilter === "eligible" && !d.is_eligible) return false;
+    if (radarFilter === "open" && d.drive_status !== "registration_open") return false;
+    if (radarFilter === "applied" && !d.application_id) return false;
+    if (!normalizedSearch) return true;
+    const haystack = [
+      d.company_name,
+      d.title,
+      d.location ?? "",
+      d.company_sector ?? "",
+      ...(d.required_skills ?? []),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(normalizedSearch);
   });
 
+  const sectionMeta = SECTION_META[tab];
+
+  function renderDriveCard(d: RadarDrive) {
+    const expanded = expandedDriveId === d.drive_id;
+    const ctcDisplay = formatCtcRange(d.ctc_min, d.ctc_max);
+    const missingResumeOnly =
+      !d.is_eligible &&
+      !d.overridden &&
+      d.unmet_reasons.length === 1 &&
+      d.unmet_reasons[0]!.toLowerCase().includes("resume");
+    const needsFormPage =
+      (d.form_schema?.length ?? 0) > 0 || Boolean(d.external_form_url) || Boolean(d.requires_external_confirmation);
+
+    return (
+      <div key={d.drive_id} className="p-5 space-y-4">
+        {/* Card Header: Role/Company on left, Status Badges only on right */}
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-500">
+              <span className="uppercase tracking-wide text-slate-600 font-semibold">{d.company_name}</span>
+              {d.company_tier && <span>&bull; {d.company_tier}</span>}
+              {d.company_sector && <span>&bull; {d.company_sector}</span>}
+            </div>
+            <h3 className="text-base font-semibold text-slate-900 mt-0.5">{d.title}</h3>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <Badge tone={getDriveStatusTone(d.drive_status)}>
+              {d.drive_status === "published" ? "Upcoming" : formatLabel(d.drive_status)}
+            </Badge>
+            {d.overridden ? (
+              <Badge tone="info">Eligible (TPO Override)</Badge>
+            ) : d.is_eligible ? (
+              <Badge tone="success">Eligible</Badge>
+            ) : missingResumeOnly ? (
+              <Badge tone="warn">Resume Required</Badge>
+            ) : (
+              <Badge tone="danger">Not Eligible</Badge>
+            )}
+            {d.application_status && (
+              <Badge tone={d.application_status === "withdrawn" ? "warn" : "info"}>
+                {formatLabel(d.application_status)}
+              </Badge>
+            )}
+            {d.current_stage_name && <Badge tone="neutral">{d.current_stage_name}</Badge>}
+          </div>
+        </div>
+
+        {/* Structured Key Facts Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 rounded-md bg-slate-50 border border-slate-200/80 p-3 text-xs">
+          <div>
+            <div className="text-slate-500">Compensation</div>
+            <div className="font-semibold text-slate-900 mt-0.5">
+              {ctcDisplay ? `CTC ${ctcDisplay}` : d.stipend_monthly ? `Stipend ${formatInr(d.stipend_monthly)}/mo` : "TBD"}
+            </div>
+            {ctcDisplay && d.stipend_monthly && (
+              <div className="text-slate-500 mt-0.5">Stipend {formatInr(d.stipend_monthly)}/mo</div>
+            )}
+          </div>
+          <div>
+            <div className="text-slate-500">Role &amp; Location</div>
+            <div className="font-medium text-slate-900 mt-0.5">
+              {formatLabel(d.job_type)} &bull; {formatLabel(d.work_mode)}
+            </div>
+            {(d.location || d.vacancy_count) && (
+              <div className="text-slate-500 mt-0.5">
+                {d.location ?? ""}
+                {d.location && d.vacancy_count ? " • " : ""}
+                {d.vacancy_count ? `${d.vacancy_count} openings` : ""}
+              </div>
+            )}
+          </div>
+          <div>
+            <div className="text-slate-500">Eligibility Criteria</div>
+            <div className="font-medium text-slate-900 mt-0.5">
+              {d.eligibility_criteria
+                ? `Min CGPA ${d.eligibility_criteria.min_cgpa} • Max ${d.eligibility_criteria.max_active_backlogs} backlog(s)`
+                : "Open to all eligible cohorts"}
+            </div>
+            {d.eligibility_criteria && (
+              <div className="text-slate-500 mt-0.5">
+                {d.eligibility_criteria.require_resume ? "PDF Resume Required" : "Resume Optional"}
+              </div>
+            )}
+          </div>
+          <div>
+            <div className="text-slate-500">Schedule &amp; Pipeline</div>
+            <div className="font-medium text-slate-900 mt-0.5">
+              {d.registration_end_at
+                ? `Closes ${formatDateTime(d.registration_end_at)}`
+                : d.drive_date
+                  ? `Drive ${formatDateTime(d.drive_date)}`
+                  : "Rolling Timeline"}
+            </div>
+            {d.stages && d.stages.length > 0 && (
+              <div className="text-slate-500 mt-0.5">{d.stages.length} selection round(s)</div>
+            )}
+          </div>
+        </div>
+
+        {/* Hiring Pipeline & Skills */}
+        {((d.stages && d.stages.length > 0) || (d.required_skills && d.required_skills.length > 0)) && (
+          <div className="space-y-2">
+            {d.stages && d.stages.length > 0 && (
+              <div className="text-xs text-slate-600">
+                <span className="font-medium text-slate-700">Rounds: </span>
+                {d.stages.map((s) => s.stage_name).join(" → ")}
+              </div>
+            )}
+            {d.required_skills && d.required_skills.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {d.required_skills.map((sk) => (
+                  <span
+                    key={sk}
+                    className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs font-medium"
+                  >
+                    {sk}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Expanded Job Description & Company Details */}
+        {expanded && (
+          <div className="p-4 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-2.5">
+            {d.company_website && (
+              <div className="flex items-center gap-1.5">
+                <span className="font-semibold text-slate-900">Website:</span>
+                <a
+                  href={d.company_website}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-blue-900 hover:underline break-all"
+                >
+                  {d.company_website} <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              </div>
+            )}
+            {d.compensation_details && (
+              <div>
+                <span className="font-semibold text-slate-900">Compensation &amp; Terms: </span>
+                {d.compensation_details}
+              </div>
+            )}
+            {d.jd_markdown ? (
+              <div className="whitespace-pre-wrap leading-relaxed">{d.jd_markdown}</div>
+            ) : (
+              <div className="text-slate-500">No detailed job description attached yet.</div>
+            )}
+          </div>
+        )}
+
+        {/* Action Footer */}
+        <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs">
+            {missingResumeOnly ? (
+              <span className="text-amber-800 font-medium">
+                You meet the academic criteria. Upload your PDF resume to apply.
+              </span>
+            ) : !d.is_eligible && d.unmet_reasons.length > 0 ? (
+              <span className="text-rose-700 font-medium">{d.unmet_reasons.join(" • ")}</span>
+            ) : d.application_id && d.application_status !== "withdrawn" ? (
+              <span className="text-emerald-700 font-medium">
+                Application submitted — track stage updates in Applications &amp; Schedule.
+              </span>
+            ) : d.drive_status === "registration_open" ? (
+              <span className="text-slate-600">
+                Registration open — your verified academic profile will be submitted.
+              </span>
+            ) : (
+              <span className="text-slate-500">
+                Drive is currently {d.drive_status === "published" ? "upcoming" : formatLabel(d.drive_status).toLowerCase()}.
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setExpandedDriveId(expanded ? null : d.drive_id)}
+            >
+              {expanded ? "Hide Details" : "View Details"}
+            </Button>
+
+            {d.is_eligible && d.google_form_url && d.drive_status === "registration_open" && (
+              <a href={d.google_form_url} target="_blank" rel="noopener noreferrer">
+                <Button type="button" variant="secondary">
+                  Google Form
+                </Button>
+              </a>
+            )}
+
+            {!d.application_id && d.drive_status === "registration_open" && (
+              <>
+                {d.is_eligible ? (
+                  needsFormPage ? (
+                    <Link to={`/apply/${d.drive_id}`}>
+                      <Button type="button">Apply Now</Button>
+                    </Link>
+                  ) : (
+                    <Button type="button" disabled={busy !== null} onClick={() => handleApply(d.drive_id)}>
+                      {busy === d.drive_id ? "Applying..." : "Apply Now"}
+                    </Button>
+                  )
+                ) : missingResumeOnly ? (
+                  <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white border border-slate-900 transition cursor-pointer">
+                    {busy === "upload" ? "Uploading Resume..." : "Upload Resume to Apply"}
+                    <input
+                      type="file"
+                      accept="application/pdf"
+                      disabled={busy !== null}
+                      onChange={handleResumeUpload}
+                      className="hidden"
+                    />
+                  </label>
+                ) : (
+                  <Button type="button" disabled>
+                    Not Eligible
+                  </Button>
+                )}
+              </>
+            )}
+
+            {d.application_id &&
+              d.application_status !== "withdrawn" &&
+              (d.external_form_url || d.requires_external_confirmation) &&
+              !d.external_confirmed_at && (
+                <Link to={`/apply/${d.drive_id}`}>
+                  <Button type="button" variant="secondary">
+                    Confirm Company Form
+                  </Button>
+                </Link>
+              )}
+
+            {d.application_id && d.external_confirmed_at && (
+              <Badge tone="success">Company Form Confirmed</Badge>
+            )}
+
+            {d.application_id &&
+              d.application_status !== "withdrawn" &&
+              d.allow_withdrawal &&
+              d.drive_status === "registration_open" && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={busy !== null}
+                  onClick={() => handleWithdraw(d.application_id!)}
+                >
+                  {busy === d.application_id ? "Withdrawing..." : "Withdraw"}
+                </Button>
+              )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <WorkspaceLayout navItems={[{ label: "Student Portal", to: "/student", icon: <Compass className="w-4 h-4" /> }]}>
+    <WorkspaceLayout
+      navItems={buildStudentNavItems({
+        radar: radar.length,
+        applications: appliedDrives.length,
+        mockTests: mockTests.length,
+        announcements: announcements.length,
+        offers: offers.length,
+      })}
+    >
       <PageHeader
-        title="Student Placement Portal"
+        title={sectionMeta.title}
         description={
-          p ? `${p.roll_number} • ${p.department ?? p.branch ?? ""} • ${p.batch ?? ""}` : "Track eligibility, applications, and official offers."
+          p
+            ? `Roll ${p.roll_number} • ${p.department ?? p.branch ?? "Department Unassigned"} • ${p.batch ?? ""}${
+                standingLabel ? ` (${standingLabel})` : ""
+              }`
+            : sectionMeta.fallbackDescription
         }
         actions={
           p && (
-            <Badge tone={p.placement_status === "unplaced" ? "info" : "success"}>
-              {formatLabel(p.placement_status)}
-            </Badge>
+            <>
+              <Badge tone={p.placement_status === "unplaced" ? "info" : "success"}>
+                {formatLabel(p.placement_status)}
+              </Badge>
+              <Badge tone={(p.profile_completeness_pct ?? 0) >= 80 ? "success" : "warn"}>
+                Profile {p.profile_completeness_pct ?? 0}%
+              </Badge>
+            </>
           )
         }
       />
 
       <FeedbackBanners error={error} notice={notice} />
 
-      {p && (p.roll_number.startsWith("STU-") || !p.phone || !p.primary_resume_file_id) && tab !== "profile" && (
-        <div className="mb-4">
+      {p && missingChecklistItems.length > 0 && tab !== "profile" && (
+        <div className="mb-5">
           <Alert tone="info">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>
-                Complete your remaining profile details (Roll Number, Phone, Academic Scores, Links &amp; Resume) and set a personal password via OTP.
+                Action required for 1-Click Auto-Apply ({p.profile_completeness_pct ?? 0}% complete) &mdash; missing:{" "}
+                <span className="font-medium text-slate-900">{missingChecklistItems.join(", ")}</span>.
               </span>
-              <Button type="button" variant="secondary" onClick={() => setTab("profile")}>
-                Complete My Profile
+              <Button type="button" variant="secondary" onClick={() => navigate("/student/profile")}>
+                Complete Profile
               </Button>
             </div>
           </Alert>
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
-        <StatCard label="Verified CGPA" value={p?.current_cgpa ?? "—"} hint={`${p?.active_backlogs ?? 0} active backlogs`} />
-        <StatCard label="Eligible Open Drives" value={eligibleCount} />
-        <StatCard label="Submitted Applications" value={appliedDrives.length} />
-        <Card className="p-4">
-          <div className="text-sm font-medium text-slate-500">Primary Resume (PDF)</div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <Badge tone={p?.primary_resume_file_id ? "success" : "warn"}>
-              {p?.primary_resume_file_id ? "Ready" : "Missing"}
-            </Badge>
-            <div className="flex items-center gap-3">
-              {p?.primary_resume_file_id && (
-                <button
-                  type="button"
-                  onClick={() => handleViewResume(p.primary_resume_file_id!)}
-                  className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
-                >
-                  View PDF
-                </button>
-              )}
-              <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
-                {busy === "upload" ? "Uploading..." : p?.primary_resume_file_id ? "Replace" : "Upload PDF"}
-                <input
-                  type="file"
-                  accept="application/pdf"
-                  disabled={busy !== null}
-                  onChange={handleResumeUpload}
-                  className="hidden"
-                />
-              </label>
-            </div>
+      {tab === "overview" && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <StatCard
+              label="Verified CGPA"
+              value={p?.current_cgpa ?? "0.00"}
+              hint={`${p?.active_backlogs ?? 0} active backlogs${p?.tenth_pct ? ` • 10th ${p.tenth_pct}%` : ""}`}
+            />
+            <StatCard
+              label="Opportunity Radar"
+              value={eligibleCount}
+              hint={`${radar.length} active drive(s) • ${openDrives.length} open now`}
+            />
+            <StatCard
+              label="Applications & Rounds"
+              value={appliedDrives.length}
+              hint={`${schedules.length} schedule(s) • ${offers.length} offer(s)`}
+            />
+            <StatCard
+              label="Profile Readiness"
+              value={`${p?.profile_completeness_pct ?? 0}%`}
+              hint={`Resume ${hasResume ? "Ready" : "Missing"} • Photo ${hasPhoto ? "Ready" : "Missing"}`}
+            />
           </div>
-        </Card>
-        <Card className="p-4">
-          <div className="text-sm font-medium text-slate-500">Passport Photo (JPG/PNG)</div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <Badge tone={p?.photo_file_id ? "success" : "warn"}>
-              {p?.photo_file_id ? "Ready" : "Required"}
-            </Badge>
-            <div className="flex items-center gap-3">
-              {p?.photo_file_id && (
-                <button
-                  type="button"
-                  onClick={() => handleViewResume(p.photo_file_id!)}
-                  className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
-                >
-                  View
-                </button>
-              )}
-              <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
-                {busy === "upload-photo" ? "Uploading..." : p?.photo_file_id ? "Replace" : "Upload"}
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg"
-                  disabled={busy !== null}
-                  onChange={handlePhotoUpload}
-                  className="hidden"
-                />
-              </label>
-            </div>
-          </div>
-        </Card>
-      </div>
 
-      <Tabs
-        activeId={tab}
-        onChange={setTab}
-        items={[
-          { id: "radar", label: "Opportunity Radar", count: radar.length },
-          { id: "applications", label: "Applications & Schedule", count: appliedDrives.length },
-          { id: "mock-tests", label: "Mock Tests", count: mockTests.length },
-          { id: "notices", label: "Announcements", count: announcements.length },
-          { id: "offers", label: "Official Offers", count: offers.length },
-          { id: "profile", label: "Profile & Security" },
-        ]}
-      />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card className="p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">Placement Readiness Checklist</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Keep your academics, resume, and photo verified before registrations open.
+                  </p>
+                </div>
+                <span className="text-xs font-semibold text-slate-700 tabular-nums">
+                  {p?.profile_completeness_pct ?? 0}%
+                </span>
+              </div>
+
+              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-slate-900 transition-all"
+                  style={{ width: `${Math.min(100, Math.max(0, p?.profile_completeness_pct ?? 0))}%` }}
+                />
+              </div>
+
+              <div className="space-y-2 text-sm">
+                <Link
+                  to="/student/profile"
+                  className="flex items-center justify-between p-3 rounded-md border border-slate-200 hover:bg-slate-50"
+                >
+                  <span>1. Roll Number &amp; Contact Phone</span>
+                  <Badge tone={hasCustomRoll && hasPhone ? "success" : "warn"}>
+                    {hasCustomRoll && hasPhone ? "Done" : "Pending"}
+                  </Badge>
+                </Link>
+                <Link
+                  to="/student/profile"
+                  className="flex items-center justify-between p-3 rounded-md border border-slate-200 hover:bg-slate-50"
+                >
+                  <span>2. 10th &amp; 12th / Diploma Scores</span>
+                  <Badge tone={hasScores ? "success" : "warn"}>{hasScores ? "Done" : "Pending"}</Badge>
+                </Link>
+                <div className="flex items-center justify-between p-3 rounded-md border border-slate-200">
+                  <span>3. Primary Resume (PDF)</span>
+                  <div className="flex items-center gap-2.5">
+                    {p?.primary_resume_file_id && (
+                      <button
+                        type="button"
+                        onClick={() => handleViewResume(p.primary_resume_file_id!)}
+                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                      >
+                        View
+                      </button>
+                    )}
+                    <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                      {busy === "upload" ? "Uploading..." : hasResume ? "Replace" : "Upload PDF"}
+                      <input
+                        type="file"
+                        accept="application/pdf"
+                        disabled={busy !== null}
+                        onChange={handleResumeUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    <Badge tone={hasResume ? "success" : "warn"}>{hasResume ? "Ready" : "Missing"}</Badge>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between p-3 rounded-md border border-slate-200">
+                  <span>4. Passport Photo (JPG/PNG)</span>
+                  <div className="flex items-center gap-2.5">
+                    {p?.photo_file_id && (
+                      <button
+                        type="button"
+                        onClick={() => handleViewResume(p.photo_file_id!)}
+                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                      >
+                        View
+                      </button>
+                    )}
+                    <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                      {busy === "upload-photo" ? "Uploading..." : hasPhoto ? "Replace" : "Upload"}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg"
+                        disabled={busy !== null}
+                        onChange={handlePhotoUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    <Badge tone={hasPhoto ? "success" : "warn"}>{hasPhoto ? "Ready" : "Required"}</Badge>
+                  </div>
+                </div>
+                <Link
+                  to="/student/profile"
+                  className="flex items-center justify-between p-3 rounded-md border border-slate-200 hover:bg-slate-50"
+                >
+                  <span>5. LinkedIn / GitHub / Portfolio Links</span>
+                  <Badge tone={hasLinks ? "success" : "neutral"}>{hasLinks ? "Added" : "Optional"}</Badge>
+                </Link>
+              </div>
+            </Card>
+
+            <Card className="p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-semibold text-slate-900">Upcoming Rounds &amp; Circulars</h2>
+                <Link to="/student/announcements" className="text-xs font-medium text-blue-900 hover:underline">
+                  All Circulars &rarr;
+                </Link>
+              </div>
+
+              {schedules.length === 0 && announcements.length === 0 ? (
+                <EmptyState
+                  title="No upcoming schedules or circulars"
+                  description="Assigned interview slots, assessments, and Placement Cell announcements will surface here."
+                />
+              ) : (
+                <div className="space-y-3">
+                  {schedules.slice(0, 3).map(({ schedule: s, companyName, driveTitle }) => (
+                    <div key={s.id} className="p-3 rounded-md border border-slate-200 bg-slate-50/70 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium text-slate-900">
+                          {companyName} &mdash; {s.title}
+                        </span>
+                        <Badge tone="info">{formatLabel(s.slotType)}</Badge>
+                      </div>
+                      <div className="text-xs text-slate-600">
+                        {driveTitle} &bull; {formatDateTime(s.scheduledStart)} &bull; {formatLabel(s.mode)}
+                      </div>
+                    </div>
+                  ))}
+                  {announcements.slice(0, 3).map((a) => (
+                    <div key={a.id} className="p-3 rounded-md border border-slate-200 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium text-slate-900">{a.title}</span>
+                        {a.isPinned && <Badge tone="warn">Pinned</Badge>}
+                        <Badge tone="info">{formatLabel(a.category)}</Badge>
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {a.authorName} &bull; {formatDateTime(a.createdAt)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </div>
+
+          <Card className="overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Active Placement Drives ({openEligibleDrives.length > 0 ? openEligibleDrives.length : radar.length})
+              </h2>
+              <Link to="/student/drives" className="text-xs font-medium text-blue-900 hover:underline">
+                View All Drives &rarr;
+              </Link>
+            </div>
+            {radar.length === 0 ? (
+              <EmptyState
+                title="No published placement drives yet"
+                description="Once your Placement Cell publishes campus drives, eligible opportunities and deadlines will appear here."
+              />
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {(openEligibleDrives.length > 0 ? openEligibleDrives : radar).slice(0, 3).map(renderDriveCard)}
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
 
       {tab === "radar" && (
         <Card className="overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-900">Campus Drives</h2>
-            <div className="flex items-center gap-1.5">
-              {(["all", "eligible", "applied"] as const).map((f) => (
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: `All (${radar.length})` },
+                  { id: "eligible", label: `Eligible (${eligibleCount})` },
+                  { id: "open", label: `Registration Open (${openDrives.length})` },
+                  { id: "applied", label: `Applied (${appliedDrives.length})` },
+                ] as const
+              ).map((f) => (
                 <button
-                  key={f}
+                  key={f.id}
                   type="button"
-                  onClick={() => setRadarFilter(f)}
-                  className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer transition ${
-                    radarFilter === f ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  onClick={() => setRadarFilter(f.id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition ${
+                    radarFilter === f.id ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                   }`}
                 >
-                  {formatLabel(f)}
+                  {f.label}
                 </button>
               ))}
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Input
+                value={radarSearch}
+                onChange={(e) => setRadarSearch(e.target.value)}
+                placeholder="Search company, role, skill..."
+                className="pl-8 py-1.5 text-xs"
+              />
             </div>
           </div>
 
           {filteredRadar.length === 0 ? (
             <EmptyState
               title="No matching placement drives"
-              description="Published campus drives matching this view will appear here once your Placement Cell opens registrations."
+              description="Published campus drives matching your current filter will appear here once your Placement Cell opens registrations."
             />
           ) : (
-            <div className="divide-y divide-slate-100">
-              {filteredRadar.map((d) => {
-                const expanded = expandedDriveId === d.drive_id;
-                return (
-                  <div key={d.drive_id} className="p-4 space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div>
-                        <div className="font-medium text-slate-900">
-                          {d.company_name} &mdash; {d.title}
-                        </div>
-                        <div className="text-xs text-slate-500 mt-0.5">
-                          {formatLabel(d.job_type)} &bull; {formatLabel(d.work_mode)}
-                          {d.location ? ` • ${d.location}` : ""}
-                          {d.ctc_max ? ` • CTC ${formatInr(d.ctc_max)}` : ""}
-                          {d.stipend_monthly ? ` • Stipend ${formatInr(d.stipend_monthly)}/mo` : ""}
-                          {d.drive_date ? ` • Drive ${formatDateTime(d.drive_date)}` : ""}
-                          {d.registration_end_at ? ` • Closes ${formatDateTime(d.registration_end_at)}` : ""}
-                        </div>
-                        {d.required_skills && d.required_skills.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 mt-2">
-                            {d.required_skills.map((sk) => (
-                              <Badge key={sk} tone="neutral">
-                                {sk}
-                              </Badge>
-                            ))}
-                          </div>
-                        )}
-                        {!d.is_eligible && d.unmet_reasons.length > 0 && (
-                          <div className="text-xs text-rose-700 mt-1">{d.unmet_reasons.join(" • ")}</div>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {d.overridden ? (
-                          <Badge tone="info">Eligible (TPO Override)</Badge>
-                        ) : d.is_eligible ? (
-                          <Badge tone="info">Eligible</Badge>
-                        ) : (
-                          <Badge tone="danger">Ineligible</Badge>
-                        )}
-
-                        {d.application_status && (
-                          <Badge tone={d.application_status === "withdrawn" ? "warn" : "success"}>
-                            {formatLabel(d.application_status)}
-                          </Badge>
-                        )}
-
-                        {d.current_stage_name && <Badge tone="neutral">{d.current_stage_name}</Badge>}
-
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          onClick={() => setExpandedDriveId(expanded ? null : d.drive_id)}
-                        >
-                          {expanded ? "Hide JD" : "View JD"}
-                        </Button>
-
-                        {!d.application_id &&
-                          d.is_eligible &&
-                          d.drive_status === "registration_open" &&
-                          ((d.form_schema?.length ?? 0) > 0 || d.external_form_url || d.requires_external_confirmation ? (
-                            <Link to={`/apply/${d.drive_id}`}>
-                              <Button type="button">Auto-Apply (Pre-filled Profile)</Button>
-                            </Link>
-                          ) : (
-                            <Button type="button" disabled={busy !== null} onClick={() => handleApply(d.drive_id)}>
-                              {busy === d.drive_id ? "Auto-Applying..." : "1-Click Auto-Apply"}
-                            </Button>
-                          ))}
-
-                        {d.google_form_url && d.drive_status === "registration_open" && (
-                          <a href={d.google_form_url} target="_blank" rel="noopener noreferrer">
-                            <Button type="button" variant="secondary">
-                              Open Google Form (Manual)
-                            </Button>
-                          </a>
-                        )}
-
-                        {d.application_id &&
-                          d.application_status !== "withdrawn" &&
-                          (d.external_form_url || d.requires_external_confirmation) &&
-                          !d.external_confirmed_at && (
-                            <Link to={`/apply/${d.drive_id}`}>
-                              <Button type="button" variant="secondary">
-                                Confirm Company Form
-                              </Button>
-                            </Link>
-                          )}
-
-                        {d.application_id &&
-                          d.external_confirmed_at && (
-                            <Badge tone="success">Company Form Confirmed</Badge>
-                          )}
-
-                        {d.application_id &&
-                          d.application_status !== "withdrawn" &&
-                          d.allow_withdrawal &&
-                          d.drive_status === "registration_open" && (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              disabled={busy !== null}
-                              onClick={() => handleWithdraw(d.application_id!)}
-                            >
-                              {busy === d.application_id ? "Withdrawing..." : "Withdraw"}
-                            </Button>
-                          )}
-                      </div>
-                    </div>
-
-                    {expanded && (
-                      <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-2">
-                        {d.compensation_details && (
-                          <div>
-                            <span className="font-semibold text-slate-900">Compensation &amp; Terms: </span>
-                            {d.compensation_details}
-                          </div>
-                        )}
-                        {d.jd_markdown ? (
-                          <div className="whitespace-pre-wrap">{d.jd_markdown}</div>
-                        ) : (
-                          <div className="text-slate-500">No detailed job description attached yet.</div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+            <div className="divide-y divide-slate-100">{filteredRadar.map(renderDriveCard)}</div>
           )}
         </Card>
       )}
@@ -1035,17 +1442,154 @@ export function StudentDashboard() {
         </Card>
       )}
       {tab === "profile" && p && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <Card className="p-6 lg:col-span-2 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900">Complete Your Student Profile</h2>
-                <p className="text-xs text-slate-500">
-                  Fill in your remaining contact, academic, and portfolio details so 1-Click Auto-Apply has everything ready.
-                </p>
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card className="p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">Verified Academic Record</h2>
+                <Badge tone="info">{formatLabel(p.academic_status ?? "active")}</Badge>
               </div>
-              <Badge tone="info">{p.profile_completeness_pct ?? 0}% Complete</Badge>
-            </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                <div className="p-2.5 rounded bg-slate-50 border border-slate-100">
+                  <div className="text-slate-500">Verified CGPA</div>
+                  <div className="text-base font-semibold text-slate-900 mt-0.5">{p.current_cgpa}</div>
+                </div>
+                <div className="p-2.5 rounded bg-slate-50 border border-slate-100">
+                  <div className="text-slate-500">Active Backlogs</div>
+                  <div className="text-base font-semibold text-slate-900 mt-0.5">{p.active_backlogs}</div>
+                </div>
+                <div className="p-2.5 rounded bg-slate-50 border border-slate-100">
+                  <div className="text-slate-500">Total Backlogs</div>
+                  <div className="text-base font-semibold text-slate-900 mt-0.5">{p.total_backlogs ?? 0}</div>
+                </div>
+                <div className="p-2.5 rounded bg-slate-50 border border-slate-100">
+                  <div className="text-slate-500">Placement Status</div>
+                  <div className="font-medium text-slate-900 mt-0.5">{formatLabel(p.placement_status)}</div>
+                </div>
+                <div className="p-2.5 rounded bg-slate-50 border border-slate-100 col-span-2">
+                  <div className="text-slate-500">Cohort &amp; Standing</div>
+                  <div className="font-medium text-slate-900 mt-0.5">
+                    {p.batch ?? "—"}
+                    {standingLabel ? ` (${standingLabel})` : ""}
+                  </div>
+                </div>
+              </div>
+            </Card>
+
+            <Card className="p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">Document Vault</h2>
+                <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-slate-400" /> Used for 1-Click Auto-Apply
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3 rounded-md border border-slate-200 bg-slate-50/70 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-700">Primary Resume (PDF)</span>
+                    <div className="flex items-center gap-1.5">
+                      {p.primary_resume_file_id && scanMap[p.primary_resume_file_id] && (
+                        <Badge
+                          tone={
+                            scanMap[p.primary_resume_file_id]!.scan_status === "clean"
+                              ? "success"
+                              : scanMap[p.primary_resume_file_id]!.scan_status === "flagged"
+                                ? "danger"
+                                : "info"
+                          }
+                        >
+                          Scan: {scanMap[p.primary_resume_file_id]!.scan_status}
+                        </Badge>
+                      )}
+                      <Badge tone={hasResume ? "success" : "warn"}>{hasResume ? "Ready" : "Missing"}</Badge>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {p.primary_resume_file_id && (
+                      <button
+                        type="button"
+                        onClick={() => handleViewResume(p.primary_resume_file_id!)}
+                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                      >
+                        View PDF
+                      </button>
+                    )}
+                    <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                      {busy === "upload" ? "Uploading..." : hasResume ? "Replace PDF" : "Upload PDF"}
+                      <input
+                        type="file"
+                        accept="application/pdf"
+                        disabled={busy !== null}
+                        onChange={handleResumeUpload}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-md border border-slate-200 bg-slate-50/70 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-700">Passport Photo (JPG/PNG)</span>
+                    <div className="flex items-center gap-1.5">
+                      {p.photo_file_id && scanMap[p.photo_file_id] && (
+                        <Badge
+                          tone={
+                            scanMap[p.photo_file_id]!.scan_status === "clean"
+                              ? "success"
+                              : scanMap[p.photo_file_id]!.scan_status === "flagged"
+                                ? "danger"
+                                : "info"
+                          }
+                        >
+                          Scan: {scanMap[p.photo_file_id]!.scan_status}
+                        </Badge>
+                      )}
+                      <Badge tone={hasPhoto ? "success" : "warn"}>{hasPhoto ? "Ready" : "Required"}</Badge>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {p.photo_file_id && (
+                      <button
+                        type="button"
+                        onClick={() => handleViewResume(p.photo_file_id!)}
+                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                      >
+                        View Photo
+                      </button>
+                    )}
+                    <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                      {busy === "upload-photo" ? "Uploading..." : hasPhoto ? "Replace Photo" : "Upload Photo"}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg"
+                        disabled={busy !== null}
+                        onChange={handlePhotoUpload}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </Card>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <Card className="p-6 lg:col-span-2 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">Complete Your Student Profile</h2>
+                  <p className="text-xs text-slate-500">
+                    Fill in your remaining contact, academic, and portfolio details so 1-Click Auto-Apply has everything ready.
+                  </p>
+                </div>
+                <Badge tone="info">{p.profile_completeness_pct ?? 0}% Complete</Badge>
+              </div>
+              <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-slate-900 transition-all"
+                  style={{ width: `${Math.min(100, Math.max(0, p.profile_completeness_pct ?? 0))}%` }}
+                />
+              </div>
 
             <form onSubmit={handleSaveSelfProfile} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1215,38 +1759,30 @@ export function StudentDashboard() {
                   </Alert>
                 )}
                 <div>
-                  <FieldLabel>6-Digit OTP</FieldLabel>
+                  <FieldLabel htmlFor="student-otp-code">6-Digit OTP</FieldLabel>
                   <Input
+                    id="student-otp-code"
                     required
+                    inputMode="numeric"
+                    pattern="\d{6}"
                     minLength={6}
                     maxLength={6}
+                    autoComplete="one-time-code"
                     value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value)}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
                     placeholder="123456"
                   />
                 </div>
-                <div>
-                  <FieldLabel>New Password (min 8 chars)</FieldLabel>
-                  <Input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Choose a strong password"
-                  />
-                </div>
-                <div>
-                  <FieldLabel>Confirm New Password</FieldLabel>
-                  <Input
-                    type="password"
-                    required
-                    minLength={8}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter password"
-                  />
-                </div>
+                <PasswordConfirmationFields
+                  passwordId="student-new-pass"
+                  confirmId="student-confirm-pass"
+                  password={newPassword}
+                  confirmPassword={confirmPassword}
+                  onPasswordChange={setNewPassword}
+                  onConfirmPasswordChange={setConfirmPassword}
+                  passwordPlaceholder="Choose a strong password"
+                  confirmPlaceholder="Re-enter password"
+                />
                 <div className="flex gap-2">
                   <Button type="submit" disabled={busy !== null} className="flex-1">
                     {busy === "verify-otp" ? "Updating..." : "Update Password"}
@@ -1259,7 +1795,12 @@ export function StudentDashboard() {
             )}
           </Card>
         </div>
+
+        <MfaSecurityCard />
+        </div>
       )}
+
+      {tab === "ats" && <ResumeAtsAnalyzerCard hasPrimaryResume={hasResume} drives={radar} />}
     </WorkspaceLayout>
   );
 }

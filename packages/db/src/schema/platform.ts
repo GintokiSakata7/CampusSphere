@@ -107,8 +107,48 @@ export const tenantSettings = pgTable("tenant_settings", {
   }),
   showIneligibleDrives: boolean("show_ineligible_drives").notNull().default(true),
   aiEnabled: boolean("ai_enabled").notNull().default(false),
+  retentionPolicy: jsonb("retention_policy")
+    .$type<{
+      graduate_retention_years: 3 | 5;
+      auto_anonymize: boolean;
+      last_executed_at: string | null;
+    }>()
+    .notNull()
+    .default({
+      graduate_retention_years: 5,
+      auto_anonymize: false,
+      last_executed_at: null,
+    }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const userMfaSecrets = pgTable("user_mfa_secrets", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  encryptedSecret: text("encrypted_secret").notNull(),
+  backupCodeHashes: jsonb("backup_code_hashes").$type<string[]>().notNull().default([]),
+  verifiedAt: timestamp("verified_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const mfaChallenges = pgTable(
+  "mfa_challenges",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull().unique(),
+    portal: varchar("portal", { length: 20 }).notNull(),
+    tenantSlug: varchar("tenant_slug", { length: 80 }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_mfa_challenges_user_expires").on(t.userId, t.expiresAt)]
+);
 
 export const tenantMemberships = pgTable(
   "tenant_memberships",

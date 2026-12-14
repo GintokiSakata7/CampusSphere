@@ -31,6 +31,8 @@ import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { isStudentInCoordinatorScopes, requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
+import { recordTenantAudit } from "../audit/service.js";
+import { buildInstitutionalSummaryPdf } from "../reports/pdf.js";
 
 export const dashboardsRouter = new Hono<AppEnv>();
 
@@ -148,6 +150,123 @@ dashboardsRouter.get("/tpo", requirePermission("students:read_all"), async (c) =
   return c.json({ data });
 });
 
+dashboardsRouter.get("/tpo/report.pdf", requirePermission("reports:export_all"), async (c) => {
+  const actor = c.get("actor")!;
+  const db = c.get("db");
+  const nowIso = new Date().toISOString();
+
+  const reportInput = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
+    if (!tenant) return null;
+
+    const deptRows = await tx
+      .select({ id: departments.id, code: departments.code, name: departments.name })
+      .from(departments)
+      .where(eq(departments.tenantId, actor.tenantId!))
+      .orderBy(asc(departments.code));
+
+    const stuRows = await tx
+      .select({
+        id: studentProfiles.id,
+        departmentId: studentProfiles.departmentId,
+        placementStatus: studentProfiles.placementStatus,
+      })
+      .from(studentProfiles)
+      .where(eq(studentProfiles.tenantId, actor.tenantId!));
+
+    const offerRows = await tx
+      .select({
+        id: offers.id,
+        studentId: offers.studentId,
+        driveId: offers.driveId,
+        status: offers.status,
+      })
+      .from(offers)
+      .where(eq(offers.tenantId, actor.tenantId!));
+
+    const appRows = await tx
+      .select({ id: applications.id, driveId: applications.driveId })
+      .from(applications)
+      .where(eq(applications.tenantId, actor.tenantId!));
+
+    const driveRows = await tx
+      .select({
+        id: drives.id,
+        title: drives.title,
+        jobType: drives.jobType,
+        status: drives.status,
+        companyName: companies.name,
+      })
+      .from(drives)
+      .innerJoin(companies, eq(drives.companyId, companies.id))
+      .where(eq(drives.tenantId, actor.tenantId!))
+      .orderBy(desc(drives.createdAt))
+      .limit(20);
+
+    const [batchCount] = await tx.select({ value: count() }).from(batches).where(eq(batches.tenantId, actor.tenantId!));
+    const [companyCount] = await tx.select({ value: count() }).from(companies).where(eq(companies.tenantId, actor.tenantId!));
+
+    const stuDeptMap = new Map(stuRows.map((s) => [s.id, s.departmentId]));
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "reports.institutional_pdf_exported",
+      resourceType: "tenant",
+      resourceId: actor.tenantId!,
+      requestId: c.get("requestId"),
+    });
+
+    return {
+      institutionName: tenant.name,
+      aisheCode: tenant.aisheCode,
+      officialDomain: tenant.officialDomain,
+      generatedAtIso: nowIso,
+      metrics: {
+        students: stuRows.length,
+        placedStudents: stuRows.filter((s) => s.placementStatus !== "unplaced").length,
+        departments: deptRows.length,
+        batches: batchCount?.value ?? 0,
+        companies: companyCount?.value ?? 0,
+        drives: driveRows.length,
+        openDrives: driveRows.filter((d) => d.status === "registration_open").length,
+        applicationsTotal: appRows.length,
+        offersReleased: offerRows.length,
+        offersAccepted: offerRows.filter((o) => o.status === "accepted").length,
+      },
+      departmentBreakdown: deptRows.map((d) => ({
+        code: d.code,
+        name: d.name,
+        students: stuRows.filter((s) => s.departmentId === d.id).length,
+        placed: stuRows.filter((s) => s.departmentId === d.id && s.placementStatus !== "unplaced").length,
+        offers: offerRows.filter((o) => stuDeptMap.get(o.studentId) === d.id).length,
+      })),
+      recentDrives: driveRows.map((d) => ({
+        companyName: d.companyName,
+        title: d.title,
+        jobType: d.jobType,
+        status: d.status,
+        applicants: appRows.filter((a) => a.driveId === d.id).length,
+        offers: offerRows.filter((o) => o.driveId === d.id).length,
+      })),
+    };
+  });
+
+  if (!reportInput) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Institution not found.");
+  }
+
+  const pdfBytes = await buildInstitutionalSummaryPdf(reportInput);
+  return new Response(new Uint8Array(pdfBytes), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Disposition": 'attachment; filename="campussphere-placement-summary.pdf"',
+      "Cache-Control": "no-store",
+    },
+  });
+});
+
 dashboardsRouter.get("/coordinator", requirePermission("students:read_scoped"), async (c) => {
   const actor = c.get("actor")!;
   if (actor.role !== "coordinator") {
@@ -252,6 +371,9 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       .select({
         drive: drives,
         companyName: companies.name,
+        companySector: companies.sector,
+        companyTier: companies.tier,
+        companyWebsite: companies.website,
         rules: driveEligibilityRules,
       })
       .from(drives)
@@ -331,6 +453,12 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       .where(eq(driveStages.tenantId, actor.tenantId!))
       .orderBy(asc(driveStages.sequenceOrder));
     const stageMap = new Map(stages.map((s) => [s.id, s]));
+    const stagesByDrive = new Map<string, Array<{ id: string; stage_name: string; sequence_order: number }>>();
+    for (const s of stages) {
+      const list = stagesByDrive.get(s.driveId) ?? [];
+      list.push({ id: s.id, stage_name: s.stageName, sequence_order: s.sequenceOrder });
+      stagesByDrive.set(s.driveId, list);
+    }
 
     const myOffers = await tx
       .select({
@@ -362,7 +490,7 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
     const cgpa = Number(profile.academics?.currentCgpa ?? 0);
     const backlogs = profile.academics?.activeBacklogs ?? 0;
 
-    const radar = activeDrives.map(({ drive, companyName, rules }) => {
+    const radar = activeDrives.map(({ drive, companyName, companySector, companyTier, companyWebsite, rules }) => {
       const ov = overrideMap.get(drive.id);
       const evalRes = evaluateStudentEligibility(
         {
@@ -398,11 +526,15 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
         drive_id: drive.id,
         title: drive.title,
         company_name: companyName,
+        company_sector: companySector,
+        company_tier: companyTier,
+        company_website: companyWebsite,
         job_type: drive.jobType,
         ctc_min: drive.ctcMin,
         ctc_max: drive.ctcMax,
         location: drive.location,
         work_mode: drive.workMode,
+        vacancy_count: drive.vacancyCount ?? null,
         jd_markdown: drive.jdMarkdown,
         required_skills: drive.requiredSkills,
         compensation_details: drive.compensationDetails,
@@ -410,7 +542,17 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
         drive_date: drive.driveDate,
         drive_status: drive.status,
         allow_withdrawal: drive.allowWithdrawal,
+        registration_start_at: drive.registrationStartAt,
         registration_end_at: drive.registrationEndAt,
+        eligibility_criteria: rules
+          ? {
+              min_cgpa: rules.minCgpa,
+              max_active_backlogs: rules.maxActiveBacklogs,
+              require_resume: rules.requireResume,
+              placed_student_policy: rules.placedStudentPolicy,
+            }
+          : null,
+        stages: stagesByDrive.get(drive.id) ?? [],
         form_schema: drive.formSchema ?? [],
         external_form_url: drive.externalFormUrl,
         google_form_url: formUrlMap.get(drive.id) ?? null,
@@ -431,6 +573,20 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       profile.student.customAttributes && typeof profile.student.customAttributes === "object"
         ? (profile.student.customAttributes as Record<string, unknown>)
         : {};
+    const photoFileId = typeof profileAttrs.photo_file_id === "string" ? profileAttrs.photo_file_id : null;
+    const completenessCheckpoints = [
+      Boolean(profile.student.rollNumber && !profile.student.rollNumber.startsWith("STU-")),
+      Boolean(profile.phone),
+      Boolean(profile.student.classSection),
+      Boolean(profile.academics?.tenthPct),
+      Boolean(profile.academics?.twelfthPct || profile.academics?.diplomaPct),
+      Boolean(profile.student.linkedinUrl || profile.student.githubUrl || profile.student.portfolioUrl),
+      Boolean(profile.student.primaryResumeFileId),
+      Boolean(photoFileId),
+    ];
+    const computedCompletenessPct = Math.round(
+      (completenessCheckpoints.filter(Boolean).length / completenessCheckpoints.length) * 100
+    );
 
     const tenantDepartments = await tx
       .select({ id: departments.id, code: departments.code, name: departments.name })
@@ -460,16 +616,19 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
         graduation_year: profile.graduationYear,
         placement_status: profile.student.placementStatus,
         primary_resume_file_id: profile.student.primaryResumeFileId,
-        photo_file_id: typeof profileAttrs.photo_file_id === "string" ? profileAttrs.photo_file_id : null,
+        photo_file_id: photoFileId,
         current_cgpa: profile.academics?.currentCgpa ?? "0.00",
         active_backlogs: profile.academics?.activeBacklogs ?? 0,
+        total_backlogs: profile.academics?.totalBacklogs ?? 0,
+        academic_status: profile.student.academicStatus,
+        participation_status: profile.student.participationStatus,
         tenth_pct: profile.academics?.tenthPct ?? null,
         twelfth_pct: profile.academics?.twelfthPct ?? null,
         diploma_pct: profile.academics?.diplomaPct ?? null,
         linkedin_url: profile.student.linkedinUrl ?? null,
         github_url: profile.student.githubUrl ?? null,
         portfolio_url: profile.student.portfolioUrl ?? null,
-        profile_completeness_pct: profile.student.profileCompletenessPct ?? 0,
+        profile_completeness_pct: computedCompletenessPct,
       },
       org_options: {
         departments: tenantDepartments,

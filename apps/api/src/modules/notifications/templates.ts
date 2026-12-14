@@ -350,3 +350,30 @@ export function buildStudentPasswordOtpEmail(input: {
   const text = `${input.collegeName} - CampusSphere Password OTP\n\nHello ${input.studentName},\n\nYour 6-digit OTP to change your password is: ${input.otp}\n\nThis OTP expires in 10 minutes.`;
   return { subject, html, text };
 }
+
+export function buildDriveDeadlineReminderEmail(input: {
+  collegeName: string;
+  studentName: string;
+  companyName: string;
+  driveTitle: string;
+  hoursRemaining: number;
+  deadlineText: string;
+  portalUrl: string;
+}) {
+  const subject = `Reminder (${input.hoursRemaining}h left): ${input.companyName} — ${input.driveTitle}`;
+  const content = renderInvitationShell({
+    eyebrow: `${input.collegeName} • Missed Drive Prevention`,
+    heading: `Registration closing soon for ${input.companyName}`,
+    badgeText: `T-${input.hoursRemaining}h Reminder`,
+    intro: `Hello ${input.studentName}, you are eligible for ${input.companyName} — ${input.driveTitle}, and registration closes in approximately ${input.hoursRemaining} hour(s). You have not submitted an application yet.`,
+    details: [
+      { label: "Company", value: input.companyName },
+      { label: "Role", value: input.driveTitle },
+      { label: "Registration Cutoff", value: input.deadlineText },
+    ],
+    ctaLabel: "Apply Before Deadline",
+    ctaUrl: input.portalUrl,
+    expiryNote: "Verify your primary PDF resume and submit before registration closes.",
+  });
+  return { subject, ...content };
+}

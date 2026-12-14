@@ -1,5 +1,6 @@
 import { emailLogs, type CampusBridgeDatabase } from "@campusbridge/db";
 import type { Bindings } from "../../env.js";
+import { enqueueBackgroundJob } from "../jobs/enqueue.js";
 
 export interface EmailSendResult {
   status: "sent" | "failed" | "skipped";
@@ -215,6 +216,7 @@ export async function sendTrackedEmail(
     subject: string;
     html: string;
     text: string;
+    disableRetryEnqueue?: boolean;
   }
 ): Promise<EmailSendResult> {
   const hasSmtp = Boolean(env.SMTP_HOST?.trim() && env.SMTP_USER?.trim() && env.SMTP_PASS?.trim());
@@ -282,6 +284,23 @@ export async function sendTrackedEmail(
         errorMessage: message,
       })
       .catch(() => undefined);
+
+    if (!params.disableRetryEnqueue) {
+      await enqueueBackgroundJob(db, env, {
+        tenantId: params.tenantId ?? null,
+        jobType: "email.retry",
+        payload: {
+          tenantId: params.tenantId ?? null,
+          to: params.to,
+          templateKey: params.templateKey,
+          subject: params.subject,
+          html: params.html,
+          text: params.text,
+        },
+        runAfter: new Date(Date.now() + 5 * 60 * 1000),
+      }).catch(() => undefined);
+    }
+
     return { status: "failed", provider, provider_message_id: null, error: message };
   }
 }

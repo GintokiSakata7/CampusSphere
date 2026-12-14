@@ -34,6 +34,7 @@ import { isStudentInCoordinatorScopes, requirePermission } from "../../middlewar
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
 import { evaluateDriveCohort } from "../drives/service.js";
+import { scheduleBackgroundDriveSheetRefresh } from "../integrations/sync-service.js";
 
 export const applicationsRouter = new Hono<AppEnv>();
 
@@ -258,6 +259,7 @@ applicationsRouter.post("/drives/:driveId/apply", requirePermission("application
     );
   }
 
+  scheduleBackgroundDriveSheetRefresh(c, driveId);
   return c.json({ data: result.application }, 201);
 });
 
@@ -314,6 +316,7 @@ applicationsRouter.post("/:id/confirm-external", requirePermission("applications
   if (result.error === "not_found") return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Application not found.");
   if (result.error === "forbidden") return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not your application.");
 
+  scheduleBackgroundDriveSheetRefresh(c, result.application.driveId);
   return c.json({ data: result.application });
 });
 
@@ -365,6 +368,7 @@ applicationsRouter.post("/:id/withdraw", requirePermission("applications:create_
     return jsonError(c, 409, API_ERROR_CODES.CONFLICT, "Withdrawal is closed for this drive.");
   }
 
+  scheduleBackgroundDriveSheetRefresh(c, result.application.driveId);
   return c.json({ data: result.application });
 });
 
@@ -702,6 +706,7 @@ applicationsRouter.post("/drives/:driveId/stages/advance", async (c) => {
     return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive stage or applications not found.");
   }
 
+  scheduleBackgroundDriveSheetRefresh(c, driveId);
   return c.json({ data: { updated_count: result.updated_count, status: result.next_status } });
 });
 
@@ -768,5 +773,6 @@ applicationsRouter.patch("/:applicationId", requirePermission("drives:manage"), 
     return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Application not found in this institution.");
   }
 
+  scheduleBackgroundDriveSheetRefresh(c, updated.driveId);
   return c.json({ data: updated });
 });

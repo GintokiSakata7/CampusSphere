@@ -5,38 +5,27 @@ import {
   recruiterDriveAssignments,
   recruiters,
   studentProfiles,
+  users,
   withTenantTx,
 } from "@campusbridge/db";
-import { ERROR_CODES, FileUploadIntentSchema } from "@campusbridge/shared";
-import { and, eq } from "drizzle-orm";
+import { ERROR_CODES, FileUploadIntentSchema, hasPermission } from "@campusbridge/shared";
+import { and, desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { isStudentInCoordinatorScopes } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
-import { S3StorageAdapter, matchesExpectedMagicBytes } from "./storage.js";
+import { enqueueBackgroundJob } from "../jobs/enqueue.js";
+import { runJobByIdInBackground } from "../jobs/worker.js";
+import { scanUploadedFileById } from "./scanner.js";
+import { createStorageFromEnv, matchesExpectedMagicBytes } from "./storage.js";
 
 export const filesRouter = new Hono<AppEnv>();
 
 filesRouter.use("/*", requireAuth);
 
 function getStorage(c: { env: AppEnv["Bindings"] }) {
-  const endpoint = c.env.S3_ENDPOINT ?? c.env.AWS_ENDPOINT_URL_S3;
-  const bucket = c.env.S3_BUCKET ?? "resumes";
-  const accessKeyId = c.env.S3_ACCESS_KEY_ID ?? c.env.AWS_ACCESS_KEY_ID;
-  const secretAccessKey = c.env.S3_SECRET_ACCESS_KEY ?? c.env.AWS_SECRET_ACCESS_KEY;
-  const region = c.env.S3_REGION ?? c.env.AWS_REGION ?? "ap-southeast-1";
-
-  if (!endpoint || !accessKeyId || !secretAccessKey) {
-    throw new Error("S3 object storage bindings (Neon Object Storage / R2) are not configured.");
-  }
-  return new S3StorageAdapter({
-    endpoint,
-    region,
-    bucket,
-    accessKeyId,
-    secretAccessKey,
-  });
+  return createStorageFromEnv(c.env);
 }
 
 filesRouter.post("/upload-url", async (c) => {
@@ -105,12 +94,103 @@ filesRouter.post("/:id/confirm", async (c) => {
   const [updated] = await withTenantTx(db, actor.tenantId!, (tx) =>
     tx
       .update(fileMetadata)
-      .set({ uploadStatus: "active" })
+      .set({ uploadStatus: "active", scanStatus: "pending" })
       .where(and(eq(fileMetadata.tenantId, actor.tenantId!), eq(fileMetadata.id, fileId)))
       .returning()
   );
 
+  const jobId = await enqueueBackgroundJob(db, c.env, {
+    tenantId: actor.tenantId!,
+    jobType: "file.scan",
+    idempotencyKey: `file.scan:${actor.tenantId!}:${fileId}:initial`,
+    payload: { tenantId: actor.tenantId!, fileId },
+  }).catch(() => null);
+
+  if (jobId) {
+    try {
+      c.executionCtx.waitUntil(
+        runJobByIdInBackground(c.env, jobId).catch((err) =>
+          console.warn("Async file scan failed", { fileId, err: String(err) })
+        )
+      );
+    } catch {
+      // Tests and non-Worker runtimes without ExecutionContext fall back to queue/cron execution.
+    }
+  }
+
   return c.json({ data: updated });
+});
+
+filesRouter.post("/:id/scan", async (c) => {
+  const actor = c.get("actor")!;
+  if (!actor.tenantId) {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Tenant context required.");
+  }
+  const fileId = c.req.param("id");
+  const db = c.get("db");
+
+  const [meta] = await withTenantTx(db, actor.tenantId, (tx) =>
+    tx
+      .select()
+      .from(fileMetadata)
+      .where(and(eq(fileMetadata.tenantId, actor.tenantId!), eq(fileMetadata.id, fileId)))
+      .limit(1)
+  );
+  if (!meta) {
+    return jsonError(c, 404, ERROR_CODES.NOT_FOUND, "File metadata not found.");
+  }
+  if (meta.ownerUserId !== actor.userId && !hasPermission(actor, "students:read_all")) {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Only the file owner or TPO can run a security scan.");
+  }
+
+  const outcome = await scanUploadedFileById(db, c.env, actor.tenantId, fileId);
+  const [updated] = await withTenantTx(db, actor.tenantId, (tx) =>
+    tx
+      .select()
+      .from(fileMetadata)
+      .where(and(eq(fileMetadata.tenantId, actor.tenantId!), eq(fileMetadata.id, fileId)))
+      .limit(1)
+  );
+  return c.json({ data: { file: updated, scan: outcome } });
+});
+
+filesRouter.get("/scans", async (c) => {
+  const actor = c.get("actor")!;
+  if (!actor.tenantId) {
+    return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Tenant context required.");
+  }
+  const canViewAll = hasPermission(actor, "students:read_all");
+  const db = c.get("db");
+
+  const rows = await withTenantTx(db, actor.tenantId, (tx) =>
+    tx
+      .select({
+        id: fileMetadata.id,
+        original_filename: fileMetadata.originalFilename,
+        category: fileMetadata.category,
+        mime_type: fileMetadata.mimeType,
+        size_bytes: fileMetadata.sizeBytes,
+        upload_status: fileMetadata.uploadStatus,
+        scan_status: fileMetadata.scanStatus,
+        scan_provider: fileMetadata.scanProvider,
+        scan_summary: fileMetadata.scanSummary,
+        scanned_at: fileMetadata.scannedAt,
+        created_at: fileMetadata.createdAt,
+        owner_name: users.fullName,
+        owner_email: users.email,
+      })
+      .from(fileMetadata)
+      .innerJoin(users, eq(fileMetadata.ownerUserId, users.id))
+      .where(
+        canViewAll
+          ? eq(fileMetadata.tenantId, actor.tenantId!)
+          : and(eq(fileMetadata.tenantId, actor.tenantId!), eq(fileMetadata.ownerUserId, actor.userId))
+      )
+      .orderBy(desc(fileMetadata.createdAt))
+      .limit(50)
+  );
+
+  return c.json({ data: rows });
 });
 
 filesRouter.get("/:id/download-url", async (c) => {
@@ -127,6 +207,13 @@ filesRouter.get("/:id/download-url", async (c) => {
 
     if (!meta || meta.uploadStatus !== "active") {
       return { status: "not_found" as const };
+    }
+
+    if (meta.scanStatus === "flagged") {
+      return {
+        status: "forbidden" as const,
+        reason: meta.scanSummary || "File blocked by security malware scan.",
+      };
     }
 
     if (actor.role === "student" && meta.ownerUserId !== actor.userId) {

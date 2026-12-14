@@ -1,6 +1,8 @@
+import { ArrowLeft, CheckCircle2, ExternalLink } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext.js";
+import type { DriveFormField } from "../../components/DriveFormFieldBuilder.js";
 import {
   Alert,
   Badge,
@@ -12,12 +14,13 @@ import {
   PageHeader,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
-import type { DriveFormField } from "../../components/DriveFormFieldBuilder.js";
 import { AuthLayout } from "../../layouts/AuthLayout.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
-import { formatDateTime, formatInr, formatLabel } from "../../lib/format.js";
+import { formatCtcRange, formatDateTime, formatInr, formatLabel } from "../../lib/format.js";
 import { openStudentAsset, uploadStudentAsset, uploadStudentDriveAttachment } from "../../lib/student-files.js";
+import { TPO_NAV } from "../tpo/TpoDashboard.js";
+import { buildStudentNavItems } from "./student-nav.js";
 
 interface RegistrationFormResponse {
   drive: {
@@ -126,6 +129,10 @@ export function DriveRegistrationPage() {
   async function handleSubmitApply(e: FormEvent) {
     e.preventDefault();
     if (busy || !driveId || !data) return;
+    if (phoneDraft.trim().length < 8) {
+      showError(null, "Please enter a valid contact phone number (at least 8 digits) before submitting.");
+      return;
+    }
     const missingChoices = data.drive.form_schema.filter((f) => {
       if (!f.required) return false;
       if (f.type === "checkbox" && (f.options?.length ?? 0) > 1) {
@@ -142,13 +149,13 @@ export function DriveRegistrationPage() {
       await apiRequest(`/api/v1/applications/drives/${driveId}/apply`, {
         method: "POST",
         body: JSON.stringify({
-          ...(phoneDraft.trim().length >= 8 ? { phone: phoneDraft.trim() } : {}),
+          phone: phoneDraft.trim(),
           custom_answers: answers,
           external_confirmed: externalConfirmed,
           external_confirmation_ref: externalRef.trim() || undefined,
         }),
       });
-      showNotice("Registration submitted! Your institutional profile and answers have been recorded.");
+      showNotice("Application submitted! Your verified profile and responses have been recorded.");
       load();
     } catch (err) {
       showError(err, "Failed to submit registration.");
@@ -205,13 +212,37 @@ export function DriveRegistrationPage() {
     }
   }
 
-  const navHome = session.role === "student" ? "/student" : "/tpo/drives";
+  const navItems = session.role === "student" ? buildStudentNavItems() : TPO_NAV;
+  const backPath = session.role === "student" ? "/student/drives" : "/tpo/drives";
+  const ctcDisplay = data ? formatCtcRange(data.drive.ctc_min, data.drive.ctc_max) : null;
+  const missingResumeOnly = Boolean(
+    data?.eligibility &&
+      !data.eligibility.is_eligible &&
+      !data.eligibility.overridden &&
+      data.eligibility.unmet_reasons.length === 1 &&
+      data.eligibility.unmet_reasons[0]!.toLowerCase().includes("resume")
+  );
 
   return (
-    <WorkspaceLayout navItems={[{ label: "Back to Portal", to: navHome }]}>
+    <WorkspaceLayout navItems={navItems}>
       <PageHeader
-        title={data ? `${data.drive.company_name} — ${data.drive.title}` : "Drive Registration Form"}
-        description="Verified college records are attached automatically — complete only drive-specific questions below."
+        title={data ? `${data.drive.company_name} — ${data.drive.title}` : "Drive Registration"}
+        description="Review your verified academic profile, confirm attached documents, and submit your application."
+        actions={
+          <>
+            {data && (
+              <Badge tone={data.drive.status === "registration_open" ? "success" : "warn"}>
+                {formatLabel(data.drive.status)}
+              </Badge>
+            )}
+            <Link to={backPath}>
+              <Button type="button" variant="secondary">
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Drives
+              </Button>
+            </Link>
+          </>
+        }
       />
 
       <FeedbackBanners error={error} notice={notice} />
@@ -225,69 +256,116 @@ export function DriveRegistrationPage() {
           </Alert>
         </Card>
       ) : (
-        <div className="space-y-6 max-w-3xl">
-          <Card className="p-5 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm text-slate-600">
-                {formatLabel(data.drive.job_type)} &bull; {formatLabel(data.drive.work_mode)}
-                {data.drive.location ? ` • ${data.drive.location}` : ""}
-                {data.drive.ctc_max ? ` • CTC ${formatInr(data.drive.ctc_max)}` : ""}
-                {data.drive.stipend_monthly ? ` • Stipend ${formatInr(data.drive.stipend_monthly)}/mo` : ""}
+        <div className="space-y-6 max-w-4xl">
+          {/* Drive Overview Strip */}
+          <Card className="p-5 space-y-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 rounded-md bg-slate-50 border border-slate-200/80 p-3.5 text-xs">
+              <div>
+                <div className="text-slate-500">Compensation</div>
+                <div className="font-semibold text-slate-900 mt-0.5">
+                  {ctcDisplay
+                    ? `CTC ${ctcDisplay}`
+                    : data.drive.stipend_monthly
+                      ? `Stipend ${formatInr(data.drive.stipend_monthly)}/mo`
+                      : "As per company"}
+                </div>
+                {ctcDisplay && data.drive.stipend_monthly && (
+                  <div className="text-slate-500 mt-0.5">Stipend {formatInr(data.drive.stipend_monthly)}/mo</div>
+                )}
               </div>
-              <Badge tone={data.drive.status === "registration_open" ? "success" : "warn"}>
-                {formatLabel(data.drive.status)}
-              </Badge>
+              <div>
+                <div className="text-slate-500">Role &amp; Location</div>
+                <div className="font-medium text-slate-900 mt-0.5">
+                  {formatLabel(data.drive.job_type)} &bull; {formatLabel(data.drive.work_mode)}
+                </div>
+                {data.drive.location && <div className="text-slate-500 mt-0.5">{data.drive.location}</div>}
+              </div>
+              <div>
+                <div className="text-slate-500">Participating Cohorts</div>
+                <div className="font-medium text-slate-900 mt-0.5">
+                  {data.drive.allowed_departments && data.drive.allowed_departments.length > 0
+                    ? data.drive.allowed_departments.map((d) => d.code).join(", ")
+                    : "All Departments"}
+                </div>
+                <div className="text-slate-500 mt-0.5">
+                  {data.drive.require_resume === false ? "Resume optional" : "PDF Resume required"}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Registration Deadline</div>
+                <div className="font-medium text-slate-900 mt-0.5">
+                  {data.drive.registration_end_at ? formatDateTime(data.drive.registration_end_at) : "Rolling / Open"}
+                </div>
+              </div>
             </div>
-            {data.drive.registration_end_at && (
-              <div className="text-xs text-slate-500">Closes {formatDateTime(data.drive.registration_end_at)}</div>
-            )}
-            {data.drive.jd_markdown && (
-              <div className="mt-2 pt-2 border-t border-slate-100 text-xs text-slate-700 whitespace-pre-wrap">
-                {data.drive.jd_markdown}
+
+            {(data.drive.jd_markdown || data.drive.compensation_details) && (
+              <div className="pt-1 space-y-2 text-xs text-slate-700">
+                {data.drive.compensation_details && (
+                  <div>
+                    <span className="font-semibold text-slate-900">Compensation &amp; Terms: </span>
+                    {data.drive.compensation_details}
+                  </div>
+                )}
+                {data.drive.jd_markdown && (
+                  <div className="whitespace-pre-wrap leading-relaxed">{data.drive.jd_markdown}</div>
+                )}
               </div>
             )}
           </Card>
 
+          {session.role === "tpo" && (
+            <Alert tone="info">
+              Previewing shareable registration form as TPO. Share link:{" "}
+              <span className="font-mono text-xs">{window.location.href}</span>
+            </Alert>
+          )}
+
           {data.prefill && (
-            <Card className="p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-900">1-Click Auto-Apply Profile &amp; Assets</h2>
-                <Badge tone="info">Synced with Drive Form Structure</Badge>
+            <Card className="p-5 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">Verified Student Profile &amp; Documents</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Attached automatically from your institutional record.
+                  </p>
+                </div>
+                <Badge tone="info">
+                  <CheckCircle2 className="w-3 h-3 mr-1" />
+                  Synced Profile
+                </Badge>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                <div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-100">
                   <div className="text-slate-500">Full Name</div>
-                  <div className="font-medium text-slate-900">{data.prefill.full_name}</div>
+                  <div className="font-medium text-slate-900 mt-0.5">{data.prefill.full_name}</div>
                 </div>
-                <div>
+                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-100">
                   <div className="text-slate-500">Roll Number</div>
-                  <div className="font-mono font-medium text-slate-900">{data.prefill.roll_number}</div>
+                  <div className="font-mono font-medium text-slate-900 mt-0.5">{data.prefill.roll_number}</div>
                 </div>
-                <div>
-                  <div className="text-slate-500">Email</div>
-                  <div className="font-medium text-slate-900 break-all">{data.prefill.email}</div>
+                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-100">
+                  <div className="text-slate-500">Institutional Email</div>
+                  <div className="font-medium text-slate-900 mt-0.5 break-all">{data.prefill.email}</div>
                 </div>
-                <div>
-                  <div className="text-slate-500">Current CGPA &amp; Backlogs</div>
-                  <div className="font-medium text-slate-900 tabular-nums">
+                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-100">
+                  <div className="text-slate-500">Verified Academics</div>
+                  <div className="font-semibold text-slate-900 mt-0.5 tabular-nums">
                     {data.prefill.current_cgpa} CGPA &bull; {data.prefill.active_backlogs} backlogs
                   </div>
                 </div>
-                <div className="col-span-2">
+                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-100 col-span-2">
                   <div className="text-slate-500">Department &amp; Batch</div>
-                  <div className="font-medium text-slate-900">
+                  <div className="font-medium text-slate-900 mt-0.5">
                     {data.prefill.department_name ?? data.prefill.department} &bull; {data.prefill.batch}
                   </div>
-                  {data.drive.allowed_departments && data.drive.allowed_departments.length > 0 && (
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      Participating Depts: {data.drive.allowed_departments.map((d) => d.code).join(", ")}
-                    </div>
-                  )}
                 </div>
                 <div className="col-span-2">
-                  <div className="text-slate-500 mb-1">Phone Number *</div>
+                  <FieldLabel htmlFor="apply-phone">Contact Phone Number *</FieldLabel>
                   {session.role === "student" && !data.existing_application ? (
                     <Input
+                      id="apply-phone"
                       type="tel"
                       required
                       minLength={8}
@@ -296,25 +374,31 @@ export function DriveRegistrationPage() {
                       placeholder="10-digit mobile number"
                     />
                   ) : (
-                    <div className="font-medium text-slate-900">{data.prefill.phone || "—"}</div>
+                    <div className="px-3 py-2 rounded-md bg-slate-50 border border-slate-200 text-sm font-medium text-slate-900">
+                      {data.prefill.phone || "—"}
+                    </div>
                   )}
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-100 text-xs">
-                <div className="p-3 rounded bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
-                  <div>
-                    <div className="font-medium text-slate-800">
-                      Resume (PDF){" "}
-                      <Badge tone={data.drive.require_resume === false ? "neutral" : "info"}>
-                        {data.drive.require_resume === false ? "Optional" : "Required"}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 text-xs">
+                <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-800">
+                      <span>Resume (PDF)</span>
+                      <Badge tone={data.drive.require_resume === false ? "neutral" : data.prefill.primary_resume_file_id ? "success" : "warn"}>
+                        {data.drive.require_resume === false
+                          ? "Optional"
+                          : data.prefill.primary_resume_file_id
+                            ? "Ready"
+                            : "Required"}
                       </Badge>
                     </div>
-                    <div className="text-slate-500 mt-0.5">
-                      {data.prefill.primary_resume_file_id ? "Verified PDF Ready" : "No PDF uploaded yet"}
+                    <div className="text-slate-500 mt-1">
+                      {data.prefill.primary_resume_file_id ? "Verified PDF attached" : "Upload your primary PDF resume"}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
                     {data.prefill.primary_resume_file_id && (
                       <button
                         type="button"
@@ -325,8 +409,8 @@ export function DriveRegistrationPage() {
                       </button>
                     )}
                     {session.role === "student" && !data.existing_application && (
-                      <label className="font-medium text-slate-900 hover:underline cursor-pointer">
-                        {busy === "upload-resume" ? "Uploading..." : data.prefill.primary_resume_file_id ? "Replace" : "Upload PDF"}
+                      <label className="px-2.5 py-1 rounded border border-slate-300 bg-white font-medium text-slate-900 hover:bg-slate-100 cursor-pointer">
+                        {busy === "upload-resume" ? "Uploading..." : data.prefill.primary_resume_file_id ? "Replace" : "Upload"}
                         <input
                           type="file"
                           accept="application/pdf"
@@ -342,28 +426,31 @@ export function DriveRegistrationPage() {
                   </div>
                 </div>
 
-                <div className="p-3 rounded bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
-                  <div>
-                    <div className="font-medium text-slate-800">
-                      Passport Photo (PNG/JPG) <Badge tone="info">Always Included</Badge>
+                <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-800">
+                      <span>Passport Photo (PNG/JPG)</span>
+                      <Badge tone={data.prefill.photo_file_id ? "success" : "info"}>
+                        {data.prefill.photo_file_id ? "Ready" : "Included"}
+                      </Badge>
                     </div>
-                    <div className="text-slate-500 mt-0.5">
-                      {data.prefill.photo_file_id ? "Photo Uploaded" : "Upload PNG/JPG headshot"}
+                    <div className="text-slate-500 mt-1">
+                      {data.prefill.photo_file_id ? "Headshot verified" : "Optional PNG/JPG headshot"}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
                     {data.prefill.photo_file_id && (
                       <button
                         type="button"
                         onClick={() => void openStudentAsset(data.prefill!.photo_file_id!).catch((err) => showError(err, "Unable to open photo."))}
                         className="font-medium text-blue-900 hover:underline cursor-pointer"
                       >
-                        View Photo
+                        View
                       </button>
                     )}
                     {session.role === "student" && !data.existing_application && (
-                      <label className="font-medium text-slate-900 hover:underline cursor-pointer">
-                        {busy === "upload-photo" ? "Uploading..." : data.prefill.photo_file_id ? "Replace" : "Upload Photo"}
+                      <label className="px-2.5 py-1 rounded border border-slate-300 bg-white font-medium text-slate-900 hover:bg-slate-100 cursor-pointer">
+                        {busy === "upload-photo" ? "Uploading..." : data.prefill.photo_file_id ? "Replace" : "Upload"}
                         <input
                           type="file"
                           accept="image/png,image/jpeg"
@@ -383,32 +470,11 @@ export function DriveRegistrationPage() {
           )}
 
           {data.eligibility && !data.eligibility.is_eligible && !data.existing_application && (
-            <Alert tone="danger">
-              You are not currently eligible for this drive: {data.eligibility.unmet_reasons.join(" • ")}
+            <Alert tone={missingResumeOnly ? "info" : "danger"}>
+              {missingResumeOnly
+                ? "Upload your PDF resume in the Document section above to unlock application submission."
+                : `You are not currently eligible for this drive: ${data.eligibility.unmet_reasons.join(" • ")}`}
             </Alert>
-          )}
-
-          {session.role === "tpo" && (
-            <Alert tone="info">
-              You are previewing this shareable student form as a TPO. Share link:{" "}
-              <span className="font-mono text-xs">{window.location.href}</span>
-            </Alert>
-          )}
-
-          {data.drive.google_form_url && (
-            <Card className="p-4 flex flex-wrap items-center justify-between gap-3 bg-slate-50 border-slate-200">
-              <div>
-                <div className="text-xs font-semibold text-slate-900">Prefer Manual Entry via Google Form?</div>
-                <div className="text-xs text-slate-600 mt-0.5">
-                  You can open the drive&apos;s Google Form to submit/update details manually, or use 1-Click Auto-Apply below with your saved CampusSphere profile.
-                </div>
-              </div>
-              <a href={data.drive.google_form_url} target="_blank" rel="noopener noreferrer">
-                <Button type="button" variant="secondary">
-                  Open Google Form &rarr;
-                </Button>
-              </a>
-            </Card>
           )}
 
           {data.existing_application ? (
@@ -513,11 +579,29 @@ export function DriveRegistrationPage() {
             session.role === "student" &&
             data.eligibility?.is_eligible &&
             data.drive.status === "registration_open" && (
-              <Card className="p-6">
-                <h2 className="text-base font-semibold text-slate-900 mb-1">Complete Drive Registration</h2>
-                <p className="text-xs text-slate-500 mb-4">
-                  Answer any company-specific questions below and confirm your submission in one place.
-                </p>
+              <Card className="p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      {data.drive.form_schema.length > 0 ? "Application Questions & Submission" : "Confirm & Submit Application"}
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {data.drive.form_schema.length > 0
+                        ? "Complete the company-specific fields below to submit your application."
+                        : "Your verified profile and documents above will be attached to this application."}
+                    </p>
+                  </div>
+                  {data.drive.google_form_url && (
+                    <a
+                      href={data.drive.google_form_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-900 hover:underline whitespace-nowrap"
+                    >
+                      Linked Google Form <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
 
                 <form onSubmit={handleSubmitApply} className="space-y-4">
                   {data.drive.form_schema.map((field) => {
@@ -746,9 +830,14 @@ export function DriveRegistrationPage() {
                     </div>
                   )}
 
-                  <Button type="submit" disabled={busy !== null}>
-                    {busy === "apply" ? "Auto-Applying..." : "1-Click Auto-Apply with CampusSphere Profile"}
-                  </Button>
+                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-slate-500">
+                      Submitting shares your verified CGPA, backlogs, and resume with the Placement Cell &amp; recruiter.
+                    </span>
+                    <Button type="submit" disabled={busy !== null}>
+                      {busy === "apply" ? "Submitting..." : "Submit Application"}
+                    </Button>
+                  </div>
                 </form>
               </Card>
             )

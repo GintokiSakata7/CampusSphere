@@ -3,6 +3,7 @@ import {
   AnnouncementCreateSchema,
   ApplicationUpdateSchema,
   AssignRecruiterDriveSchema,
+  AtsAnalyzeRequestSchema,
   CompanyUpdateSchema,
   ConfirmOffersSchema,
   CsvStudentImportSchema,
@@ -15,9 +16,14 @@ import {
   InviteRecruiterSchema,
   InviteStaffSchema,
   LoginSchema,
+  MfaCodeSchema,
+  MfaDisableSchema,
+  MfaVerifyLoginSchema,
   MockTestCreateSchema,
   OwnershipTransferAcceptSchema,
   OwnershipTransferInitiateSchema,
+  RetentionExecuteSchema,
+  RetentionPolicyUpdateSchema,
   StudentContactUpdateSchema,
   StudentCreateSchema,
   StudentOtpRequestSchema,
@@ -30,8 +36,18 @@ import {
 import { app } from "./app.js";
 import { generateInitialPassword, generateNumericOtp, hashPassword, verifyPassword } from "./lib/crypto.js";
 import { getPostgresErrorCode, isValidUuid } from "./lib/http.js";
+import {
+  buildOtpAuthUri,
+  generateMfaBackupCodes,
+  generateTotpCode,
+  generateTotpSecret,
+  normalizeAndHashBackupCode,
+  verifyTotpCode,
+} from "./lib/totp.js";
 import { isStudentInCoordinatorScopes } from "./middleware/rbac.js";
+import { inspectObjectBytesSafety } from "./modules/files/scanner.js";
 import { matchesExpectedMagicBytes } from "./modules/files/storage.js";
+import { buildDriveOutcomePdf, buildInstitutionalSummaryPdf } from "./modules/reports/pdf.js";
 import {
   buildDrivePublishedEmail,
   buildOfferReleasedEmail,
@@ -41,6 +57,7 @@ import {
   buildStudentInviteEmail,
   buildStudentPasswordOtpEmail,
 } from "./modules/notifications/templates.js";
+import { extractTextFromPdfBytes } from "./modules/students/pdf-text.js";
 import {
   encodeRfc2047Header,
   parseFromAddress,
@@ -599,5 +616,150 @@ describe("CampusBridge Permission Matrix, Auth & Scope Isolation", () => {
       otp: otpCode,
     });
     expect(otpMail.text).toContain(otpCode);
+  });
+
+  it("validates ATS analysis schemas, PDF text extraction, and student-only passport permission boundaries", () => {
+    expect(
+      AtsAnalyzeRequestSchema.safeParse({
+        source: "pasted_text",
+        resume_text: "B.Tech CSE resume with TypeScript, PostgreSQL, and React projects.",
+        drive_id: "11111111-1111-4111-8111-111111111111",
+      }).success
+    ).toBe(true);
+    expect(AtsAnalyzeRequestSchema.safeParse({ source: "unknown_source" }).success).toBe(false);
+
+    const samplePdf = `%PDF-1.4\n1 0 obj\n<< /Length 44 >>\nstream\nBT (Education: B.Tech CSE, TypeScript, SQL) Tj ET\nendstream\nendobj\n`;
+    const extracted = extractTextFromPdfBytes(new TextEncoder().encode(samplePdf));
+    expect(extracted).toContain("Education: B.Tech CSE, TypeScript, SQL");
+
+    expect(
+      hasPermission(
+        { userId: "s1", email: "s@c.edu", role: "student", tenantId: "t1", membershipId: "m1", isPrimaryOwner: false },
+        "students:passport_own"
+      )
+    ).toBe(true);
+    expect(
+      hasPermission(
+        { userId: "t1", email: "tpo@c.edu", role: "tpo", tenantId: "t1", membershipId: "m2", isPrimaryOwner: true },
+        "students:passport_own"
+      )
+    ).toBe(false);
+    expect(
+      hasPermission(
+        { userId: "r1", email: "hr@co.com", role: "recruiter", tenantId: "t1", membershipId: "m3", isPrimaryOwner: false },
+        "students:passport_own"
+      )
+    ).toBe(false);
+  });
+
+  it("enforces malware structural inspection, TOTP MFA verification, PDF report rendering, and retention validation", async () => {
+    // 1. Malware scanner (PD-02)
+    const cleanPdf = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n%%EOF\n");
+    expect(inspectObjectBytesSafety("application/pdf", cleanPdf).scan_status).toBe("clean");
+
+    const jsPdf = new TextEncoder().encode("%PDF-1.4\n/JavaScript (app.alert(1))\n%%EOF\n");
+    expect(inspectObjectBytesSafety("application/pdf", jsPdf).scan_status).toBe("flagged");
+
+    const mzSpoof = new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]);
+    expect(inspectObjectBytesSafety("application/pdf", mzSpoof).scan_status).toBe("flagged");
+
+    const cleanPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect(inspectObjectBytesSafety("image/png", cleanPng).scan_status).toBe("clean");
+
+    const polyglotPng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...new TextEncoder().encode("<script>alert(1)</script>"),
+    ]);
+    expect(inspectObjectBytesSafety("image/png", polyglotPng).scan_status).toBe("flagged");
+
+    // 2. TOTP MFA & backup codes
+    const secret = generateTotpSecret();
+    expect(secret.length).toBeGreaterThanOrEqual(24);
+    expect(buildOtpAuthUri({ accountEmail: "tpo@college.edu.in", secret })).toContain("otpauth://totp/");
+
+    const nowMs = Date.now();
+    const totp = await generateTotpCode(secret, nowMs);
+    expect(totp).toMatch(/^\d{6}$/);
+    expect(await verifyTotpCode(secret, totp, 1, nowMs)).toBe(true);
+    expect(await verifyTotpCode(secret, "000000", 0, nowMs + 60_000_000)).toBe(false);
+
+    const backups = await generateMfaBackupCodes(6);
+    expect(backups.codes).toHaveLength(6);
+    expect(await normalizeAndHashBackupCode(backups.codes[0]!)).toBe(backups.hashes[0]);
+
+    expect(MfaCodeSchema.safeParse({ code: "123456" }).success).toBe(true);
+    expect(MfaCodeSchema.safeParse({ code: "123" }).success).toBe(false);
+    expect(MfaVerifyLoginSchema.safeParse({ mfa_token: "a".repeat(32), code: "123456" }).success).toBe(true);
+    expect(MfaDisableSchema.safeParse({ current_password: "Password#2026", code: backups.codes[0]! }).success).toBe(true);
+
+    // 3. Server-side PDF reports (PD-03)
+    const summaryPdf = await buildInstitutionalSummaryPdf({
+      institutionName: "Alpha Tech — Campus",
+      aisheCode: "AISHE-100",
+      officialDomain: "alpha.edu.in",
+      generatedAtIso: "2026-12-14T18:00:00Z",
+      metrics: {
+        students: 120,
+        placedStudents: 84,
+        departments: 3,
+        batches: 2,
+        companies: 12,
+        drives: 15,
+        openDrives: 4,
+        applicationsTotal: 420,
+        offersReleased: 92,
+        offersAccepted: 84,
+      },
+      departmentBreakdown: [{ code: "CSE", name: "Computer Science", students: 60, placed: 50, offers: 55 }],
+      recentDrives: [{ companyName: "Acme", title: "SDE", jobType: "full_time", status: "in_progress", applicants: 40, offers: 8 }],
+    });
+    expect(new TextDecoder("latin1").decode(summaryPdf.subarray(0, 5))).toBe("%PDF-");
+
+    const drivePdf = await buildDriveOutcomePdf({
+      institutionName: "Alpha Tech",
+      companyName: "Acme",
+      driveTitle: "Backend Engineer",
+      status: "registration_open",
+      jobType: "full_time",
+      workMode: "onsite",
+      location: "Bengaluru",
+      ctcLabel: "₹12,00,000 — ₹16,00,000",
+      minCgpa: "7.50",
+      maxActiveBacklogs: 0,
+      scopeLabel: "Coordinator Assigned Scope",
+      generatedAtIso: "2026-12-14T18:00:00Z",
+      stageCounts: [{ stageName: "Application Verified", count: 1 }],
+      candidates: [
+        {
+          rollNumber: "23CS01",
+          fullName: "Asha Rao",
+          deptCode: "CSE",
+          batchLabel: "23-2027",
+          cgpa: "9.10",
+          stageName: "Application Verified",
+          status: "submitted",
+          offerStatus: "-",
+        },
+      ],
+    });
+    expect(new TextDecoder("latin1").decode(drivePdf.subarray(0, 5))).toBe("%PDF-");
+
+    // 4. Retention policy (PD-05) & protected endpoints
+    expect(RetentionPolicyUpdateSchema.safeParse({ graduate_retention_years: 3, auto_anonymize: true }).success).toBe(true);
+    expect(RetentionPolicyUpdateSchema.safeParse({ graduate_retention_years: 5, auto_anonymize: false }).success).toBe(true);
+    expect(RetentionPolicyUpdateSchema.safeParse({ graduate_retention_years: 2, auto_anonymize: false }).success).toBe(false);
+    expect(RetentionExecuteSchema.safeParse({ reason: "ok", dry_run: true }).success).toBe(false);
+    expect(RetentionExecuteSchema.safeParse({ reason: "Annual graduate purge", dry_run: true }).success).toBe(true);
+
+    for (const protectedPath of [
+      "/api/v1/dashboards/tpo/report.pdf",
+      "/api/v1/drives/00000000-0000-4000-8000-000000000001/report.pdf",
+      "/api/v1/auth/mfa/status",
+      "/api/v1/org/retention",
+      "/api/v1/files/scans",
+      "/api/v1/platform/operations",
+    ]) {
+      const r = await app.request(protectedPath, { method: "GET" }, { APP_ENV: "test" });
+      expect(r.status).toBe(401);
+    }
   });
 });

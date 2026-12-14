@@ -133,7 +133,7 @@ export function AppRoutes() {
         }
       />
       <Route
-        path="/student"
+        path="/student/*"
         element={
           <ProtectedRoute allowedRoles={["student"]}>
             <StudentDashboard />

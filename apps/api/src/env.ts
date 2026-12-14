@@ -26,5 +26,7 @@ export interface Bindings {
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
   EMAIL_REPLY_TO?: string;
+  VIRUSTOTAL_API_KEY?: string;
+  CLAMAV_SCAN_URL?: string;
   GROQ_API_KEY?: string;
 }

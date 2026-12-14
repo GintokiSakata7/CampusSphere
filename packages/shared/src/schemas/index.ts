@@ -549,3 +549,41 @@ export const DriveReconcileRequestSchema = z.object({
     .optional(),
   push_to_google_title: z.string().trim().min(1).max(160).optional(),
 });
+
+export const AtsAnalyzeRequestSchema = z.object({
+  source: z.enum(["primary_resume", "uploaded_pdf", "pasted_text"]).default("primary_resume"),
+  resume_text: z.string().trim().max(60000).optional(),
+  pdf_base64: z.string().max(8000000).optional(),
+  pdf_filename: z.string().trim().max(255).optional(),
+  drive_id: z.string().uuid().optional(),
+  target_role: z.string().trim().max(160).optional(),
+  job_description: z.string().trim().max(30000).optional(),
+  required_skills: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+});
+
+export const MfaCodeSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, "Enter a valid 6-digit authenticator code."),
+});
+
+export const MfaVerifyLoginSchema = z.object({
+  mfa_token: z.string().trim().min(16).max(256),
+  code: z.string().trim().min(6).max(20),
+});
+
+export const MfaDisableSchema = z.object({
+  current_password: z.string().min(8).max(128),
+  code: z.string().trim().min(6).max(20),
+});
+
+export const RetentionPolicyUpdateSchema = z.object({
+  graduate_retention_years: z.union([z.literal(3), z.literal(5)]),
+  auto_anonymize: z.boolean(),
+});
+
+export const RetentionExecuteSchema = z.object({
+  reason: z.string().trim().min(5, "Audit reason must be at least 5 characters.").max(500),
+  dry_run: z.boolean().default(false),
+});

@@ -14,6 +14,9 @@
   "dev": {
     "port": 8787,
     "local_protocol": "http"
+  },
+  "triggers": {
+    "crons": ["*/30 * * * *"]
   }
   // Add production resource bindings only after provisioning real resources:
   // `hyperdrive`: HYPERDRIVE -> Neon connection pool ID (PD-04 must be resolved).

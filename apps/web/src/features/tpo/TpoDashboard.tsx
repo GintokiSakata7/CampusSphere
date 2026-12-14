@@ -11,7 +11,7 @@ import {
   StatCard,
 } from "../../components/ui/primitives.js";
 import { WorkspaceLayout, type NavItem } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest } from "../../lib/api.js";
+import { apiRequest, downloadAuthenticatedBinary } from "../../lib/api.js";
 import { downloadCsv, formatDateTime, formatLabel } from "../../lib/format.js";
 
 export const TPO_NAV: NavItem[] = [
@@ -54,6 +54,7 @@ interface TpoDashboardData {
 export function TpoDashboard() {
   const [data, setData] = useState<TpoDashboardData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   useEffect(() => {
     apiRequest<{ data: TpoDashboardData }>("/api/v1/dashboards/tpo")
@@ -63,6 +64,19 @@ export function TpoDashboard() {
 
   const m = data?.metrics;
   const orgReady = (m?.departments ?? 0) > 0 && (m?.batches ?? 0) > 0;
+
+  async function handleExportPdf() {
+    if (exportingPdf) return;
+    setError(null);
+    setExportingPdf(true);
+    try {
+      await downloadAuthenticatedBinary("/api/v1/dashboards/tpo/report.pdf", "campussphere-placement-summary.pdf");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to download placement PDF report.");
+    } finally {
+      setExportingPdf(false);
+    }
+  }
 
   function handleExportSummary() {
     if (!data) return;
@@ -96,9 +110,14 @@ export function TpoDashboard() {
               <Badge tone="info">{data.tenant.status === "active" ? "Active Workspace" : formatLabel(data.tenant.onboardingStage)}</Badge>
             )}
             {data && (
-              <Button variant="secondary" onClick={handleExportSummary}>
-                Export Summary CSV
-              </Button>
+              <>
+                <Button variant="secondary" disabled={exportingPdf} onClick={handleExportPdf}>
+                  {exportingPdf ? "Generating PDF..." : "Download Summary PDF"}
+                </Button>
+                <Button variant="secondary" onClick={handleExportSummary}>
+                  Export Summary CSV
+                </Button>
+              </>
             )}
           </>
         }

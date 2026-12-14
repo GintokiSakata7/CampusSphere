@@ -1,5 +1,6 @@
 import { ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { MfaSecurityCard } from "../../components/MfaSecurityCard.js";
 import {
   Badge,
   Button,
@@ -55,9 +56,24 @@ interface OverviewResponse {
   };
 }
 
+interface OperationsData {
+  jobs: Array<{
+    id: string;
+    tenant_id: string | null;
+    job_type: string;
+    status: string;
+    attempts: number;
+    max_attempts: number;
+    last_error: string | null;
+    created_at: string;
+  }>;
+  scan_summary: Array<{ status: string; count: number }>;
+}
+
 export function SuperAdminDashboard() {
   const [overview, setOverview] = useState<OverviewResponse["data"] | null>(null);
-  const [tab, setTab] = useState<"requests" | "tenants" | "audit">("requests");
+  const [operations, setOperations] = useState<OperationsData | null>(null);
+  const [tab, setTab] = useState<"requests" | "tenants" | "operations" | "audit">("requests");
   const [rejectTarget, setRejectTarget] = useState<{ id: string; name: string } | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
@@ -66,6 +82,9 @@ export function SuperAdminDashboard() {
     apiRequest<OverviewResponse>("/api/v1/platform/overview")
       .then((res) => setOverview(res.data))
       .catch((err) => showError(err, "Failed to load platform overview."));
+    apiRequest<{ data: OperationsData }>("/api/v1/platform/operations")
+      .then((res) => setOperations(res.data))
+      .catch(() => undefined);
   }, [showError]);
 
   useEffect(() => {
@@ -176,6 +195,7 @@ export function SuperAdminDashboard() {
         items={[
           { id: "requests", label: "Registration Requests", count: requests.length },
           { id: "tenants", label: "Provisioned Colleges", count: tenants.length },
+          { id: "operations", label: "Operations & MFA", count: operations?.jobs.length ?? 0 },
           { id: "audit", label: "Platform Audit Log", count: auditLogs.length },
         ]}
       />
@@ -323,6 +343,70 @@ export function SuperAdminDashboard() {
             </div>
           )}
         </Card>
+      )}
+
+      {tab === "operations" && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card className="p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">Worker Cron &amp; Job Queue</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Triggers email retries, pending file security scans, drive reminders, and scheduled retention archival.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={async () => {
+                    setBusy("cron");
+                    try {
+                      const res = await apiRequest<{
+                        data: { reminders_enqueued: number; retention_enqueued: number; processed: number; completed: number };
+                      }>("/api/v1/platform/jobs/run-cron", { method: "POST" });
+                      showNotice(
+                        `Cron tick complete: ${res.data.reminders_enqueued} reminders, ${res.data.retention_enqueued} retention jobs, ${res.data.completed}/${res.data.processed} processed.`
+                      );
+                      load();
+                    } catch (err) {
+                      showError(err, "Failed to run cron tick.");
+                    } finally {
+                      setBusy(null);
+                    }
+                  }}
+                >
+                  {busy === "cron" ? "Running Cron..." : "Run Scheduled Cron Now"}
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(operations?.scan_summary ?? []).map((s) => (
+                  <Badge key={s.status} tone={s.status === "clean" ? "success" : s.status === "flagged" ? "danger" : "warn"}>
+                    Files {s.status}: {s.count}
+                  </Badge>
+                ))}
+              </div>
+              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                {(operations?.jobs ?? []).slice(0, 12).map((j) => (
+                  <div key={j.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-mono text-slate-900">{j.job_type}</div>
+                      <div className="text-slate-500">
+                        Attempt {j.attempts}/{j.max_attempts}
+                        {j.last_error ? ` • ${j.last_error}` : ""}
+                      </div>
+                    </div>
+                    <Badge tone={j.status === "completed" ? "success" : j.status === "dead_letter" || j.status === "failed" ? "danger" : "info"}>
+                      {j.status}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </Card>
+
+            <MfaSecurityCard />
+          </div>
+        </div>
       )}
 
       {tab === "audit" && (

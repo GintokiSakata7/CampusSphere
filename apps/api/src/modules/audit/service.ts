@@ -7,7 +7,7 @@ export async function recordTenantAudit(
   db: DbOrTx,
   params: {
     tenantId: string;
-    actor: ActorContext;
+    actor: ActorContext | null;
     action: string;
     resourceType: string;
     resourceId?: string;
@@ -19,8 +19,8 @@ export async function recordTenantAudit(
 ) {
   await db.insert(auditLogs).values({
     tenantId: params.tenantId,
-    actorUserId: params.actor.userId,
-    actorRole: params.actor.role,
+    actorUserId: params.actor?.userId ?? null,
+    actorRole: params.actor?.role ?? "system",
     action: params.action,
     resourceType: params.resourceType,
     resourceId: params.resourceId,

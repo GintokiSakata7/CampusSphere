@@ -11,6 +11,7 @@ import {
   driveStudentEligibility,
   drives,
   eligibilityOverrides,
+  offers,
   recruiterDriveAssignments,
   recruiters,
   studentAcademicRecords,
@@ -38,13 +39,14 @@ import { z } from "zod";
 import { resolveTenantAcademicYearId } from "../../lib/academic-year.js";
 import { jsonError } from "../../lib/http.js";
 import { requireAuth } from "../../middleware/auth.js";
-import { requirePermission } from "../../middleware/rbac.js";
+import { isStudentInCoordinatorScopes, requirePermission } from "../../middleware/rbac.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
 import { dispatchRecruiterInviteEmail, prepareRecruiterInvitation, resolveOrCreateCompany } from "../companies/service.js";
 import { ensureDriveGoogleForm } from "../integrations/form-generator.js";
 import { buildPublicAppUrl, sendTrackedEmail } from "../notifications/email.js";
 import { buildDrivePublishedEmail } from "../notifications/templates.js";
+import { buildDriveOutcomePdf } from "../reports/pdf.js";
 import { evaluateDriveCohort, materializeDriveEligibility } from "./service.js";
 
 const DEFAULT_STAGES = [
@@ -1510,4 +1512,128 @@ drivesRouter.get("/:id/registration-form", async (c) => {
     return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive registration form not found in this institution.");
   }
   return c.json({ data });
+});
+
+drivesRouter.get("/:id/report.pdf", async (c) => {
+  const actor = c.get("actor")!;
+  const canAll = hasPermission(actor, "reports:export_all");
+  const canScoped = hasPermission(actor, "reports:read_scoped");
+  if (!canAll && !canScoped) {
+    return jsonError(c, 403, API_ERROR_CODES.FORBIDDEN, "Not authorized to export drive PDF reports.");
+  }
+
+  const driveId = c.req.param("id");
+  const db = c.get("db");
+  const scopes = c.get("coordinatorScopes") ?? [];
+  const nowIso = new Date().toISOString();
+
+  const reportData = await withTenantTx(db, actor.tenantId!, async (tx) => {
+    const [tenant] = await tx.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
+    const [driveRow] = await tx
+      .select({
+        drive: drives,
+        companyName: companies.name,
+        rules: driveEligibilityRules,
+      })
+      .from(drives)
+      .innerJoin(companies, eq(drives.companyId, companies.id))
+      .leftJoin(driveEligibilityRules, eq(drives.id, driveEligibilityRules.driveId))
+      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+      .limit(1);
+
+    if (!driveRow) return null;
+
+    const stageRows = await tx
+      .select()
+      .from(driveStages)
+      .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId)))
+      .orderBy(asc(driveStages.sequenceOrder));
+    const stageNameById = new Map(stageRows.map((s) => [s.id, s.stageName]));
+
+    const appRows = await tx
+      .select({
+        app: applications,
+        student: studentProfiles,
+        fullName: users.fullName,
+        cgpa: studentAcademicRecords.currentCgpa,
+        deptCode: departments.code,
+        batchLabel: batches.label,
+      })
+      .from(applications)
+      .innerJoin(studentProfiles, eq(applications.studentId, studentProfiles.id))
+      .innerJoin(users, eq(studentProfiles.userId, users.id))
+      .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+      .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
+      .leftJoin(batches, eq(studentProfiles.batchId, batches.id))
+      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.driveId, driveId)))
+      .orderBy(asc(studentProfiles.rollNumber));
+
+    const visibleApps = canAll ? appRows : appRows.filter((row) => isStudentInCoordinatorScopes(row.student, scopes));
+
+    const offerRows = await tx
+      .select({ studentId: offers.studentId, status: offers.status })
+      .from(offers)
+      .where(and(eq(offers.tenantId, actor.tenantId!), eq(offers.driveId, driveId)));
+    const offerByStudent = new Map(offerRows.map((o) => [o.studentId, o.status]));
+
+    const ctcMin = driveRow.drive.ctcMin ? `Rs. ${Number(driveRow.drive.ctcMin).toLocaleString("en-IN")}` : "";
+    const ctcMax = driveRow.drive.ctcMax ? `Rs. ${Number(driveRow.drive.ctcMax).toLocaleString("en-IN")}` : "";
+    const ctcLabel =
+      ctcMin && ctcMax && ctcMin !== ctcMax
+        ? `${ctcMin} - ${ctcMax}`
+        : ctcMax || ctcMin || (driveRow.drive.stipendMonthly ? `Stipend Rs. ${driveRow.drive.stipendMonthly}/mo` : "Not specified");
+
+    await recordTenantAudit(tx, {
+      tenantId: actor.tenantId!,
+      actor,
+      action: "reports.drive_pdf_exported",
+      resourceType: "drive",
+      resourceId: driveId,
+      requestId: c.get("requestId"),
+    });
+
+    return {
+      institutionName: tenant?.name ?? "CampusSphere Institution",
+      companyName: driveRow.companyName,
+      driveTitle: driveRow.drive.title,
+      status: driveRow.drive.status,
+      jobType: driveRow.drive.jobType,
+      workMode: driveRow.drive.workMode,
+      location: driveRow.drive.location,
+      ctcLabel,
+      minCgpa: driveRow.rules?.minCgpa ?? null,
+      maxActiveBacklogs: driveRow.rules?.maxActiveBacklogs ?? null,
+      scopeLabel: canAll ? "Full Institution Cohort" : "Coordinator Assigned Scope",
+      generatedAtIso: nowIso,
+      stageCounts: stageRows.map((s) => ({
+        stageName: s.stageName,
+        count: visibleApps.filter((a) => a.app.currentStageId === s.id).length,
+      })),
+      candidates: visibleApps.map((a) => ({
+        rollNumber: a.student.rollNumber,
+        fullName: a.fullName,
+        deptCode: a.deptCode ?? "-",
+        batchLabel: a.batchLabel ?? "-",
+        cgpa: a.cgpa ?? "-",
+        stageName: (a.app.currentStageId && stageNameById.get(a.app.currentStageId)) || "Submitted",
+        status: a.app.status,
+        offerStatus: offerByStudent.get(a.student.id) ?? "-",
+      })),
+    };
+  });
+
+  if (!reportData) {
+    return jsonError(c, 404, API_ERROR_CODES.NOT_FOUND, "Drive not found.");
+  }
+
+  const pdfBytes = await buildDriveOutcomePdf(reportData);
+  const safeSlug = reportData.driveTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "drive";
+  return new Response(new Uint8Array(pdfBytes), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Disposition": `attachment; filename="campussphere-drive-${safeSlug}.pdf"`,
+      "Cache-Control": "no-store",
+    },
+  });
 });

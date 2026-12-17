@@ -395,7 +395,9 @@ export function DriveRegistrationPage() {
                       </Badge>
                     </div>
                     <div className="text-slate-500 mt-1">
-                      {data.prefill.primary_resume_file_id ? "Verified PDF attached" : "Upload your primary PDF resume"}
+                      {data.prefill.primary_resume_file_id
+                        ? "Stored in CampusSphere bucket"
+                        : "Upload your primary PDF resume to bucket"}
                     </div>
                   </div>
                   <div className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
@@ -435,7 +437,9 @@ export function DriveRegistrationPage() {
                       </Badge>
                     </div>
                     <div className="text-slate-500 mt-1">
-                      {data.prefill.photo_file_id ? "Headshot verified" : "Optional PNG/JPG headshot"}
+                      {data.prefill.photo_file_id
+                        ? "Stored in CampusSphere bucket"
+                        : "Upload PNG/JPG headshot to bucket"}
                     </div>
                   </div>
                   <div className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">

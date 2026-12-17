@@ -185,6 +185,7 @@ export async function ensureDriveGoogleForm(
       accessToken: prep.accessToken,
       title: `${prep.companyName} — ${prep.drive.title} (${prep.tenantName})`,
       description: descriptionParts.join("\n"),
+      campusApplyUrl: campusApplyUrl || undefined,
       allowedDepartments: prep.allowedDepartments,
       requireResume: prep.requireResume,
       customFields: prep.drive.formSchema ?? [],

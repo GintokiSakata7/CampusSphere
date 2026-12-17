@@ -11,6 +11,7 @@ import {
   drives,
   driveStages,
   eligibilityOverrides,
+  fileMetadata,
   googleFormResponseReceipts,
   googleOauthConnections,
   googleSyncLogs,
@@ -27,6 +28,10 @@ import type { Context } from "hono";
 import type { Bindings } from "../../env.js";
 import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
+import {
+  ingestGoogleDriveFilesToBucket,
+  type IngestedFormFileRecord,
+} from "./drive-file-ingest.js";
 import {
   addSpreadsheetTab,
   createAndPopulateSpreadsheet,
@@ -74,8 +79,9 @@ export async function syncFetchedGoogleFormResponsesTx(params: {
   link: typeof driveGoogleFormLinks.$inferSelect;
   responses: ParsedGoogleFormResponse[];
   actor: SyncActor;
+  ingestedFiles?: Map<string, Map<string, IngestedFormFileRecord>>;
 }): Promise<FormSyncStats> {
-  const { tx, tenantId, link, responses, actor } = params;
+  const { tx, tenantId, link, responses, actor, ingestedFiles } = params;
 
   const [driveRow] = await tx
     .select()
@@ -190,6 +196,52 @@ export async function syncFetchedGoogleFormResponsesTx(params: {
       if (v !== undefined) mappedAnswers[m.targetKey] = v;
     }
 
+    const respIngested = ingestedFiles?.get(resp.response_id);
+    const ingestedResume = respIngested?.get("resume_url");
+    const ingestedPhoto = respIngested?.get("photo_url");
+    if (respIngested) {
+      for (const [targetKey, rec] of respIngested.entries()) {
+        if (targetKey !== "resume_url" && targetKey !== "photo_url") {
+          mappedAnswers[targetKey] = `file:${rec.fileId}`;
+          mappedAnswers[`${targetKey}_source_url`] = rec.sourceUrl;
+        }
+      }
+      if (ingestedPhoto) {
+        mappedAnswers.photo_file_id = ingestedPhoto.fileId;
+      }
+    }
+
+    const persistIngestedFiles = async () => {
+      if (!respIngested || respIngested.size === 0) return;
+      for (const rec of respIngested.values()) {
+        await tx
+          .insert(fileMetadata)
+          .values({
+            id: rec.fileId,
+            tenantId,
+            ownerUserId: rec.ownerUserId,
+            category: rec.category,
+            r2ObjectKey: rec.r2ObjectKey,
+            originalFilename: rec.originalFilename,
+            mimeType: rec.mimeType,
+            sizeBytes: rec.sizeBytes,
+            uploadStatus: "active",
+            scanStatus: rec.scanOutcome.scan_status,
+            scanProvider: rec.scanOutcome.scan_provider,
+            scanSummary: rec.scanOutcome.scan_summary,
+            scannedAt: new Date(),
+          })
+          .onConflictDoNothing();
+      }
+      if (ingestedResume && !student.profile.primaryResumeFileId) {
+        await tx
+          .update(studentProfiles)
+          .set({ primaryResumeFileId: ingestedResume.fileId })
+          .where(and(eq(studentProfiles.tenantId, tenantId), eq(studentProfiles.id, student.profile.id)));
+        student.profile.primaryResumeFileId = ingestedResume.fileId;
+      }
+    };
+
     const [existingApp] = await tx
       .select()
       .from(applications)
@@ -206,9 +258,11 @@ export async function syncFetchedGoogleFormResponsesTx(params: {
     let responseProcessed = false;
 
     if (existingApp) {
+      await persistIngestedFiles();
       await tx
         .update(applications)
         .set({
+          resumeFileId: ingestedResume?.fileId ?? existingApp.resumeFileId,
           customAnswers: { ...existingApp.customAnswers, ...mappedAnswers },
           externalConfirmedAt: link.autoConfirmExternal ? new Date() : existingApp.externalConfirmedAt,
         })
@@ -239,7 +293,7 @@ export async function syncFetchedGoogleFormResponsesTx(params: {
           academicStatus: student.profile.academicStatus,
           participationStatus: student.profile.participationStatus,
           placementStatus: student.profile.placementStatus,
-          hasPrimaryResume: Boolean(student.profile.primaryResumeFileId),
+          hasPrimaryResume: Boolean(student.profile.primaryResumeFileId || ingestedResume),
         },
         ruleRow
           ? {
@@ -279,13 +333,14 @@ export async function syncFetchedGoogleFormResponsesTx(params: {
         continue;
       }
 
+      await persistIngestedFiles();
       const [createdApplication] = await tx
         .insert(applications)
         .values({
           tenantId,
           driveId: link.driveId,
           studentId: student.profile.id,
-          resumeFileId: student.profile.primaryResumeFileId,
+          resumeFileId: ingestedResume?.fileId ?? student.profile.primaryResumeFileId,
           status: "submitted",
           currentStageId: firstStage?.id ?? null,
           customAnswers: mappedAnswers,
@@ -697,11 +752,67 @@ export async function syncSingleGoogleFormLink(params: {
     link.lastSyncedAt ? new Date(link.lastSyncedAt.getTime() - 5 * 60 * 1000).toISOString() : null
   );
 
+  const roster = await tx
+    .select({
+      profile: studentProfiles,
+      email: users.email,
+    })
+    .from(studentProfiles)
+    .innerJoin(users, eq(studentProfiles.userId, users.id))
+    .where(eq(studentProfiles.tenantId, tenantId));
+
+  const existingApps = await tx
+    .select({
+      studentId: applications.studentId,
+      resumeFileId: applications.resumeFileId,
+      customAnswers: applications.customAnswers,
+    })
+    .from(applications)
+    .where(and(eq(applications.tenantId, tenantId), eq(applications.driveId, link.driveId)));
+
+  const existingReceipts = await tx
+    .select({
+      responseId: googleFormResponseReceipts.responseId,
+      processingStatus: googleFormResponseReceipts.processingStatus,
+      lastSubmittedAt: googleFormResponseReceipts.lastSubmittedAt,
+    })
+    .from(googleFormResponseReceipts)
+    .where(and(eq(googleFormResponseReceipts.tenantId, tenantId), eq(googleFormResponseReceipts.formLinkId, link.id)));
+
+  const receiptMap = new Map(existingReceipts.map((r) => [r.responseId, r]));
+  const alreadySettledIds = new Set<string>();
+  for (const resp of responses) {
+    const r = receiptMap.get(resp.response_id);
+    const subMs = Date.parse(resp.last_submitted_time);
+    if (
+      r &&
+      (r.processingStatus === "processed" || r.processingStatus === "skipped") &&
+      !Number.isNaN(subMs) &&
+      r.lastSubmittedAt.getTime() >= subMs
+    ) {
+      alreadySettledIds.add(resp.response_id);
+    }
+  }
+
+  const ingestedFiles = await ingestGoogleDriveFilesToBucket({
+    env,
+    tenantId,
+    link,
+    responses,
+    accessToken,
+    roster,
+    alreadyProcessedResponseIds: alreadySettledIds,
+    existingAppsByStudentId: new Map(
+      existingApps.map((a) => [a.studentId, { resumeFileId: a.resumeFileId, customAnswers: a.customAnswers }])
+    ),
+  });
+
   return syncFetchedGoogleFormResponsesTx({
     tx,
     tenantId,
     link,
     responses,
     actor,
+    ingestedFiles,
   });
 }

@@ -72,6 +72,30 @@ export class S3StorageAdapter {
     const buf = await res.arrayBuffer();
     return new Uint8Array(buf);
   }
+
+  async putObjectBytes(key: string, mimeType: string, bytes: Uint8Array): Promise<void> {
+    const bodyCopy = new Uint8Array(bytes.byteLength);
+    bodyCopy.set(bytes);
+    const res = await this.client.fetch(this.objectUrl(key), {
+      method: "PUT",
+      headers: {
+        "Content-Type": mimeType,
+        "Content-Length": String(bodyCopy.byteLength),
+      },
+      body: new Blob([bodyCopy], { type: mimeType }),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`Bucket upload failed (${res.status}): ${errText.slice(0, 160)}`);
+    }
+  }
+}
+
+export function isStorageConfigured(env: Bindings): boolean {
+  const endpoint = env.S3_ENDPOINT ?? env.AWS_ENDPOINT_URL_S3;
+  const accessKeyId = env.S3_ACCESS_KEY_ID ?? env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = env.S3_SECRET_ACCESS_KEY ?? env.AWS_SECRET_ACCESS_KEY;
+  return Boolean(endpoint && accessKeyId && secretAccessKey);
 }
 
 export function createStorageFromEnv(env: Bindings): S3StorageAdapter {

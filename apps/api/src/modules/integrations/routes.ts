@@ -43,6 +43,7 @@ import type { AppEnv } from "../../types.js";
 import { recordTenantAudit } from "../audit/service.js";
 import { combineSheetRows, reconcileDriveWithCompanySheet, type DriveReconcileCandidate, type RosterEnrichmentRecord } from "./combine.js";
 import { encryptTenantSecret, signOAuthState, verifyOAuthState } from "./crypto.js";
+import { ingestGoogleDriveFilesToBucket, type IngestedFormFileRecord } from "./drive-file-ingest.js";
 import { ensureDriveGoogleForm } from "./form-generator.js";
 import {
   GOOGLE_FORM_WRITE_SCOPE,
@@ -354,6 +355,8 @@ integrationsRouter.get("/drives/:driveId/form-responses", async (c) => {
         id: applications.id,
         studentId: applications.studentId,
         status: applications.status,
+        resumeFileId: applications.resumeFileId,
+        customAnswers: applications.customAnswers,
       })
       .from(applications)
       .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.driveId, driveId)));
@@ -397,6 +400,8 @@ integrationsRouter.get("/drives/:driveId/form-responses", async (c) => {
     phone: string;
     resume_url: string | null;
     photo_url: string | null;
+    resume_file_id: string | null;
+    photo_file_id: string | null;
     processing_status: string;
     unmet_reasons: string[];
     application_id: string | null;
@@ -430,6 +435,45 @@ integrationsRouter.get("/drives/:driveId/form-responses", async (c) => {
     }
 
     if (fetchedByLink.length > 0) {
+      const receiptByFormResp = new Map(prep.receipts.map((r) => [`${r.formLinkId}:${r.responseId}`, r]));
+      const existingAppsByStudentId = new Map(
+        prep.apps.map((a) => [a.studentId, { resumeFileId: a.resumeFileId, customAnswers: a.customAnswers }])
+      );
+      const ingestedByLinkId = new Map<string, Map<string, Map<string, IngestedFormFileRecord>>>();
+      for (const item of fetchedByLink) {
+        const alreadySettledIds = new Set<string>();
+        for (const resp of item.rawResponses) {
+          const r = receiptByFormResp.get(`${item.link.id}:${resp.response_id}`);
+          const subMs = Date.parse(resp.last_submitted_time);
+          if (
+            r &&
+            (r.processingStatus === "processed" || r.processingStatus === "skipped") &&
+            !Number.isNaN(subMs) &&
+            r.lastSubmittedAt.getTime() >= subMs
+          ) {
+            alreadySettledIds.add(resp.response_id);
+          }
+        }
+        try {
+          const ingested = await ingestGoogleDriveFilesToBucket({
+            env: c.env,
+            tenantId: actor.tenantId!,
+            link: item.link,
+            responses: item.rawResponses,
+            accessToken: prep.accessToken,
+            roster: prep.roster,
+            alreadyProcessedResponseIds: alreadySettledIds,
+            existingAppsByStudentId,
+          });
+          ingestedByLinkId.set(item.link.id, ingested);
+        } catch (err) {
+          console.warn("Non-blocking Drive-to-bucket ingestion error", {
+            linkId: item.link.id,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
       try {
         const syncedState = await withTenantTx(db, actor.tenantId!, async (tx) => {
           const aggregate = { total_fetched: 0, matched: 0, created: 0, updated_existing: 0, skipped: 0 };
@@ -440,6 +484,7 @@ integrationsRouter.get("/drives/:driveId/form-responses", async (c) => {
               link: item.link,
               responses: item.rawResponses,
               actor,
+              ingestedFiles: ingestedByLinkId.get(item.link.id),
             });
             aggregate.total_fetched += st.total_fetched;
             aggregate.matched += st.matched;
@@ -465,6 +510,8 @@ integrationsRouter.get("/drives/:driveId/form-responses", async (c) => {
               id: applications.id,
               studentId: applications.studentId,
               status: applications.status,
+              resumeFileId: applications.resumeFileId,
+              customAnswers: applications.customAnswers,
             })
             .from(applications)
             .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.driveId, driveId)));
@@ -555,6 +602,9 @@ integrationsRouter.get("/drives/:driveId/form-responses", async (c) => {
         unmetReasons = evalRes.unmetReasons;
       }
 
+      const targetKeyByQuestionId = new Map<string, string>(
+        link.questionMappings.map((m) => [m.questionId, m.targetKey])
+      );
       const labeledAnswers: Record<string, string> = {};
       let parsedRoll = "";
       let parsedName = "";
@@ -566,7 +616,11 @@ integrationsRouter.get("/drives/:driveId/form-responses", async (c) => {
 
       for (const [qId, val] of Object.entries(resp.answers_by_question_id)) {
         const label = titleByQuestionId.get(qId) ?? qId;
-        labeledAnswers[label] = val;
+        const targetKey = targetKeyByQuestionId.get(qId);
+        const storedCustomVal =
+          targetKey && matchedApp?.customAnswers ? matchedApp.customAnswers[targetKey] : undefined;
+        labeledAnswers[label] =
+          typeof storedCustomVal === "string" && storedCustomVal.startsWith("file:") ? storedCustomVal : val;
         if (!parsedRoll && /roll/i.test(label)) parsedRoll = val;
         else if (!parsedName && /\bfull name\b|\bname\b/i.test(label) && !/company/i.test(label)) parsedName = val;
         else if (!parsedDept && /dept|department|branch/i.test(label)) parsedDept = val;
@@ -575,6 +629,11 @@ integrationsRouter.get("/drives/:driveId/form-responses", async (c) => {
         else if (!parsedResumeUrl && /resume|cv/i.test(label)) parsedResumeUrl = val;
         else if (!parsedPhotoUrl && /photo|picture|image|avatar/i.test(label)) parsedPhotoUrl = val;
       }
+
+      const photoFileId =
+        matchedApp?.customAnswers && typeof matchedApp.customAnswers.photo_file_id === "string"
+          ? matchedApp.customAnswers.photo_file_id
+          : null;
 
       responses.push({
         response_id: resp.response_id,
@@ -592,6 +651,8 @@ integrationsRouter.get("/drives/:driveId/form-responses", async (c) => {
         phone: matchedStudent?.phone ?? (parsedPhone || ""),
         resume_url: parsedResumeUrl || null,
         photo_url: parsedPhotoUrl || null,
+        resume_file_id: matchedApp?.resumeFileId ?? matchedStudent?.profile.primaryResumeFileId ?? null,
+        photo_file_id: photoFileId,
         processing_status:
           receipt?.processingStatus ?? (matchedApp ? "processed" : matchedStudent ? "pending_sync" : "unmatched"),
         unmet_reasons: unmetReasons,

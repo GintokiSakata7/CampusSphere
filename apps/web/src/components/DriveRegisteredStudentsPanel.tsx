@@ -74,6 +74,8 @@ export interface GoogleFormResponseRow {
   phone?: string;
   resume_url?: string | null;
   photo_url?: string | null;
+  resume_file_id?: string | null;
+  photo_file_id?: string | null;
   processing_status: string;
   unmet_reasons?: string[];
   application_id: string | null;
@@ -874,7 +876,12 @@ export function DriveRegisteredStudentsPanel({
                 );
               })}
               {Object.keys(editAnswers)
-                .filter((k) => !(drive.formSchema ?? []).some((f) => f.key === k))
+                .filter(
+                  (k) =>
+                    k !== "photo_file_id" &&
+                    !k.endsWith("_source_url") &&
+                    !(drive.formSchema ?? []).some((f) => f.key === k)
+                )
                 .map((k) => (
                   <div key={k}>
                     <FieldLabel>{formatLabel(k)}</FieldLabel>
@@ -987,7 +994,10 @@ export function DriveRegisteredStudentsPanel({
                       <td className="px-3 py-3 text-xs text-slate-600 max-w-xs space-y-0.5">
                         {a.externalConfirmedAt && <Badge tone="success">Ext Confirmed</Badge>}
                         {a.customAnswers &&
-                          Object.entries(a.customAnswers).slice(0, 3).map(([k, v]) => {
+                          Object.entries(a.customAnswers)
+                            .filter(([k]) => k !== "photo_file_id" && !k.endsWith("_source_url"))
+                            .slice(0, 3)
+                            .map(([k, v]) => {
                             const strVal = String(v ?? "");
                             return (
                               <div key={k} className="truncate">
@@ -1029,7 +1039,7 @@ export function DriveRegisteredStudentsPanel({
                               onClick={() => onOpenResume(a.resumeFileId!)}
                               className="font-medium text-blue-900 hover:underline cursor-pointer"
                             >
-                              Resume PDF
+                              View Resume PDF
                             </button>
                           </div>
                         ) : typeof a.customAnswers?.resume_url === "string" && a.customAnswers.resume_url ? (
@@ -1053,7 +1063,7 @@ export function DriveRegisteredStudentsPanel({
                               onClick={() => onOpenResume(a.photoFileId!)}
                               className="font-medium text-emerald-800 hover:underline cursor-pointer"
                             >
-                              Photo
+                              View Photo
                             </button>
                           </div>
                         ) : typeof a.customAnswers?.photo_url === "string" && a.customAnswers.photo_url ? (
@@ -1150,20 +1160,53 @@ export function DriveRegisteredStudentsPanel({
                       </td>
                       <td className="px-3 py-2.5 text-xs text-slate-600 max-w-sm space-y-0.5">
                         <div className="flex flex-wrap gap-2">
+                          {r.resume_file_id ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenResume(r.resume_file_id!)}
+                              className="text-blue-900 underline font-medium cursor-pointer"
+                            >
+                              View Resume PDF
+                            </button>
+                          ) : null}
                           {r.resume_url && (
-                            <a href={r.resume_url} target="_blank" rel="noopener noreferrer" className="text-blue-900 underline font-medium">
-                              Resume URL
+                            <a href={r.resume_url} target="_blank" rel="noopener noreferrer" className="text-slate-600 underline">
+                              {r.resume_file_id ? "Drive Link" : "Resume URL"}
                             </a>
                           )}
+                          {r.photo_file_id ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenResume(r.photo_file_id!)}
+                              className="text-emerald-800 underline font-medium cursor-pointer"
+                            >
+                              View Photo
+                            </button>
+                          ) : null}
                           {r.photo_url && (
-                            <a href={r.photo_url} target="_blank" rel="noopener noreferrer" className="text-emerald-800 underline font-medium">
-                              Photo URL
+                            <a href={r.photo_url} target="_blank" rel="noopener noreferrer" className="text-slate-600 underline">
+                              {r.photo_file_id ? "Drive Photo" : "Photo URL"}
                             </a>
                           )}
                         </div>
                         {Object.entries(r.answers).map(([k, v]) => (
                           <div key={k} className="truncate">
-                            <span className="font-medium text-slate-700">{k}:</span> {v}
+                            <span className="font-medium text-slate-700">{k}:</span>{" "}
+                            {v.startsWith("file:") ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenResume(v.slice(5))}
+                                className="font-medium text-blue-900 hover:underline cursor-pointer"
+                              >
+                                View Bucket File
+                              </button>
+                            ) : /^https?:\/\//i.test(v) ? (
+                              <a href={v} target="_blank" rel="noopener noreferrer" className="font-medium text-blue-900 hover:underline">
+                                Open Link
+                              </a>
+                            ) : (
+                              v
+                            )}
                           </div>
                         ))}
                       </td>

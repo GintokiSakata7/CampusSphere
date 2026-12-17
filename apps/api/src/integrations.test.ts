@@ -4,6 +4,10 @@ import { app } from "./app.js";
 import { combineSheetRows, reconcileDriveWithCompanySheet } from "./modules/integrations/combine.js";
 import { decryptTenantSecret, encryptTenantSecret, signOAuthState, verifyOAuthState } from "./modules/integrations/crypto.js";
 import {
+  extractGoogleDriveFileId,
+  ingestGoogleDriveFilesToBucket,
+} from "./modules/integrations/drive-file-ingest.js";
+import {
   GOOGLE_FORM_WRITE_SCOPE,
   GOOGLE_INTEGRATION_SCOPES,
   createAndPopulateGoogleForm,
@@ -348,6 +352,8 @@ describe("Google integration security & sheet combiner", () => {
     ]);
     const resumeRequest = batchPayload.requests.find((r) => r.createItem?.item?.title?.includes("Resume / CV"));
     expect(resumeRequest?.createItem?.item?.questionItem?.question?.required).toBe(false);
+    const photoRequest = batchPayload.requests.find((r) => r.createItem?.item?.title?.includes("Passport Photo"));
+    expect(photoRequest?.createItem?.item?.questionItem?.question?.required).toBe(false);
 
     const radioRequest = batchPayload.requests.find(
       (r) => r.createItem?.item?.title === "Are you willing to relocate?"
@@ -441,5 +447,162 @@ describe("Google integration security & sheet combiner", () => {
 
     const unique2 = uniqueDriveTabName("Acme - SDE", ["Acme - SDE", "Acme - SDE (2)"]);
     expect(unique2).toBe("Acme - SDE (3)");
+  });
+
+  it("extracts Google Drive file IDs from Drive viewer, open, and download URLs", () => {
+    expect(extractGoogleDriveFileId("https://drive.google.com/file/d/1AbCDef234_xyz/view?usp=sharing")).toBe(
+      "1AbCDef234_xyz"
+    );
+    expect(extractGoogleDriveFileId("https://drive.google.com/open?id=1AbCDef234_xyz")).toBe("1AbCDef234_xyz");
+    expect(extractGoogleDriveFileId("https://drive.google.com/uc?export=download&id=1AbCDef234_xyz")).toBe(
+      "1AbCDef234_xyz"
+    );
+    expect(extractGoogleDriveFileId("https://example.com/not-a-drive-file.pdf")).toBeNull();
+  });
+
+  it("ingests valid Drive resumes & photos into S3 bucket and safely rejects invalid/HTML payloads", async () => {
+    const originalFetch = globalThis.fetch;
+    const s3Uploads: Array<{ url: string; contentType: string | null; byteLength: number }> = [];
+    const pdfBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF");
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const exeBytes = new TextEncoder().encode("MZ\x90\x00not-a-pdf");
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+
+      if (url.includes("files/drive-pdf-ok")) {
+        return new Response(pdfBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": 'attachment; filename="rishi-resume.pdf"',
+          },
+        });
+      }
+      if (url.includes("files/drive-png-ok")) {
+        return new Response(pngBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "image/png",
+            "Content-Disposition": 'attachment; filename="headshot.png"',
+          },
+        });
+      }
+      if (url.includes("files/drive-bad-exe")) {
+        return new Response(exeBytes, { status: 200 });
+      }
+      if (url.startsWith("https://storage.test.local/resumes/") && method === "PUT") {
+        const contentType =
+          init?.headers instanceof Headers
+            ? init.headers.get("content-type")
+            : input instanceof Request
+              ? input.headers.get("content-type")
+              : null;
+        const bodyBuf =
+          init?.body instanceof Blob
+            ? await init.body.arrayBuffer()
+            : input instanceof Request
+              ? await input.arrayBuffer()
+              : new ArrayBuffer(0);
+        s3Uploads.push({ url, contentType, byteLength: bodyBuf.byteLength });
+        return new Response(null, { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const tenantId = "11111111-1111-4111-8111-111111111111";
+    const userId = "22222222-2222-4222-8222-222222222222";
+    const studentProfileId = "33333333-3333-4333-8333-333333333333";
+
+    const fakeLink = {
+      id: "44444444-4444-4444-8444-444444444444",
+      tenantId,
+      driveId: "55555555-5555-4555-8555-555555555555",
+      formId: "form-1",
+      formTitle: "Acme Form",
+      responderUri: null,
+      identityQuestionId: "q-email",
+      matchKey: "email",
+      questionMappings: [
+        { questionId: "q-resume", targetKey: "resume_url", label: "Resume" },
+        { questionId: "q-photo", targetKey: "photo_url", label: "Photo" },
+        { questionId: "q-cert", targetKey: "portfolio_file", label: "Portfolio" },
+      ],
+      autoConfirmExternal: true,
+      syncStatus: "active",
+      lastSyncedAt: null,
+      lastSyncError: null,
+      createdByUserId: userId,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    try {
+      const envWithS3 = {
+        S3_ENDPOINT: "https://storage.test.local",
+        S3_REGION: "us-east-1",
+        S3_BUCKET: "resumes",
+        S3_ACCESS_KEY_ID: "AKIA_TEST",
+        S3_SECRET_ACCESS_KEY: "SECRET_TEST",
+      };
+
+      const ingested = await ingestGoogleDriveFilesToBucket({
+        env: envWithS3,
+        tenantId,
+        link: fakeLink,
+        accessToken: "mock-google-token",
+        roster: [
+          {
+            profile: {
+              id: studentProfileId,
+              userId,
+              rollNumber: "CS501",
+              primaryResumeFileId: null,
+            },
+            email: "student@college.edu",
+          },
+        ],
+        responses: [
+          {
+            response_id: "resp-ok",
+            respondent_email: "student@college.edu",
+            last_submitted_time: "2026-12-17T10:00:00.000Z",
+            answers_by_question_id: {
+              "q-email": "student@college.edu",
+              "q-resume": "https://drive.google.com/file/d/drive-pdf-ok/view",
+              "q-photo": "https://drive.google.com/open?id=drive-png-ok",
+              "q-cert": "https://drive.google.com/file/d/drive-bad-exe/view",
+            },
+          },
+        ],
+      });
+
+      const okMap = ingested.get("resp-ok");
+      expect(okMap?.size).toBe(2);
+      expect(okMap?.get("resume_url")?.mimeType).toBe("application/pdf");
+      expect(okMap?.get("resume_url")?.category).toBe("resume");
+      expect(okMap?.get("resume_url")?.r2ObjectKey).toContain(`tenants/${tenantId}/resume/${userId}/`);
+      expect(okMap?.get("photo_url")?.mimeType).toBe("image/png");
+      expect(okMap?.get("photo_url")?.category).toBe("photo");
+      expect(okMap?.get("portfolio_file")).toBeUndefined(); // MZ executable rejected safely
+
+      expect(s3Uploads).toHaveLength(2);
+      expect(s3Uploads[0]?.url).toContain(`/resumes/tenants/${tenantId}/resume/${userId}/`);
+      expect(s3Uploads[1]?.url).toContain(`/resumes/tenants/${tenantId}/photo/${userId}/`);
+
+      // Gracefully returns empty map when S3 config is absent
+      const skipped = await ingestGoogleDriveFilesToBucket({
+        env: {},
+        tenantId,
+        link: fakeLink,
+        accessToken: "mock-google-token",
+        roster: [],
+        responses: [],
+      });
+      expect(skipped.size).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

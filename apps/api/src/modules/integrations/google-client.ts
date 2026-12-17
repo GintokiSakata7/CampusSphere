@@ -334,6 +334,7 @@ export async function createAndPopulateGoogleForm(params: {
   accessToken: string;
   title: string;
   description: string;
+  campusApplyUrl?: string;
   allowedDepartments?: string[];
   requireResume?: boolean;
   customFields?: Array<{
@@ -381,6 +382,10 @@ export async function createAndPopulateGoogleForm(params: {
   const uniqueDepartments = Array.from(
     new Set((params.allowedDepartments ?? []).map((d) => d.trim()).filter(Boolean))
   );
+
+  const uploadLinkHint = params.campusApplyUrl
+    ? `Direct Bucket Upload (recommended): ${params.campusApplyUrl} — OR paste a shared Google Drive link below (synced into CampusSphere bucket). TPO may also toggle this question to File Upload in Google Form Editor.`
+    : "Upload files directly on CampusSphere OR paste a shared Google Drive link below (synced into CampusSphere bucket). TPO may also toggle this question to File Upload in Google Form Editor.";
 
   const fieldSpecs: FieldSpec[] = [
     {
@@ -438,17 +443,16 @@ export async function createAndPopulateGoogleForm(params: {
         params.requireResume === false
           ? "Resume / CV (Optional — Upload via CampusSphere link above or paste Drive PDF link)"
           : "Resume / CV (Upload via CampusSphere link above or paste Drive PDF link)",
-      description:
-        "Google Forms API blocks auto-creating native File Upload widgets; TPO can toggle this field to File Upload in Google Form Editor, or students can upload PDF directly on CampusSphere.",
-      required: params.requireResume !== false,
+      description: uploadLinkHint,
+      // Kept optional on Google Form text fallback so students uploading directly to CampusSphere's bucket are not blocked.
+      required: false,
       questionPayload: { textQuestion: { paragraph: false } },
     },
     {
       targetKey: "photo_url",
       title: "Passport Photo (Upload via CampusSphere link above or paste Drive Image link)",
-      description:
-        "Google Forms API blocks auto-creating native File Upload widgets; TPO can toggle this field to File Upload in Google Form Editor, or students can upload Photo directly on CampusSphere.",
-      required: true,
+      description: uploadLinkHint,
+      required: false,
       questionPayload: { textQuestion: { paragraph: false } },
     },
   ];
@@ -473,8 +477,7 @@ export async function createAndPopulateGoogleForm(params: {
       questionPayload = { dateQuestion: { includeYear: true } };
     } else if (field.type === "file") {
       itemTitle = `${label} (Upload via CampusSphere link above or paste Drive File link)`;
-      itemDescription =
-        "File upload question — students can upload directly on CampusSphere or TPO can toggle this field to File Upload in Google Form Editor.";
+      itemDescription = uploadLinkHint;
       questionPayload = { textQuestion: { paragraph: false } };
     } else if (field.type === "radio" && uniqueOptions.length > 0) {
       questionPayload = {
@@ -506,7 +509,7 @@ export async function createAndPopulateGoogleForm(params: {
       targetKey: key,
       title: itemTitle,
       description: itemDescription,
-      required: Boolean(field.required),
+      required: field.type === "file" ? false : Boolean(field.required),
       questionPayload,
     });
   }

@@ -30,14 +30,30 @@ If a requirement is ambiguous or conflicts with the baseline, do not silently gu
 
 ## 3. Architecture boundaries
 
-- Web: React + TypeScript + Vite, responsive SPA; browser route guards and UI state are advisory only.
-- API: one TypeScript Hono modular monolith on Cloudflare Workers, REST under `/api/v1`.
+- Web: React + TypeScript + Vite, responsive SPA on Cloudflare Pages with edge CDN and static asset caching; browser route guards and UI state are advisory only.
+- API: one stateless TypeScript Hono modular monolith on Cloudflare Workers, REST under `/api/v1`.
 - Shared contracts: `packages/shared`; use Zod schemas and typed DTOs across web/API.
-- Database: PostgreSQL 16+, Drizzle ORM/migrations; shared database/shared schema.
+- Database: Neon PostgreSQL 16+ with PgBouncer / Hyperdrive connection pooling, Drizzle ORM/migrations; shared database/shared schema.
+- Cache & rate limiting: Upstash Redis for tenant-scoped caching (dashboard summaries, published drives, college config, unread counts), request deduplication, and distributed API/auth rate limiting. Always include `tenant_id` in cache keys, set explicit TTLs, and invalidate on relevant mutations.
 - Tenant security: authenticated membership resolution, explicit `tenant_id` service predicates, transaction-scoped RLS context, `FORCE ROW LEVEL SECURITY`, and composite `(tenant_id, id)` foreign keys.
-- Files: private Cloudflare R2; PostgreSQL stores metadata only; issue short-lived URLs after server-side authorization.
-- Async work: queue email, imports and third-party sync work. External-provider failures must not roll back core business mutations.
-- Avoid premature microservices, duplicate state stores, direct browser-to-database access and unreviewed cross-domain imports.
+- Files: private Cloudflare R2 (via S3-compatible/R2 adapter); PostgreSQL stores metadata only; enforce file-size limits, async malware scanning, and short-lived signed URLs after server-side authorization.
+- Async work: Cloudflare Queues for CSV imports, PDF generation, email reminders, Google Sheets sync, and bulk notifications. Keep Worker request handlers fast and stateless; external-provider failures must not roll back core business mutations.
+- Email & Auth: Resend via `EmailService` and existing auth sessions/RBAC via `AuthService`.
+- Avoid premature microservices, Kubernetes, sharding, load balancers, duplicate state stores, direct browser-to-database access and unreviewed cross-domain imports.
+
+### 3.1 Scalable SaaS Infrastructure & Provider Abstraction Rules
+
+Every service and feature must follow [`docs/architecture/infrastructure-and-scaling.md`](./docs/architecture/infrastructure-and-scaling.md) and [`docs/decisions/0004-scalable-saas-infrastructure-plan.md`](./docs/decisions/0004-scalable-saas-infrastructure-plan.md):
+
+- **Initial launch baseline:** 3 colleges, 2,000 students/college (6,000 total students) on Stage 1 free tiers (`Cloudflare Workers Free`, `Neon Free`, `Upstash Redis Free`, `Cloudflare R2 Free`, `Cloudflare Queues Free`).
+- **Build once, scale by upgrading plans:** Never couple domain/business logic directly to Neon, Upstash, R2, Cloudflare Queues, Resend, or auth internals. Always depend on provider-independent interfaces wired via environment variables and deployment bindings:
+  - `DatabaseService` → Neon PostgreSQL
+  - `CacheService` → Upstash Redis
+  - `StorageService` → Cloudflare R2
+  - `QueueService` → Cloudflare Queues
+  - `EmailService` → Resend
+  - `AuthService` → Existing auth provider
+- **Monitoring & plan-upgrade guardrails:** Respect warning thresholds (`70%` Neon compute/storage, Workers quota, Redis command usage; growing queue backlog; `>1%` API error rate; `>500 ms` API p95 latency) and **never automatically upgrade paid cloud plans without explicit approval**. Verify concurrency targets (`100`, `300`, `500`, `1,000` users) via realistic load tests before claiming higher capacity.
 
 ## 4. Mandatory authorization checklist for every endpoint/job
 

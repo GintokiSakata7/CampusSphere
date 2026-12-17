@@ -12,8 +12,8 @@ This repository is derived from **CampusBridge Product & Technical Blueprint v1.
 | 36–43: AI, Google integrations, notifications, files, reporting and audit | `docs/architecture/integrations.md`, `docs/architecture/files-notifications-audit.md` |
 | 44–45: authentication and authorization | `docs/architecture/authentication-and-authorization.md`, `docs/open-decisions.md` |
 | 46–48: database, ER diagrams and system architecture diagrams | `docs/architecture/database-and-rls.md`, `docs/architecture/overview.md` |
-| 49–51: backend, frontend and API architecture | `docs/architecture/overview.md`, `docs/architecture/api-conventions.md` |
-| 52–58: security, threat model, infrastructure, deployment, CI/CD, testing and NFRs | `docs/architecture/tenant-security.md`, `docs/engineering/` |
+| 49–51: backend, frontend and API architecture | `docs/architecture/overview.md`, `docs/architecture/api-conventions.md`, `docs/architecture/infrastructure-and-scaling.md` |
+| 52–58: security, threat model, infrastructure, deployment, CI/CD, testing and NFRs | `docs/architecture/tenant-security.md`, `docs/architecture/infrastructure-and-scaling.md`, `docs/decisions/0004-scalable-saas-infrastructure-plan.md`, `docs/engineering/` |
 | 59–62: user stories, acceptance criteria, UI inventory and workflows | `docs/product/workflows.md`, `docs/engineering/testing-strategy.md` |
 | 63–64: directory structure and milestone roadmap | Repository layout, `docs/product/milestones.md` |
 | 65–70: risks, open decisions, differentiation, future scope, glossary and final recommendations | `docs/open-decisions.md`, `docs/product/glossary.md`, `docs/product/vision-and-scope.md` |

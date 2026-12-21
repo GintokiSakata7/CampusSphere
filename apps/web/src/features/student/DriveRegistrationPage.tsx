@@ -11,6 +11,7 @@ import {
   FeedbackBanners,
   FieldLabel,
   Input,
+  LoadingCard,
   PageHeader,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
@@ -248,7 +249,7 @@ export function DriveRegistrationPage() {
       <FeedbackBanners error={error} notice={notice} />
 
       {loading && !data ? (
-        <Card className="p-8 text-center text-sm text-slate-500">Loading drive registration form...</Card>
+        <LoadingCard label="Loading drive registration form..." rows={4} />
       ) : !data ? (
         <Card className="p-6">
           <Alert tone="danger">

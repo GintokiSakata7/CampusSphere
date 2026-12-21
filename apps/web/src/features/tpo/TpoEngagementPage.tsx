@@ -8,6 +8,7 @@ import {
   FeedbackBanners,
   FieldLabel,
   Input,
+  LoadingCard,
   PageHeader,
   Tabs,
 } from "../../components/ui/primitives.js";
@@ -100,6 +101,7 @@ export function TpoEngagementPage() {
   const [tab, setTab] = useState<"mock-tests" | "announcements">("mock-tests");
   const [mockTests, setMockTests] = useState<MockTestRow[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementRow[]>([]);
+  const [loading, setLoading] = useState(true);
   const [departments, setDepartments] = useState<OrgOpt[]>([]);
   const [batches, setBatches] = useState<OrgOpt[]>([]);
   const [drives, setDrives] = useState<OrgOpt[]>([]);
@@ -137,6 +139,7 @@ export function TpoEngagementPage() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
+    setLoading(true);
     Promise.all([
       apiRequest<{ data: MockTestRow[] }>("/api/v1/mock-tests"),
       apiRequest<{ data: AnnouncementRow[] }>("/api/v1/announcements"),
@@ -151,7 +154,8 @@ export function TpoEngagementPage() {
         setBatches(b.data);
         setDrives(dr.data);
       })
-      .catch((err) => showError(err, "Failed to load mock tests & announcements."));
+      .catch((err) => showError(err, "Failed to load mock tests & announcements."))
+      .finally(() => setLoading(false));
   }, [showError]);
 
   useEffect(() => {
@@ -484,7 +488,11 @@ export function TpoEngagementPage() {
             <div className="px-4 py-3 border-b border-slate-200">
               <h2 className="text-sm font-semibold text-slate-900">Published &amp; Draft Mock Tests ({mockTests.length})</h2>
             </div>
-            {mockTests.length === 0 ? (
+            {loading && mockTests.length === 0 ? (
+              <div className="p-4">
+                <LoadingCard label="Loading mock tests..." rows={3} />
+              </div>
+            ) : mockTests.length === 0 ? (
               <EmptyState title="No mock tests created yet" description="Create your first aptitude or technical mock test on the left." />
             ) : (
               <div className="divide-y divide-slate-100">
@@ -750,7 +758,7 @@ export function TpoEngagementPage() {
                         ) : (
                           <div className="divide-y divide-slate-200 max-h-40 overflow-y-auto">
                             {telemetryDetail.readers.map((r) => (
-                              <div key={r.user_id} className="py-1 flex items-center justify-between gap-2">
+                              <div key={r.user_id} className="py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 sm:gap-2">
                                 <span>
                                   {r.roll_number ? `${r.roll_number} — ` : ""}
                                   {r.full_name} ({r.email})

@@ -1,3 +1,4 @@
+import { ArrowLeft, MoreHorizontal, Pencil, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -16,6 +17,7 @@ import {
 } from "../../components/DriveRegisteredStudentsPanel.js";
 import { DriveSchedulePanel, type ScheduleItem } from "../../components/DriveSchedulePanel.js";
 import {
+  ActionMenu,
   Badge,
   Button,
   Card,
@@ -23,7 +25,9 @@ import {
   FeedbackBanners,
   FieldLabel,
   Input,
+  LoadingCard,
   PageHeader,
+  SlideOverDrawer,
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
@@ -121,6 +125,8 @@ export function DrivesPage() {
   const [recruiters, setRecruiters] = useState<SimpleOpt[]>([]);
 
   const [tab, setTab] = useState<"list" | "create">("list");
+  const [loading, setLoading] = useState(true);
+  const [loadingDrive, setLoadingDrive] = useState(false);
   const [driveTab, setDriveTab] = useState<"students" | "overview" | "forms-sheets" | "schedule">("students");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [driveSearch, setDriveSearch] = useState("");
@@ -164,6 +170,7 @@ export function DrivesPage() {
   const [createHrDesignation, setCreateHrDesignation] = useState("");
   const [createRequireResume, setCreateRequireResume] = useState(true);
   const [createFormFields, setCreateFormFields] = useState<DriveFormFieldDraft[]>([]);
+  const [showStandardFormFields, setShowStandardFormFields] = useState(false);
 
   const createHrEmailCheck = useEmailAvailability(createHrEmail, tab === "create" && createRecMode === "invite");
   const overviewHrEmailCheck = useEmailAvailability(
@@ -234,6 +241,8 @@ export function DrivesPage() {
     } catch (err) {
       showError(err, "Failed to load drives.");
       return [];
+    } finally {
+      setLoading(false);
     }
   }, [showError]);
 
@@ -378,6 +387,7 @@ export function DrivesPage() {
     setNotRegistered([]);
     setIneligibleStudents([]);
     setSchedules([]);
+    setLoadingDrive(true);
     try {
       const [appRes, schedRes] = await Promise.all([
         apiRequest<{
@@ -397,6 +407,8 @@ export function DrivesPage() {
       setSchedules(schedRes.data);
     } catch {
       // ignore if none
+    } finally {
+      setLoadingDrive(false);
     }
   }, [setSearchParams]);
 
@@ -1165,55 +1177,63 @@ export function DrivesPage() {
                 </label>
               </div>
 
-              {/* 4. Google Form & Student Website Registration Structure */}
-              <div className="p-4 rounded-md bg-slate-50 border border-slate-200 space-y-3">
+              {/* 4. Google Form & Student Registration Form */}
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="text-xs font-semibold uppercase tracking-wide text-slate-600">
-                      4. Google Form &amp; Student Form Structure
+                    <div className="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                      4. Student Registration Form
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      This structure auto-generates the drive&apos;s Google Form AND powers the student-facing CampusSphere form.
+                      Automatically creates both the CampusSphere form and a shareable Google Form.
                     </p>
                   </div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() =>
-                      setCreateFormFields((prev) => [...prev, createEmptyFormFieldDraft(prev.length)])
-                    }
-                  >
-                    + Add Custom Question
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowStandardFormFields((v) => !v)}
+                      className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                    >
+                      {showStandardFormFields ? "Hide standard fields" : "View standard fields (8)"}
+                    </button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() =>
+                        setCreateFormFields((prev) => [...prev, createEmptyFormFieldDraft(prev.length)])
+                      }
+                    >
+                      + Add Custom Question
+                    </Button>
+                  </div>
                 </div>
 
-                <div className="p-3 rounded bg-white border border-slate-200 space-y-2">
-                  <div className="text-xs font-medium text-slate-800">Standard Fields Always Included:</div>
-                  <div className="flex flex-wrap gap-1.5 text-xs">
-                    <Badge tone="neutral">Full Name *</Badge>
-                    <Badge tone="neutral">Roll Number *</Badge>
-                    <Badge tone="neutral">Email *</Badge>
-                    <Badge tone="neutral">Phone Number *</Badge>
-                    <Badge tone="neutral">CGPA *</Badge>
-                    <Badge tone="neutral">Passport Photo *</Badge>
-                    <Badge tone="info">
-                      Department * (
-                      {selectedBranchIds.length > 0
-                        ? branches
-                            .filter((b) => selectedBranchIds.includes(b.id))
-                            .map((b) => b.code ?? b.name)
-                            .join(", ")
-                        : "All Participating Departments"}
-                      )
-                    </Badge>
-                    <Badge tone={createRequireResume ? "info" : "neutral"}>
-                      Resume ({createRequireResume ? "Required" : "Optional"})
-                    </Badge>
+                {showStandardFormFields && (
+                  <div className="p-3 rounded bg-white border border-slate-200 space-y-2">
+                    <div className="text-xs font-medium text-slate-800">Standard Fields Included Automatically:</div>
+                    <div className="flex flex-wrap gap-1.5 text-xs">
+                      <Badge tone="neutral">Full Name *</Badge>
+                      <Badge tone="neutral">Roll Number *</Badge>
+                      <Badge tone="neutral">Email *</Badge>
+                      <Badge tone="neutral">Phone Number *</Badge>
+                      <Badge tone="neutral">CGPA *</Badge>
+                      <Badge tone="neutral">Passport Photo *</Badge>
+                      <Badge tone="info">
+                        Department * (
+                        {selectedBranchIds.length > 0
+                          ? branches
+                              .filter((b) => selectedBranchIds.includes(b.id))
+                              .map((b) => b.code ?? b.name)
+                              .join(", ")
+                          : "All Participating Departments"}
+                        )
+                      </Badge>
+                      <Badge tone={createRequireResume ? "info" : "neutral"}>
+                        Resume ({createRequireResume ? "Required" : "Optional"})
+                      </Badge>
+                    </div>
                   </div>
-                  <p className="text-[11px] text-slate-500">
-                    On CampusSphere, students upload Resume PDF, Passport Photo, and any <span className="font-medium text-slate-700">File Upload</span> custom questions directly with file picker buttons. Because Google&apos;s Forms API blocks programmatic File Upload widgets, generated Google Forms include the CampusSphere upload link in their header and let you switch fields to native File Upload anytime via <span className="font-medium text-slate-700">Edit in Google Forms</span>.
-                  </p>
-                </div>
+                )}
 
                 <DriveFormFieldBuilder
                   fields={createFormFields}
@@ -1326,14 +1346,14 @@ export function DrivesPage() {
       {tab === "list" && !selectedDrive && (
         <div className="space-y-4">
           <Card className="overflow-hidden">
-            <div className="p-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex flex-wrap gap-1.5">
+            <div className="p-3.5 sm:p-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-nowrap sm:flex-wrap gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
                 {filterOptions.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
                     onClick={() => setStatusFilter(opt.id)}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition ${
+                    className={`px-3 py-2 sm:py-1.5 rounded-lg sm:rounded-md text-xs font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
                       statusFilter === opt.id ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                     }`}
                   >
@@ -1350,7 +1370,11 @@ export function DrivesPage() {
               </div>
             </div>
 
-            {visibleDrives.length === 0 ? (
+            {loading && drives.length === 0 ? (
+              <div className="p-4">
+                <LoadingCard label="Loading placement drives..." rows={4} />
+              </div>
+            ) : visibleDrives.length === 0 ? (
               <EmptyState
                 title="No drives found"
                 description="Click + New Drive to register an upcoming company drive."
@@ -1402,13 +1426,13 @@ export function DrivesPage() {
                         <span>{d.eligible_count} eligible</span>
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex flex-wrap items-center gap-2 pt-1 sm:pt-0" onClick={(e) => e.stopPropagation()}>
                       {d.status === "draft" && (
-                        <Button disabled={busy !== null} onClick={() => handlePublish(d.id)}>
+                        <Button className="flex-1 sm:flex-initial" disabled={busy !== null} onClick={() => handlePublish(d.id)}>
                           {busy === "publish" ? "Publishing..." : "Publish"}
                         </Button>
                       )}
-                      <Button variant="secondary" onClick={() => openDrivePanel(d, "students")}>
+                      <Button className="flex-1 sm:flex-initial" variant="secondary" onClick={() => openDrivePanel(d, "students")}>
                         Open &rarr;
                       </Button>
                     </div>
@@ -1422,11 +1446,21 @@ export function DrivesPage() {
 
       {tab === "list" && selectedDrive && (
         <div className="space-y-4">
-          <Card className="p-5 space-y-5">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedDrive(null)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              All Placement Drives
+            </button>
+          </div>
+          <Card className="p-3.5 sm:p-5 space-y-4 sm:space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-base font-semibold text-slate-900">
+                  <h2 className="text-lg font-semibold text-slate-900">
                     {selectedDrive.company_name} &mdash; {selectedDrive.title}
                   </h2>
                   <Badge
@@ -1443,24 +1477,24 @@ export function DrivesPage() {
                     {formatLabel(selectedDrive.status)}
                   </Badge>
                 </div>
-                <p className="text-xs text-slate-500 mt-1">
-                  {applicants.length} Registered &bull; {selectedDrive.eligible_count} Eligible &bull;{" "}
-                  {selectedDrive.stages.length} Round(s)
-                  {selectedDrive.assigned_recruiters && selectedDrive.assigned_recruiters.length > 0
-                    ? ` • Assigned HR: ${selectedDrive.assigned_recruiters.map((r) => r.fullName).join(", ")}`
-                    : ""}
-                </p>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 mt-1.5">
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-medium">
+                    {applicants.length} Registered
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                    {selectedDrive.eligible_count} Eligible
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                    {selectedDrive.stages.length} Round(s)
+                  </span>
+                  {selectedDrive.assigned_recruiters && selectedDrive.assigned_recruiters.length > 0 && (
+                    <span className="text-slate-500">
+                      HR: {selectedDrive.assigned_recruiters.map((r) => r.fullName).join(", ")}
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {selectedDrive.status !== "completed" && selectedDrive.status !== "cancelled" && (
-                  <Button
-                    variant="secondary"
-                    disabled={busy !== null}
-                    onClick={() => (showEditDrive ? setShowEditDrive(false) : startEditDrive(selectedDrive))}
-                  >
-                    {showEditDrive ? "Close Editor" : "Edit Drive"}
-                  </Button>
-                )}
+              <div className="flex flex-wrap items-center gap-2">
                 {selectedDrive.status === "draft" && (
                   <Button disabled={busy !== null} onClick={() => handlePublish(selectedDrive.id)}>
                     {busy === "publish" ? "Publishing..." : "Publish Drive"}
@@ -1476,16 +1510,28 @@ export function DrivesPage() {
                   </Button>
                 )}
                 {selectedDrive.status !== "completed" && selectedDrive.status !== "cancelled" && (
-                  <Button
-                    variant="danger"
-                    disabled={busy !== null}
-                    onClick={() => {
-                      setShowCancelForm((v) => !v);
-                      setCancelReason("");
-                    }}
-                  >
-                    Cancel Drive
-                  </Button>
+                  <ActionMenu
+                    label="Manage"
+                    icon={<MoreHorizontal className="w-3.5 h-3.5" />}
+                    items={[
+                      {
+                        label: showEditDrive ? "Close Drive Editor" : "Edit Drive Details",
+                        disabled: busy !== null,
+                        icon: <Pencil className="w-3.5 h-3.5" />,
+                        onClick: () => (showEditDrive ? setShowEditDrive(false) : startEditDrive(selectedDrive)),
+                      },
+                      {
+                        label: "Cancel Drive",
+                        disabled: busy !== null,
+                        tone: "danger",
+                        icon: <XCircle className="w-3.5 h-3.5" />,
+                        onClick: () => {
+                          setShowCancelForm((v) => !v);
+                          setCancelReason("");
+                        },
+                      },
+                    ]}
+                  />
                 )}
               </div>
             </div>
@@ -1520,225 +1566,222 @@ export function DrivesPage() {
               activeId={driveTab}
               onChange={setDriveTab}
               items={[
-                { id: "students", label: "Registered Students", count: applicants.length },
-                { id: "overview", label: "Structure & Data" },
+                { id: "students", label: "Students", count: applicants.length },
+                { id: "overview", label: "Details & Rounds" },
                 { id: "forms-sheets", label: "Google Form & Sheets" },
                 { id: "schedule", label: "Schedule", count: schedules.length },
               ]}
             />
 
-            {driveTab === "students" && (
-              <DriveRegisteredStudentsPanel
-                drive={selectedDrive}
-                applicants={applicants}
-                notRegistered={notRegistered}
-                ineligibleStudents={ineligibleStudents}
-                busy={busy}
-                setBusy={setBusy}
-                onSuccess={showNotice}
-                onError={showError}
-                onReloadAll={async () => {
-                  await load();
-                  await openDrivePanel(selectedDrive);
-                }}
-                onOpenResume={handleViewResume}
-              />
-            )}
+            {driveTab === "students" &&
+              (loadingDrive && applicants.length === 0 ? (
+                <LoadingCard label="Loading drive students & eligibility..." rows={4} />
+              ) : (
+                <DriveRegisteredStudentsPanel
+                  drive={selectedDrive}
+                  applicants={applicants}
+                  notRegistered={notRegistered}
+                  ineligibleStudents={ineligibleStudents}
+                  busy={busy}
+                  setBusy={setBusy}
+                  onSuccess={showNotice}
+                  onError={showError}
+                  onReloadAll={async () => {
+                    await load();
+                    await openDrivePanel(selectedDrive);
+                  }}
+                  onOpenResume={handleViewResume}
+                />
+              ))}
+
+            <SlideOverDrawer
+              open={showEditDrive}
+              onClose={() => setShowEditDrive(false)}
+              title="Edit Drive Details & Eligibility"
+              subtitle={`${selectedDrive.company_name} — ${selectedDrive.title}`}
+              maxWidthClass="max-w-2xl"
+              footer={
+                <>
+                  <Button type="button" variant="secondary" onClick={() => setShowEditDrive(false)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" form="edit-drive-drawer-form" disabled={busy !== null}>
+                    {busy === "edit-drive" ? "Saving..." : "Save Changes"}
+                  </Button>
+                </>
+              }
+            >
+              <form id="edit-drive-drawer-form" onSubmit={handleSaveEditDrive} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <FieldLabel>Role / Drive Title</FieldLabel>
+                    <Input required value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
+                  </div>
+                  <div>
+                    <FieldLabel>Vacancies (optional)</FieldLabel>
+                    <Input
+                      type="number"
+                      min="1"
+                      max="10000"
+                      value={editVacancy}
+                      onChange={(e) => setEditVacancy(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <FieldLabel>Employment Variation</FieldLabel>
+                    <select
+                      value={editJobType}
+                      onChange={(e) => setEditJobType(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                    >
+                      <option value="full_time">Full Time (FTE)</option>
+                      <option value="internship">Internship Only</option>
+                      <option value="internship_plus_ppo">Internship + PPO</option>
+                      <option value="ppo">Direct PPO</option>
+                      <option value="trainee">Trainee / Graduate Engineer</option>
+                      <option value="contract_to_hire">Contract to Hire</option>
+                      <option value="part_time">Part Time</option>
+                    </select>
+                  </div>
+                  <div>
+                    <FieldLabel>Work Mode</FieldLabel>
+                    <select
+                      value={editWorkMode}
+                      onChange={(e) => setEditWorkMode(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                    >
+                      <option value="onsite">Onsite</option>
+                      <option value="hybrid">Hybrid</option>
+                      <option value="remote">Remote</option>
+                    </select>
+                  </div>
+                  <div>
+                    <FieldLabel>Location</FieldLabel>
+                    <Input value={editLocation} onChange={(e) => setEditLocation(e.target.value)} />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <FieldLabel>Min CTC (INR / yr)</FieldLabel>
+                    <Input type="number" min="0" value={editCtcMin} onChange={(e) => setEditCtcMin(e.target.value)} />
+                  </div>
+                  <div>
+                    <FieldLabel>Max CTC (INR / yr)</FieldLabel>
+                    <Input type="number" min="0" value={editCtcMax} onChange={(e) => setEditCtcMax(e.target.value)} />
+                  </div>
+                  <div>
+                    <FieldLabel>Monthly Stipend (INR)</FieldLabel>
+                    <Input type="number" min="0" value={editStipend} onChange={(e) => setEditStipend(e.target.value)} />
+                  </div>
+                </div>
+
+                <div>
+                  <FieldLabel>Compensation Notes</FieldLabel>
+                  <Input value={editCompDetails} onChange={(e) => setEditCompDetails(e.target.value)} />
+                </div>
+                <div>
+                  <FieldLabel>Required Skills (comma-separated)</FieldLabel>
+                  <Input value={editSkills} onChange={(e) => setEditSkills(e.target.value)} />
+                </div>
+                <div>
+                  <FieldLabel>Job Description (JD)</FieldLabel>
+                  <textarea
+                    rows={3}
+                    value={editJd}
+                    onChange={(e) => setEditJd(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <FieldLabel>Target Batch</FieldLabel>
+                    <select
+                      value={editBatchId}
+                      onChange={(e) => setEditBatchId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                    >
+                      <option value="">All Batches</option>
+                      {batches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.label}
+                          {b.graduationYear ? ` — ${formatBatchStanding(b.graduationYear)}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <FieldLabel>Placed Policy</FieldLabel>
+                    <select
+                      value={editPlacedPolicy}
+                      onChange={(e) => setEditPlacedPolicy(e.target.value as "allow_all" | "unplaced_only")}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                    >
+                      <option value="allow_all">Allow All Eligible</option>
+                      <option value="unplaced_only">Unplaced Students Only</option>
+                    </select>
+                  </div>
+                </div>
+
+                {renderDepartmentSelector(editBranchIds, setEditBranchIds)}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <FieldLabel>Min CGPA</FieldLabel>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="10"
+                      value={editMinCgpa}
+                      onChange={(e) => setEditMinCgpa(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel>Max Backlogs</FieldLabel>
+                    <Input
+                      type="number"
+                      min="0"
+                      max="20"
+                      value={editMaxBacklogs}
+                      onChange={(e) => setEditMaxBacklogs(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel>Registration Deadline</FieldLabel>
+                    <Input
+                      type="datetime-local"
+                      value={editRegDeadline}
+                      onChange={(e) => setEditRegDeadline(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel>Drive Date</FieldLabel>
+                    <Input
+                      type="datetime-local"
+                      value={editDriveDate}
+                      onChange={(e) => setEditDriveDate(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={editRequireResume}
+                    onChange={(e) => setEditRequireResume(e.target.checked)}
+                  />
+                  Require primary PDF resume to apply
+                </label>
+              </form>
+            </SlideOverDrawer>
 
             {driveTab === "overview" && (
                 <div className="space-y-5">
-                  {showEditDrive && (
-                    <form
-                      onSubmit={handleSaveEditDrive}
-                      className="p-4 rounded-md bg-slate-50 border border-slate-300 space-y-4"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="text-sm font-semibold text-slate-900">Edit Drive Details &amp; Eligibility</div>
-                        <button
-                          type="button"
-                          onClick={() => setShowEditDrive(false)}
-                          className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div className="sm:col-span-2">
-                          <FieldLabel>Role / Drive Title</FieldLabel>
-                          <Input required value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
-                        </div>
-                        <div>
-                          <FieldLabel>Vacancies (optional)</FieldLabel>
-                          <Input
-                            type="number"
-                            min="1"
-                            max="10000"
-                            value={editVacancy}
-                            onChange={(e) => setEditVacancy(e.target.value)}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <FieldLabel>Employment Variation</FieldLabel>
-                          <select
-                            value={editJobType}
-                            onChange={(e) => setEditJobType(e.target.value)}
-                            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                          >
-                            <option value="full_time">Full Time (FTE)</option>
-                            <option value="internship">Internship Only</option>
-                            <option value="internship_plus_ppo">Internship + PPO</option>
-                            <option value="ppo">Direct PPO</option>
-                            <option value="trainee">Trainee / Graduate Engineer</option>
-                            <option value="contract_to_hire">Contract to Hire</option>
-                            <option value="part_time">Part Time</option>
-                          </select>
-                        </div>
-                        <div>
-                          <FieldLabel>Work Mode</FieldLabel>
-                          <select
-                            value={editWorkMode}
-                            onChange={(e) => setEditWorkMode(e.target.value)}
-                            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                          >
-                            <option value="onsite">Onsite</option>
-                            <option value="hybrid">Hybrid</option>
-                            <option value="remote">Remote</option>
-                          </select>
-                        </div>
-                        <div>
-                          <FieldLabel>Location</FieldLabel>
-                          <Input value={editLocation} onChange={(e) => setEditLocation(e.target.value)} />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <FieldLabel>Min CTC (INR / yr)</FieldLabel>
-                          <Input type="number" min="0" value={editCtcMin} onChange={(e) => setEditCtcMin(e.target.value)} />
-                        </div>
-                        <div>
-                          <FieldLabel>Max CTC (INR / yr)</FieldLabel>
-                          <Input type="number" min="0" value={editCtcMax} onChange={(e) => setEditCtcMax(e.target.value)} />
-                        </div>
-                        <div>
-                          <FieldLabel>Monthly Stipend (INR)</FieldLabel>
-                          <Input type="number" min="0" value={editStipend} onChange={(e) => setEditStipend(e.target.value)} />
-                        </div>
-                      </div>
-
-                      <div>
-                        <FieldLabel>Compensation Notes</FieldLabel>
-                        <Input value={editCompDetails} onChange={(e) => setEditCompDetails(e.target.value)} />
-                      </div>
-                      <div>
-                        <FieldLabel>Required Skills (comma-separated)</FieldLabel>
-                        <Input value={editSkills} onChange={(e) => setEditSkills(e.target.value)} />
-                      </div>
-                      <div>
-                        <FieldLabel>Job Description (JD)</FieldLabel>
-                        <textarea
-                          rows={3}
-                          value={editJd}
-                          onChange={(e) => setEditJd(e.target.value)}
-                          className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <FieldLabel>Target Batch</FieldLabel>
-                          <select
-                            value={editBatchId}
-                            onChange={(e) => setEditBatchId(e.target.value)}
-                            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                          >
-                            <option value="">All Batches</option>
-                            {batches.map((b) => (
-                              <option key={b.id} value={b.id}>
-                                {b.label}
-                                {b.graduationYear ? ` — ${formatBatchStanding(b.graduationYear)}` : ""}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <FieldLabel>Placed Policy</FieldLabel>
-                          <select
-                            value={editPlacedPolicy}
-                            onChange={(e) => setEditPlacedPolicy(e.target.value as "allow_all" | "unplaced_only")}
-                            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                          >
-                            <option value="allow_all">Allow All Eligible</option>
-                            <option value="unplaced_only">Unplaced Students Only</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      {renderDepartmentSelector(editBranchIds, setEditBranchIds)}
-
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        <div>
-                          <FieldLabel>Min CGPA</FieldLabel>
-                          <Input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            max="10"
-                            value={editMinCgpa}
-                            onChange={(e) => setEditMinCgpa(e.target.value)}
-                          />
-                        </div>
-                        <div>
-                          <FieldLabel>Max Backlogs</FieldLabel>
-                          <Input
-                            type="number"
-                            min="0"
-                            max="20"
-                            value={editMaxBacklogs}
-                            onChange={(e) => setEditMaxBacklogs(e.target.value)}
-                          />
-                        </div>
-                        <div>
-                          <FieldLabel>Registration Deadline</FieldLabel>
-                          <Input
-                            type="datetime-local"
-                            value={editRegDeadline}
-                            onChange={(e) => setEditRegDeadline(e.target.value)}
-                          />
-                        </div>
-                        <div>
-                          <FieldLabel>Drive Date</FieldLabel>
-                          <Input
-                            type="datetime-local"
-                            value={editDriveDate}
-                            onChange={(e) => setEditDriveDate(e.target.value)}
-                          />
-                        </div>
-                      </div>
-
-                      <label className="flex items-center gap-2 text-xs text-slate-700">
-                        <input
-                          type="checkbox"
-                          checked={editRequireResume}
-                          onChange={(e) => setEditRequireResume(e.target.checked)}
-                        />
-                        Require primary PDF resume to apply
-                      </label>
-
-                      <div className="flex gap-2">
-                        <Button type="submit" disabled={busy !== null}>
-                          {busy === "edit-drive" ? "Saving..." : "Save Changes"}
-                        </Button>
-                        <Button type="button" variant="secondary" onClick={() => setShowEditDrive(false)}>
-                          Cancel
-                        </Button>
-                      </div>
-                    </form>
-                  )}
 
                   <div className="p-4 rounded-md bg-slate-50 border border-slate-200 space-y-3 text-xs">
                     <div className="flex flex-wrap items-center gap-2">

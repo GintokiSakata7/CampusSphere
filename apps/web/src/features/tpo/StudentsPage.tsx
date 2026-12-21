@@ -9,6 +9,7 @@ import {
   FeedbackBanners,
   FieldLabel,
   Input,
+  LoadingCard,
   PageHeader,
   Tabs,
 } from "../../components/ui/primitives.js";
@@ -103,6 +104,7 @@ export function StudentsPage() {
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [departments, setDepartments] = useState<OrgOpt[]>([]);
   const [batches, setBatches] = useState<OrgOpt[]>([]);
+  const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<"directory" | "add" | "csv">("directory");
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("all");
@@ -150,6 +152,7 @@ export function StudentsPage() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
+    setLoading(true);
     Promise.all([
       apiRequest<{ data: StudentRow[] }>("/api/v1/students"),
       apiRequest<{ data: OrgOpt[] }>("/api/v1/org/departments"),
@@ -166,7 +169,8 @@ export function StudentsPage() {
         setDeptId((prev) => prev || (d.data.length === 1 ? d.data[0]!.id : ""));
         setBatchId((prev) => prev || (ba.data.length === 1 ? ba.data[0]!.id : ""));
       })
-      .catch((err) => showError(err, "Failed to load students."));
+      .catch((err) => showError(err, "Failed to load students."))
+      .finally(() => setLoading(false));
   }, [showError]);
 
   useEffect(() => {
@@ -498,8 +502,8 @@ export function StudentsPage() {
 
       {tab === "directory" && (
         <Card className="overflow-hidden">
-          <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 flex-1">
+          <div className="p-3.5 sm:p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 flex-1">
               <div className="w-full sm:w-64">
                 <Input
                   value={search}
@@ -510,7 +514,7 @@ export function StudentsPage() {
               <select
                 value={deptFilter}
                 onChange={(e) => setDeptFilter(e.target.value)}
-                className="px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                className="w-full sm:w-auto px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
               >
                 <option value="all">All Departments</option>
                 {departments.map((d) => (
@@ -522,7 +526,7 @@ export function StudentsPage() {
               <select
                 value={batchFilter}
                 onChange={(e) => setBatchFilter(e.target.value)}
-                className="px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                className="w-full sm:w-auto px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
               >
                 <option value="all">All Years / Batches</option>
                 {batches.map((b) => (
@@ -533,7 +537,7 @@ export function StudentsPage() {
                 ))}
               </select>
             </div>
-            <div className="text-xs text-slate-500">{visibleStudents.length} shown</div>
+            <div className="text-xs text-slate-500 whitespace-nowrap">{visibleStudents.length} shown</div>
           </div>
 
           {editTarget && (
@@ -576,7 +580,11 @@ export function StudentsPage() {
             </form>
           )}
 
-          {visibleStudents.length === 0 ? (
+          {loading && students.length === 0 ? (
+            <div className="p-4">
+              <LoadingCard label="Loading student directory..." rows={5} />
+            </div>
+          ) : visibleStudents.length === 0 ? (
             <EmptyState
               title="No matching students"
               description="Add students individually or bulk import a CSV file to populate your placement cohort."
@@ -587,9 +595,9 @@ export function StudentsPage() {
               }
             />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+            <div className="overflow-hidden md:overflow-x-auto">
+              <table className="w-full text-left text-sm block md:table">
+                <thead className="hidden md:table-header-group bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                   <tr>
                     <th className="px-4 py-3 font-medium">Roll No</th>
                     <th className="px-4 py-3 font-medium">Student</th>
@@ -599,27 +607,31 @@ export function StudentsPage() {
                     <th className="px-4 py-3 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="block md:table-row-group divide-y divide-slate-200 md:divide-slate-100">
                   {visibleStudents.map((s) => (
-                    <tr key={s.id}>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-900">{s.rollNumber}</td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{s.fullName}</div>
-                        <div className="text-xs text-slate-500">{s.email}</div>
+                    <tr key={s.id} className="block md:table-row p-3.5 md:p-0 space-y-2 md:space-y-0">
+                      <td className="inline-block md:table-cell p-0 md:px-4 md:py-3 font-mono text-xs text-slate-900 mr-2 md:mr-0">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 md:bg-transparent md:p-0">{s.rollNumber}</span>
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-600">
-                        <div className="font-medium text-slate-800">{s.departmentCode ?? s.departmentName ?? "—"}</div>
-                        <div>
+                      <td className="block md:table-cell p-0 md:px-4 md:py-3">
+                        <div className="font-medium text-slate-900">{s.fullName}</div>
+                        <div className="text-xs text-slate-500 break-all">{s.email}</div>
+                      </td>
+                      <td className="inline-block md:table-cell p-0 md:px-4 md:py-3 text-xs text-slate-600 mr-3 md:mr-0">
+                        <div className="font-medium text-slate-800 inline md:block">
+                          {s.departmentCode ?? s.departmentName ?? "—"}
+                        </div>
+                        <div className="inline md:block ml-1.5 md:ml-0">
                           {s.batchLabel ?? "—"}
                           {s.batchGraduationYear ? (
                             <span className="text-slate-500"> ({formatBatchStanding(s.batchGraduationYear)})</span>
                           ) : null}
                         </div>
                       </td>
-                      <td className="px-4 py-3 tabular-nums text-slate-700">
+                      <td className="inline-block md:table-cell p-0 md:px-4 md:py-3 text-xs md:text-sm tabular-nums text-slate-700">
                         {s.currentCgpa ?? "0.00"} CGPA &bull; {s.activeBacklogs ?? 0} backlogs
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="block md:table-cell p-0 md:px-4 md:py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
                             {formatLabel(s.placementStatus)}
@@ -635,7 +647,7 @@ export function StudentsPage() {
                           )}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right space-x-2">
+                      <td className="flex md:table-cell items-center justify-end gap-3 pt-2 border-t border-slate-100 md:border-t-0 md:pt-3 md:px-4 md:py-3 md:text-right md:space-x-2">
                         <button
                           type="button"
                           onClick={() =>

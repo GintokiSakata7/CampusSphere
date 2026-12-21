@@ -8,6 +8,7 @@ import {
   FeedbackBanners,
   FieldLabel,
   Input,
+  LoadingCard,
   PageHeader,
   Tabs,
 } from "../../components/ui/primitives.js";
@@ -53,6 +54,7 @@ export function CompaniesPage() {
   const [companies, setCompanies] = useState<CompanyRow[]>([]);
   const [recruiters, setRecruiters] = useState<RecruiterRow[]>([]);
   const [drives, setDrives] = useState<DriveOpt[]>([]);
+  const [loading, setLoading] = useState(true);
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>("");
   const [tab, setTab] = useState<"overview" | "add-company" | "invite-recruiter">("overview");
 
@@ -75,6 +77,7 @@ export function CompaniesPage() {
   const [editCompNotes, setEditCompNotes] = useState("");
 
   const load = useCallback(() => {
+    setLoading(true);
     Promise.all([
       apiRequest<{ data: CompanyRow[] }>("/api/v1/companies"),
       apiRequest<{ data: RecruiterRow[] }>("/api/v1/companies/recruiters"),
@@ -91,7 +94,8 @@ export function CompaniesPage() {
           setRecCompanyMode("manual");
         }
       })
-      .catch((err) => showError(err, "Failed to load companies."));
+      .catch((err) => showError(err, "Failed to load companies."))
+      .finally(() => setLoading(false));
   }, [showError]);
 
   useEffect(() => {
@@ -249,7 +253,9 @@ export function CompaniesPage() {
         ]}
       />
 
-      {tab === "overview" && (() => {
+      {tab === "overview" && (loading && companies.length === 0 && recruiters.length === 0 ? (
+        <LoadingCard label="Loading companies & recruiters..." />
+      ) : (() => {
         const selectedCompany = companies.find((c) => c.id === selectedCompanyId) ?? companies[0] ?? null;
         const companyDrives = selectedCompany
           ? drives.filter((d) => d.companyId === selectedCompany.id || d.company_name === selectedCompany.name)
@@ -506,7 +512,7 @@ export function CompaniesPage() {
             )}
           </div>
         );
-      })()}
+      })())}
 
       {tab === "add-company" && (
         <Card className="p-6 max-w-2xl">

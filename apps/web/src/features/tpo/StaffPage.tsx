@@ -8,6 +8,7 @@ import {
   FeedbackBanners,
   FieldLabel,
   Input,
+  LoadingCard,
   PageHeader,
   Tabs,
 } from "../../components/ui/primitives.js";
@@ -57,6 +58,7 @@ export function StaffPage() {
   const [pendingTransfer, setPendingTransfer] = useState<PendingTransfer | null>(null);
   const [departments, setDepartments] = useState<OrgOption[]>([]);
   const [batches, setBatches] = useState<OrgOption[]>([]);
+  const [loading, setLoading] = useState(true);
 
   const [tab, setTab] = useState<"members" | "invite" | "pending" | "ownership">("members");
   const [role, setRole] = useState<"tpo" | "coordinator">("coordinator");
@@ -77,6 +79,7 @@ export function StaffPage() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
+    setLoading(true);
     Promise.all([
       apiRequest<{
         data: {
@@ -95,7 +98,8 @@ export function StaffPage() {
         setDepartments(d.data);
         setBatches(ba.data);
       })
-      .catch((err) => showError(err, "Failed to load staff."));
+      .catch((err) => showError(err, "Failed to load staff."))
+      .finally(() => setLoading(false));
   }, [showError]);
 
   useEffect(() => {
@@ -365,12 +369,16 @@ export function StaffPage() {
             </form>
           )}
 
-          {members.length === 0 ? (
+          {loading && members.length === 0 ? (
+            <div className="p-4">
+              <LoadingCard label="Loading staff & coordinators..." rows={4} />
+            </div>
+          ) : members.length === 0 ? (
             <EmptyState title="No staff members found" />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+            <div className="overflow-hidden md:overflow-x-auto">
+              <table className="w-full text-left text-sm block md:table">
+                <thead className="hidden md:table-header-group bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                   <tr>
                     <th className="px-4 py-3 font-medium">Staff Member</th>
                     <th className="px-4 py-3 font-medium">Role &amp; Assigned Scope</th>
@@ -378,14 +386,14 @@ export function StaffPage() {
                     <th className="px-4 py-3 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="block md:table-row-group divide-y divide-slate-200 md:divide-slate-100">
                   {members.map((m) => (
-                    <tr key={m.membershipId}>
-                      <td className="px-4 py-3">
+                    <tr key={m.membershipId} className="block md:table-row p-3.5 md:p-0 space-y-2 md:space-y-0">
+                      <td className="block md:table-cell p-0 md:px-4 md:py-3">
                         <div className="font-medium text-slate-900">{m.fullName}</div>
-                        <div className="text-xs text-slate-500">{m.email}</div>
+                        <div className="text-xs text-slate-500 break-all">{m.email}</div>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="block md:table-cell p-0 md:px-4 md:py-3">
                         <Badge tone={m.isPrimaryOwner ? "info" : "neutral"}>
                           {m.isPrimaryOwner ? "Primary TPO" : m.role === "tpo" ? "Additional TPO" : "Coordinator"}
                         </Badge>
@@ -395,10 +403,10 @@ export function StaffPage() {
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="inline-block md:table-cell p-0 md:px-4 md:py-3">
                         <Badge tone={m.status === "active" ? "success" : "danger"}>{formatLabel(m.status)}</Badge>
                       </td>
-                      <td className="px-4 py-3 text-right space-x-2">
+                      <td className="flex md:table-cell items-center justify-end gap-2 pt-2 border-t border-slate-100 md:border-t-0 md:pt-3 md:px-4 md:py-3 md:text-right md:space-x-2">
                         {m.role === "coordinator" && (
                           <Button
                             variant="secondary"

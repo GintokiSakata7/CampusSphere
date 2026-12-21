@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { GlobalLoadingOverlay } from "../components/GlobalLoadingOverlay.js";
 import { AuthProvider, getHomeRouteForRole, useAuth } from "./AuthContext.js";
 import { ProtectedRoute } from "./ProtectedRoute.js";
 import { ActivateInvitePage } from "../features/auth/ActivateInvitePage.js";
@@ -159,6 +160,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <BrowserRouter>
+          <GlobalLoadingOverlay />
           <AppRoutes />
         </BrowserRouter>
       </AuthProvider>

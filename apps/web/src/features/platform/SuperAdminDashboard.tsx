@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   Card,
+  DashboardSkeleton,
   EmptyState,
   FeedbackBanners,
   FieldLabel,
@@ -73,15 +74,18 @@ interface OperationsData {
 export function SuperAdminDashboard() {
   const [overview, setOverview] = useState<OverviewResponse["data"] | null>(null);
   const [operations, setOperations] = useState<OperationsData | null>(null);
+  const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<"requests" | "tenants" | "operations" | "audit">("requests");
   const [rejectTarget, setRejectTarget] = useState<{ id: string; name: string } | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
+    setLoading(true);
     apiRequest<OverviewResponse>("/api/v1/platform/overview")
       .then((res) => setOverview(res.data))
-      .catch((err) => showError(err, "Failed to load platform overview."));
+      .catch((err) => showError(err, "Failed to load platform overview."))
+      .finally(() => setLoading(false));
     apiRequest<{ data: OperationsData }>("/api/v1/platform/operations")
       .then((res) => setOperations(res.data))
       .catch(() => undefined);
@@ -182,6 +186,10 @@ export function SuperAdminDashboard() {
 
       <FeedbackBanners error={error} notice={notice} />
 
+      {loading && !overview ? (
+        <DashboardSkeleton label="Loading platform overview..." />
+      ) : (
+        <>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard label="Pending Requests" value={overview?.metrics.pending_requests ?? 0} />
         <StatCard label="Active Colleges" value={overview?.metrics.active_tenants ?? 0} />
@@ -436,6 +444,8 @@ export function SuperAdminDashboard() {
             </div>
           )}
         </Card>
+      )}
+        </>
       )}
     </WorkspaceLayout>
   );

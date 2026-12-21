@@ -1,8 +1,9 @@
-import { RefreshCw, Search } from "lucide-react";
+import { Download, FileText, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import type { DriveFormField } from "./DriveFormFieldBuilder.js";
+import { GoogleFormResponsesPanel, type GoogleFormLinkSummary } from "./GoogleFormResponsesPanel.js";
 import { RecruitmentKanbanBoard, type KanbanStage } from "./RecruitmentKanbanBoard.js";
-import { Alert, Badge, Button, Card, EmptyState, FieldLabel, Input } from "./ui/primitives.js";
+import { ActionMenu, Alert, Badge, Button, Card, EmptyState, FieldLabel, Input, SlideOverDrawer } from "./ui/primitives.js";
 import { apiRequest, downloadAuthenticatedBinary } from "../lib/api.js";
 import { downloadCsv, formatDateTime, formatLabel } from "../lib/format.js";
 
@@ -84,14 +85,6 @@ export interface GoogleFormResponseRow {
   answers: Record<string, string>;
 }
 
-interface GoogleFormLinkSummary {
-  id: string;
-  formId: string;
-  formTitle: string;
-  responderUri: string | null;
-  lastSyncedAt: string | null;
-}
-
 export function DriveRegisteredStudentsPanel({
   drive,
   applicants,
@@ -136,6 +129,7 @@ export function DriveRegisteredStudentsPanel({
   const [maxBacklogsFilter, setMaxBacklogsFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState<"all" | "app" | "google_form">("all");
   const [stageFilter, setStageFilter] = useState("all");
+  const [showFilters, setShowFilters] = useState(false);
 
   // Google Form responses for this drive (includes matched + unmatched responses)
   const [formLinks, setFormLinks] = useState<GoogleFormLinkSummary[]>([]);
@@ -175,7 +169,7 @@ export function DriveRegisteredStudentsPanel({
 
   const loadFormResponses = useCallback(() => {
     setLoadingForms(true);
-    apiRequest<{
+    return apiRequest<{
       data: {
         links: GoogleFormLinkSummary[];
         responses: GoogleFormResponseRow[];
@@ -326,6 +320,16 @@ export function DriveRegisteredStudentsPanel({
   }, [ineligibleStudents, searchLower, deptFilter, batchFilter, minCgpaNum, maxBacklogsNum]);
 
   const unmatchedFormCount = formResponses.filter((r) => r.processing_status === "unmatched").length;
+  const pendingFormCount = formResponses.filter((r) => r.processing_status === "pending_sync").length;
+  const activeFilterCount = [
+    deptFilter !== "all",
+    batchFilter !== "all",
+    Boolean(minCgpaFilter),
+    maxBacklogsFilter !== "",
+    sourceFilter !== "all",
+    stageFilter !== "all",
+  ].filter(Boolean).length;
+  const hasAnyFilter = Boolean(search) || activeFilterCount > 0;
 
   async function handleSyncGoogleForm() {
     const primaryLink = formLinks[0];
@@ -447,23 +451,23 @@ export function DriveRegisteredStudentsPanel({
   return (
     <div className="space-y-4">
       {/* Clean Two-Tier Toolbar: View Tabs + Actions, then Filter Strip */}
-      <Card className="p-4 space-y-3 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-          <div className="flex flex-wrap items-center gap-1.5">
+      <Card className="p-3.5 sm:p-4 space-y-3 bg-white">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pb-3 border-b border-slate-100">
+          <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
             {(
               [
                 { id: "table", label: `Registered (${filteredApplicants.length})` },
                 { id: "form_responses", label: `Google Form Responses (${filteredFormResponses.length})` },
-                { id: "kanban", label: `Kanban Rounds (${filteredApplicants.length})` },
-                { id: "not_registered", label: `Eligible — Not Registered (${filteredNotRegistered.length})` },
-                { id: "ineligible", label: `Ineligible (${filteredIneligible.length})` },
+                { id: "kanban", label: `Round Board (${filteredApplicants.length})` },
+                { id: "not_registered", label: `Not Applied Yet (${filteredNotRegistered.length})` },
+                { id: "ineligible", label: `Not Eligible (${filteredIneligible.length})` },
               ] as const
             ).map((v) => (
               <button
                 key={v.id}
                 type="button"
                 onClick={() => setSubView(v.id)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition ${
+                className={`px-3 py-2 sm:py-1.5 rounded-lg sm:rounded-md text-xs font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
                   subView === v.id ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
@@ -472,17 +476,86 @@ export function DriveRegisteredStudentsPanel({
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {(search ||
-              deptFilter !== "all" ||
-              batchFilter !== "all" ||
-              minCgpaFilter ||
-              maxBacklogsFilter !== "" ||
-              sourceFilter !== "all" ||
-              stageFilter !== "all") && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {formLinks.length > 0 && (
+              <Button type="button" variant="secondary" disabled={busy !== null} onClick={handleSyncGoogleForm}>
+                <RefreshCw className={`w-3.5 h-3.5 ${busy === "sync-form" ? "animate-spin" : ""}`} />
+                {busy === "sync-form" ? "Syncing..." : "Sync Google Form"}
+              </Button>
+            )}
+            <ActionMenu
+              label={busy === "pdf-export" ? "Generating PDF..." : "Export"}
+              icon={<Download className="w-3.5 h-3.5" />}
+              items={[
+                {
+                  label: busy === "pdf-export" ? "Generating PDF..." : "Export Drive PDF",
+                  disabled: busy !== null,
+                  icon: <FileText className="w-3.5 h-3.5" />,
+                  onClick: async () => {
+                    if (busy) return;
+                    setBusy("pdf-export");
+                    try {
+                      const slug = drive.company_name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+                      await downloadAuthenticatedBinary(`/api/v1/drives/${drive.id}/report.pdf`, `${slug}-drive-report.pdf`);
+                    } catch (err) {
+                      onError(err, "Failed to download drive PDF report.");
+                    } finally {
+                      setBusy(null);
+                    }
+                  },
+                },
+                {
+                  label: "Export CSV",
+                  disabled: filteredApplicants.length === 0,
+                  icon: <Download className="w-3.5 h-3.5" />,
+                  onClick: () =>
+                    downloadCsv(
+                      `${drive.company_name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-registered.csv`,
+                      ["Roll No", "Name", "Email", "Department", "Batch", "CGPA", "Backlogs", "Source", "Stage", "Status"],
+                      filteredApplicants.map((a) => [
+                        a.rollNumber,
+                        a.fullName,
+                        a.email,
+                        a.departmentCode || a.branchCode || "",
+                        a.batchLabel || "",
+                        a.currentCgpa ?? "0.00",
+                        String(a.activeBacklogs ?? 0),
+                        a.submission_source === "google_form" ? "Google Form" : "CampusSphere App",
+                        a.current_stage_name ?? "Registered",
+                        a.status,
+                      ])
+                    ),
+                },
+              ]}
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+          <div className="relative flex-1 w-full">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search student name, roll number, or email..."
+              className="pl-8 text-xs"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              className="text-xs px-3 py-2 flex-1 sm:flex-initial"
+              onClick={() => setShowFilters((v) => !v)}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}</span>
+            </Button>
+            {hasAnyFilter && (
               <Button
                 type="button"
                 variant="secondary"
+                className="text-xs px-3 py-2"
                 onClick={() => {
                   setSearch("");
                   setDeptFilter("all");
@@ -496,70 +569,16 @@ export function DriveRegisteredStudentsPanel({
                 Clear Filters
               </Button>
             )}
-            {formLinks.length > 0 && (
-              <Button type="button" variant="secondary" disabled={busy !== null} onClick={handleSyncGoogleForm}>
-                <RefreshCw className={`w-3.5 h-3.5 ${busy === "sync-form" ? "animate-spin" : ""}`} />
-                {busy === "sync-form" ? "Syncing..." : "Sync Google Form"}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={busy !== null}
-              onClick={async () => {
-                if (busy) return;
-                setBusy("pdf-export");
-                try {
-                  const slug = drive.company_name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-                  await downloadAuthenticatedBinary(`/api/v1/drives/${drive.id}/report.pdf`, `${slug}-drive-report.pdf`);
-                } catch (err) {
-                  onError(err, "Failed to download drive PDF report.");
-                } finally {
-                  setBusy(null);
-                }
-              }}
-            >
-              {busy === "pdf-export" ? "Generating PDF..." : "Export Drive PDF"}
-            </Button>
-            {filteredApplicants.length > 0 && (
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() =>
-                  downloadCsv(
-                    `${drive.company_name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-registered.csv`,
-                    ["Roll No", "Name", "Email", "Department", "Batch", "CGPA", "Backlogs", "Source", "Stage", "Status"],
-                    filteredApplicants.map((a) => [
-                      a.rollNumber,
-                      a.fullName,
-                      a.email,
-                      a.departmentCode || a.branchCode || "",
-                      a.batchLabel || "",
-                      a.currentCgpa ?? "0.00",
-                      String(a.activeBacklogs ?? 0),
-                      a.submission_source === "google_form" ? "Google Form" : "CampusSphere App",
-                      a.current_stage_name ?? "Registered",
-                      a.status,
-                    ])
-                  )
-                }
-              >
-                Export CSV
-              </Button>
-            )}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2">
-          <div className="relative sm:col-span-2 lg:col-span-1">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, roll, email..."
-              className="pl-8 text-xs"
-            />
-          </div>
+        <div
+          className={
+            showFilters
+              ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2 pt-2.5 border-t border-slate-100"
+              : "hidden"
+          }
+        >
           <select
             value={deptFilter}
             onChange={(e) => setDeptFilter(e.target.value)}
@@ -641,43 +660,56 @@ export function DriveRegisteredStudentsPanel({
           </select>
         </div>
 
-        {formLinks.length > 0 && (
-          <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-1">
-            <span>
-              Linked Google Form auto-syncs into Registered Students and mirrors updates to your connected Google Sheet.
-            </span>
-            {formLinks[0]?.lastSyncedAt && (
-              <span>Last synced: {formatDateTime(formLinks[0].lastSyncedAt)}</span>
-            )}
-          </div>
-        )}
+        <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-1">
+          <span>
+            {subView === "table" && "Select students to update interview rounds or confirm offers. Click View / Edit to inspect answers or update academics."}
+            {subView === "form_responses" && "Compare Google Form submissions against CampusBridge student records and sync matched students in one click."}
+            {subView === "kanban" && "Move candidates visually across interview rounds."}
+            {subView === "not_registered" && "Eligible students who haven't applied yet — send a reminder email below."}
+            {subView === "ineligible" && "Students who do not meet this drive's eligibility rules (CGPA, backlogs, or department)."}
+          </span>
+          {formLinks[0]?.lastSyncedAt && (
+            <span className="whitespace-nowrap">Last synced: {formatDateTime(formLinks[0].lastSyncedAt)}</span>
+          )}
+        </div>
       </Card>
 
-      {unmatchedFormCount > 0 && subView !== "form_responses" && (
+      {(unmatchedFormCount > 0 || pendingFormCount > 0) && subView !== "form_responses" && (
         <Alert tone="info">
-          {unmatchedFormCount} Google Form submission(s) could not automatically match an existing student profile yet.{" "}
+          {unmatchedFormCount > 0
+            ? `${unmatchedFormCount} Google Form submission(s) need student information verification against CampusBridge records`
+            : `${pendingFormCount} Google Form submission(s) are matched and ready to sync`}
+          .{" "}
           <button
             type="button"
             onClick={() => setSubView("form_responses")}
             className="font-semibold underline cursor-pointer"
           >
-            Inspect Google Form Responses ({formResponses.length})
+            Check &amp; Sync Google Form Responses ({formResponses.length})
           </button>
         </Alert>
       )}
 
-      {/* Bulk Stage / Official Offer Bar */}
-      {(subView === "table" || subView === "kanban") && filteredApplicants.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-md bg-white border border-slate-200">
-          <div className="text-xs text-slate-600">
-            <span className="font-semibold text-slate-900">{selectedAppIds.length}</span> candidate(s) selected
-            {selectedAppIds.length === 0 ? " — select rows below to update round or confirm offers" : ""}
+      {/* Selection-only Bulk Stage / Official Offer Bar */}
+      {(subView === "table" || subView === "kanban") && selectedAppIds.length > 0 && (
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 px-3.5 py-3 rounded-xl bg-blue-50/80 border border-blue-200">
+          <div className="flex items-center justify-between md:justify-start gap-3 text-xs text-slate-700">
+            <span>
+              <span className="font-semibold text-slate-900">{selectedAppIds.length}</span> candidate(s) selected
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedAppIds([])}
+              className="text-blue-900 font-medium hover:underline cursor-pointer"
+            >
+              Clear
+            </button>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:flex md:flex-wrap items-center gap-2">
             <select
               value={targetStageId}
               onChange={(e) => setTargetStageId(e.target.value)}
-              className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+              className="w-full md:w-auto px-2.5 py-2 md:py-1.5 border border-slate-300 rounded-md text-xs bg-white"
             >
               {drive.stages.map((st) => (
                 <option key={st.id} value={st.id}>
@@ -688,7 +720,7 @@ export function DriveRegisteredStudentsPanel({
             <select
               value={stageOutcome}
               onChange={(e) => setStageOutcome(e.target.value as "passed" | "failed" | "on_hold")}
-              className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+              className="w-full md:w-auto px-2.5 py-2 md:py-1.5 border border-slate-300 rounded-md text-xs bg-white"
             >
               <option value="passed">Passed</option>
               <option value="failed">Rejected</option>
@@ -697,14 +729,14 @@ export function DriveRegisteredStudentsPanel({
             <Button
               type="button"
               variant="secondary"
-              disabled={busy !== null || selectedAppIds.length === 0}
+              disabled={busy !== null}
               onClick={handleAdvanceStage}
             >
               {busy === "stage" ? "Updating..." : `Update Stage (${selectedAppIds.length})`}
             </Button>
             <Button
               type="button"
-              disabled={busy !== null || selectedAppIds.length === 0}
+              disabled={busy !== null}
               onClick={() => setShowOfferConfirm((v) => !v)}
             >
               Confirm Official Offers ({selectedAppIds.length})
@@ -714,7 +746,7 @@ export function DriveRegisteredStudentsPanel({
       )}
 
       {showOfferConfirm && selectedAppIds.length > 0 && (
-        <form onSubmit={handleConfirmOffers} className="p-4 rounded-md bg-emerald-50/70 border border-emerald-200 space-y-3">
+        <form onSubmit={handleConfirmOffers} className="p-4 rounded-lg bg-emerald-50/70 border border-emerald-200 space-y-3">
           <div className="text-sm font-semibold text-emerald-950">
             Confirm Official Offer ({selectedAppIds.length} selected)
           </div>
@@ -755,53 +787,114 @@ export function DriveRegisteredStudentsPanel({
         </form>
       )}
 
-      {/* Inline Candidate Data Edit Form */}
-      {editingApp && (
-        <form onSubmit={handleSaveCandidateEdit} className="p-4 rounded-md bg-blue-50/60 border border-blue-200 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h4 className="text-sm font-semibold text-slate-900">
-                Edit Registered Student: {editingApp.fullName} ({editingApp.rollNumber})
-              </h4>
-              <p className="text-xs text-slate-500">
-                Update academic standing, registration answers, or external portal confirmation (all edits are audit logged).
-              </p>
+      {/* Right-Side Slide-Over Drawer for Candidate Details & Editing */}
+      <SlideOverDrawer
+        open={Boolean(editingApp)}
+        onClose={() => setEditingApp(null)}
+        title={editingApp ? editingApp.fullName : ""}
+        subtitle={
+          editingApp
+            ? `${editingApp.rollNumber} · ${editingApp.email}${editingApp.phone ? ` · ${editingApp.phone}` : ""}`
+            : undefined
+        }
+        headerExtra={
+          editingApp && (
+            <Badge tone={editingApp.status === "selected" ? "success" : editingApp.status === "rejected" ? "danger" : "info"}>
+              {formatLabel(editingApp.status)}
+            </Badge>
+          )
+        }
+        footer={
+          editingApp && (
+            <>
+              <Button type="button" variant="secondary" onClick={() => setEditingApp(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" form="edit-candidate-drawer-form" disabled={busy !== null}>
+                {busy === "edit-candidate" ? "Saving..." : "Save Student Changes"}
+              </Button>
+            </>
+          )
+        }
+      >
+        {editingApp && (
+          <form id="edit-candidate-drawer-form" onSubmit={handleSaveCandidateEdit} className="space-y-5">
+            <div className="flex flex-wrap items-center gap-2 p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+              <span className="font-medium text-slate-700">Files:</span>
+              {editingApp.resumeFileId ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenResume(editingApp.resumeFileId!)}
+                  className="font-medium text-blue-900 hover:underline cursor-pointer"
+                >
+                  View Resume PDF
+                </button>
+              ) : typeof editingApp.customAnswers?.resume_url === "string" && editingApp.customAnswers.resume_url ? (
+                <a
+                  href={editingApp.customAnswers.resume_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-blue-900 hover:underline"
+                >
+                  Open Resume Link
+                </a>
+              ) : (
+                <span className="text-slate-400">No Resume</span>
+              )}
+              {editingApp.photoFileId ? (
+                <>
+                  <span className="text-slate-300">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenResume(editingApp.photoFileId!)}
+                    className="font-medium text-emerald-800 hover:underline cursor-pointer"
+                  >
+                    View Photo
+                  </button>
+                </>
+              ) : typeof editingApp.customAnswers?.photo_url === "string" && editingApp.customAnswers.photo_url ? (
+                <>
+                  <span className="text-slate-300">·</span>
+                  <a
+                    href={editingApp.customAnswers.photo_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-medium text-emerald-800 hover:underline"
+                  >
+                    Open Photo Link
+                  </a>
+                </>
+              ) : null}
             </div>
-            <button
-              type="button"
-              onClick={() => setEditingApp(null)}
-              className="text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <div>
-              <FieldLabel>Current CGPA</FieldLabel>
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                max="10"
-                required
-                value={editCgpa}
-                onChange={(e) => setEditCgpa(e.target.value)}
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <FieldLabel>Current CGPA</FieldLabel>
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="10"
+                  required
+                  value={editCgpa}
+                  onChange={(e) => setEditCgpa(e.target.value)}
+                />
+              </div>
+              <div>
+                <FieldLabel>Active Backlogs</FieldLabel>
+                <Input
+                  type="number"
+                  min="0"
+                  max="50"
+                  required
+                  value={editBacklogs}
+                  onChange={(e) => setEditBacklogs(e.target.value)}
+                />
+              </div>
             </div>
-            <div>
-              <FieldLabel>Active Backlogs</FieldLabel>
-              <Input
-                type="number"
-                min="0"
-                max="50"
-                required
-                value={editBacklogs}
-                onChange={(e) => setEditBacklogs(e.target.value)}
-              />
-            </div>
-            <div className="sm:col-span-2 flex flex-col justify-end gap-1">
-              <label className="flex items-center gap-2 text-xs text-slate-800">
+
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-800">
                 <input
                   type="checkbox"
                   checked={editExtConfirmed}
@@ -815,97 +908,91 @@ export function DriveRegisteredStudentsPanel({
                 placeholder="Confirmation Ref (optional)"
               />
             </div>
-          </div>
 
-          {(drive.formSchema?.length ?? 0) > 0 || Object.keys(editAnswers).length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-blue-200/70">
-              {(drive.formSchema ?? []).map((f) => {
-                const opts = f.options ?? [];
-                return (
-                  <div key={f.id}>
-                    <FieldLabel>{f.label}</FieldLabel>
-                    {(f.type === "radio" || f.type === "select") && opts.length > 0 ? (
-                      <select
-                        value={String(editAnswers[f.key] ?? "")}
-                        onChange={(e) => setEditAnswers((prev) => ({ ...prev, [f.key]: e.target.value }))}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
-                      >
-                        <option value="">Select...</option>
-                        {opts.map((o) => (
-                          <option key={o} value={o}>
-                            {o}
-                          </option>
-                        ))}
-                      </select>
-                    ) : f.type === "file" ? (
-                      <div className="flex items-center gap-2">
-                        {String(editAnswers[f.key] ?? "").startsWith("file:") && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenResume(String(editAnswers[f.key]).slice(5))}
-                            className="text-xs font-medium text-blue-900 hover:underline shrink-0 cursor-pointer"
-                          >
-                            View File
-                          </button>
-                        )}
-                        <Input
+            {(drive.formSchema?.length ?? 0) > 0 || Object.keys(editAnswers).length > 0 ? (
+              <div className="space-y-3 pt-2 border-t border-slate-200">
+                <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Registration Answers
+                </div>
+                {(drive.formSchema ?? []).map((f) => {
+                  const opts = f.options ?? [];
+                  return (
+                    <div key={f.id}>
+                      <FieldLabel>{f.label}</FieldLabel>
+                      {(f.type === "radio" || f.type === "select") && opts.length > 0 ? (
+                        <select
                           value={String(editAnswers[f.key] ?? "")}
                           onChange={(e) => setEditAnswers((prev) => ({ ...prev, [f.key]: e.target.value }))}
-                          placeholder="file:<id> or Drive URL"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                        >
+                          <option value="">Select...</option>
+                          {opts.map((o) => (
+                            <option key={o} value={o}>
+                              {o}
+                            </option>
+                          ))}
+                        </select>
+                      ) : f.type === "file" ? (
+                        <div className="flex items-center gap-2">
+                          {String(editAnswers[f.key] ?? "").startsWith("file:") && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenResume(String(editAnswers[f.key]).slice(5))}
+                              className="text-xs font-medium text-blue-900 hover:underline shrink-0 cursor-pointer"
+                            >
+                              View File
+                            </button>
+                          )}
+                          <Input
+                            value={String(editAnswers[f.key] ?? "")}
+                            onChange={(e) => setEditAnswers((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                            placeholder="file:<id> or Drive URL"
+                          />
+                        </div>
+                      ) : f.type === "date" ? (
+                        <Input
+                          type="date"
+                          value={String(editAnswers[f.key] ?? "")}
+                          onChange={(e) => setEditAnswers((prev) => ({ ...prev, [f.key]: e.target.value }))}
                         />
-                      </div>
-                    ) : f.type === "date" ? (
+                      ) : (
+                        <Input
+                          value={
+                            typeof editAnswers[f.key] === "boolean"
+                              ? editAnswers[f.key]
+                                ? "Yes"
+                                : "No"
+                              : String(editAnswers[f.key] ?? "")
+                          }
+                          onChange={(e) => setEditAnswers((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+                {Object.keys(editAnswers)
+                  .filter(
+                    (k) =>
+                      k !== "photo_file_id" &&
+                      !k.endsWith("_source_url") &&
+                      !(drive.formSchema ?? []).some((f) => f.key === k)
+                  )
+                  .map((k) => (
+                    <div key={k}>
+                      <FieldLabel>{formatLabel(k)}</FieldLabel>
                       <Input
-                        type="date"
-                        value={String(editAnswers[f.key] ?? "")}
-                        onChange={(e) => setEditAnswers((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                        value={String(editAnswers[k] ?? "")}
+                        onChange={(e) => setEditAnswers((prev) => ({ ...prev, [k]: e.target.value }))}
                       />
-                    ) : (
-                      <Input
-                        value={
-                          typeof editAnswers[f.key] === "boolean"
-                            ? editAnswers[f.key]
-                              ? "Yes"
-                              : "No"
-                            : String(editAnswers[f.key] ?? "")
-                        }
-                        onChange={(e) => setEditAnswers((prev) => ({ ...prev, [f.key]: e.target.value }))}
-                      />
-                    )}
-                  </div>
-                );
-              })}
-              {Object.keys(editAnswers)
-                .filter(
-                  (k) =>
-                    k !== "photo_file_id" &&
-                    !k.endsWith("_source_url") &&
-                    !(drive.formSchema ?? []).some((f) => f.key === k)
-                )
-                .map((k) => (
-                  <div key={k}>
-                    <FieldLabel>{formatLabel(k)}</FieldLabel>
-                    <Input
-                      value={String(editAnswers[k] ?? "")}
-                      onChange={(e) => setEditAnswers((prev) => ({ ...prev, [k]: e.target.value }))}
-                    />
-                  </div>
-                ))}
-            </div>
-          ) : null}
+                    </div>
+                  ))}
+              </div>
+            ) : null}
+          </form>
+        )}
+      </SlideOverDrawer>
 
-          <div className="flex gap-2">
-            <Button type="submit" disabled={busy !== null}>
-              {busy === "edit-candidate" ? "Saving..." : "Save Student Changes"}
-            </Button>
-            <Button type="button" variant="secondary" onClick={() => setEditingApp(null)}>
-              Cancel
-            </Button>
-          </div>
-        </form>
-      )}
-
-      {/* Sub-view 1: Unified Registered Students Table */}
+      {/* Sub-view 1: Compact 5-Column Registered Students Table */}
       {subView === "table" &&
         (filteredApplicants.length === 0 ? (
           <EmptyState
@@ -917,9 +1004,26 @@ export function DriveRegisteredStudentsPanel({
             }
           />
         ) : (
-          <div className="overflow-x-auto border border-slate-200 rounded-md bg-white">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+          <div className="border border-slate-200 rounded-xl bg-white overflow-hidden md:overflow-x-auto">
+            <div className="flex items-center justify-between px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 md:hidden text-xs text-slate-600">
+              <label className="flex items-center gap-2 font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={
+                    filteredApplicants.length > 0 &&
+                    filteredApplicants.every((a) => selectedAppIds.includes(a.applicationId))
+                  }
+                  onChange={(e) =>
+                    setSelectedAppIds(
+                      e.target.checked ? filteredApplicants.map((a) => a.applicationId) : []
+                    )
+                  }
+                />
+                Select all ({filteredApplicants.length})
+              </label>
+            </div>
+            <table className="w-full text-left text-sm block md:table">
+              <thead className="hidden md:table-header-group bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                 <tr>
                   <th className="px-3 py-2.5 w-8">
                     <input
@@ -936,23 +1040,21 @@ export function DriveRegisteredStudentsPanel({
                       }
                     />
                   </th>
-                  <th className="px-3 py-2.5">Roll No</th>
                   <th className="px-3 py-2.5">Student</th>
-                  <th className="px-3 py-2.5">Dept / Batch</th>
-                  <th className="px-3 py-2.5">CGPA / Backlogs</th>
-                  <th className="px-3 py-2.5">Source</th>
-                  <th className="px-3 py-2.5">Stage &amp; Status</th>
-                  <th className="px-3 py-2.5">Answers</th>
-                  <th className="px-3 py-2.5">Resume &amp; Photo</th>
-                  <th className="px-3 py-2.5">Edit</th>
+                  <th className="px-3 py-2.5">Academics</th>
+                  <th className="px-3 py-2.5">Stage &amp; Source</th>
+                  <th className="px-3 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="block md:table-row-group divide-y divide-slate-200 md:divide-slate-100">
                 {filteredApplicants.map((a) => {
                   const checked = selectedAppIds.includes(a.applicationId);
                   return (
-                    <tr key={a.applicationId} className="hover:bg-slate-50/60">
-                      <td className="px-3 py-2.5">
+                    <tr
+                      key={a.applicationId}
+                      className="block md:table-row p-3.5 md:p-0 space-y-2.5 md:space-y-0 hover:bg-slate-50/70 transition-colors relative"
+                    >
+                      <td className="block md:table-cell p-0 md:px-3 md:py-3 align-top float-left mr-2.5 mt-1 md:float-none md:mr-0 md:mt-0">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -965,124 +1067,71 @@ export function DriveRegisteredStudentsPanel({
                           }
                         />
                       </td>
-                      <td className="px-3 py-2.5 font-mono text-xs">{a.rollNumber}</td>
-                      <td className="px-3 py-2.5">
-                        <div className="font-medium text-slate-900">{a.fullName}</div>
-                        <div className="text-xs text-slate-500">{a.email}</div>
+                      <td className="block md:table-cell p-0 md:px-3 md:py-3 align-top">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-slate-900">{a.fullName}</span>
+                          <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                            {a.rollNumber}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 break-all">{a.email}</div>
                         {a.phone && <div className="text-xs text-slate-500">{a.phone}</div>}
                       </td>
-                      <td className="px-3 py-3 whitespace-nowrap text-xs text-slate-700">
-                        {a.departmentCode || a.branchCode || "—"}
-                        {a.batchLabel ? ` · ${a.batchLabel}` : ""}
+                      <td className="block md:table-cell p-0 md:px-3 md:py-3 align-top whitespace-nowrap text-xs">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 md:block">
+                          <div className="font-medium text-slate-800">
+                            {a.departmentCode || a.branchCode || "—"}
+                            {a.batchLabel ? ` · ${a.batchLabel}` : ""}
+                          </div>
+                          <div className="text-slate-500 tabular-nums md:mt-0.5">
+                            <span className="font-semibold text-slate-900">{a.currentCgpa ?? "0.00"}</span> CGPA &bull;{" "}
+                            {a.activeBacklogs ?? 0} backlogs
+                          </div>
+                        </div>
                       </td>
-                      <td className="px-3 py-3 whitespace-nowrap text-xs tabular-nums">
-                        <span className="font-semibold text-slate-900">{a.currentCgpa ?? "0.00"}</span>
-                        {" / "}
-                        <span className="text-slate-600">{a.activeBacklogs ?? 0}</span>
+                      <td className="block md:table-cell p-0 md:px-3 md:py-3 align-top text-xs space-y-1">
+                        <div className="text-slate-800 font-medium">{a.current_stage_name ?? "Registered"}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge tone={a.status === "selected" ? "success" : a.status === "rejected" ? "danger" : "info"}>
+                            {formatLabel(a.status)}
+                          </Badge>
+                          <Badge tone={a.submission_source === "google_form" ? "info" : "neutral"}>
+                            {a.submission_source === "google_form" ? "Google Form" : "CampusSphere App"}
+                          </Badge>
+                          {a.externalConfirmedAt && <Badge tone="success">Ext Confirmed</Badge>}
+                        </div>
                       </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        <Badge tone={a.submission_source === "google_form" ? "info" : "neutral"}>
-                          {a.submission_source === "google_form" ? "Google Form" : "CampusSphere App"}
-                        </Badge>
-                      </td>
-                      <td className="px-3 py-3 text-xs whitespace-nowrap">
-                        <div className="text-slate-800 font-medium mb-0.5">{a.current_stage_name ?? "Registered"}</div>
-                        <Badge tone={a.status === "selected" ? "success" : a.status === "rejected" ? "danger" : "info"}>
-                          {formatLabel(a.status)}
-                        </Badge>
-                      </td>
-                      <td className="px-3 py-3 text-xs text-slate-600 max-w-xs space-y-0.5">
-                        {a.externalConfirmedAt && <Badge tone="success">Ext Confirmed</Badge>}
-                        {a.customAnswers &&
-                          Object.entries(a.customAnswers)
-                            .filter(([k]) => k !== "photo_file_id" && !k.endsWith("_source_url"))
-                            .slice(0, 3)
-                            .map(([k, v]) => {
-                            const strVal = String(v ?? "");
-                            return (
-                              <div key={k} className="truncate">
-                                <span className="font-medium text-slate-700">{formatLabel(k)}:</span>{" "}
-                                {typeof v === "boolean" ? (
-                                  v ? "Yes" : "No"
-                                ) : strVal.startsWith("file:") ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => onOpenResume(strVal.slice(5))}
-                                    className="font-medium text-blue-900 hover:underline cursor-pointer"
-                                  >
-                                    View File
-                                  </button>
-                                ) : /^https?:\/\//i.test(strVal) ? (
-                                  <a
-                                    href={strVal}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="font-medium text-blue-900 hover:underline"
-                                  >
-                                    Open File
-                                  </a>
-                                ) : (
-                                  strVal
-                                )}
-                              </div>
-                            );
-                          })}
-                        {!a.externalConfirmedAt &&
-                          (!a.customAnswers || Object.keys(a.customAnswers).length === 0) &&
-                          "—"}
-                      </td>
-                      <td className="px-3 py-3 text-xs space-y-1 whitespace-nowrap">
-                        {a.resumeFileId ? (
-                          <div>
+                      <td className="flex md:table-cell items-center justify-between gap-2 pt-2 border-t border-slate-100 md:border-t-0 md:pt-3 md:px-3 md:py-3 align-top md:text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-between md:justify-end gap-2 w-full md:w-auto">
+                          {a.resumeFileId ? (
                             <button
                               type="button"
                               onClick={() => onOpenResume(a.resumeFileId!)}
-                              className="font-medium text-blue-900 hover:underline cursor-pointer"
+                              className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
                             >
-                              View Resume PDF
+                              Resume
                             </button>
-                          </div>
-                        ) : typeof a.customAnswers?.resume_url === "string" && a.customAnswers.resume_url ? (
-                          <div>
+                          ) : typeof a.customAnswers?.resume_url === "string" && a.customAnswers.resume_url ? (
                             <a
                               href={a.customAnswers.resume_url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="font-medium text-blue-900 hover:underline"
+                              className="text-xs font-medium text-blue-900 hover:underline"
                             >
-                              Resume Link
+                              Resume
                             </a>
-                          </div>
-                        ) : (
-                          <div className="text-slate-400">No Resume</div>
-                        )}
-                        {a.photoFileId ? (
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() => onOpenResume(a.photoFileId!)}
-                              className="font-medium text-emerald-800 hover:underline cursor-pointer"
-                            >
-                              View Photo
-                            </button>
-                          </div>
-                        ) : typeof a.customAnswers?.photo_url === "string" && a.customAnswers.photo_url ? (
-                          <div>
-                            <a
-                              href={a.customAnswers.photo_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="font-medium text-emerald-800 hover:underline"
-                            >
-                              Photo Link
-                            </a>
-                          </div>
-                        ) : null}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <Button type="button" variant="secondary" onClick={() => startEditingApplicant(a)}>
-                          Edit
-                        </Button>
+                          ) : (
+                            <span className="text-xs text-slate-400 md:hidden">No resume</span>
+                          )}
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            className="px-3 py-1.5 md:px-2.5 md:py-1 text-xs"
+                            onClick={() => startEditingApplicant(a)}
+                          >
+                            View / Edit
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1092,131 +1141,25 @@ export function DriveRegisteredStudentsPanel({
           </div>
         ))}
 
-      {/* Sub-view 2: Live Google Form Responses (matched + unmatched) */}
+      {/* Sub-view 2: Live Google Form Responses with Student Information Check & Bulk Sync */}
       {subView === "form_responses" && (
-        <div className="space-y-3">
-          {formLiveError && <Alert tone="info">{formLiveError}</Alert>}
-          {loadingForms && formResponses.length === 0 ? (
-            <Card className="p-6 text-center text-sm text-slate-500">Loading Google Form responses...</Card>
-          ) : filteredFormResponses.length === 0 ? (
-            <EmptyState
-              title="No Google Form responses recorded"
-              description={
-                formLinks.length === 0
-                  ? "Generate or link a Google Form in the Google Form & Sheets tab."
-                  : "Once students fill the Google Form link, all submissions (both matched and unmatched) appear here."
-              }
-            />
-          ) : (
-            <div className="overflow-x-auto border border-slate-200 rounded-md bg-white">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-                  <tr>
-                    <th className="px-3 py-2.5">Student / Email / Phone</th>
-                    <th className="px-3 py-2.5">Roll No</th>
-                    <th className="px-3 py-2.5">Dept / Batch</th>
-                    <th className="px-3 py-2.5">CGPA</th>
-                    <th className="px-3 py-2.5">Submitted</th>
-                    <th className="px-3 py-2.5">Sync Status</th>
-                    <th className="px-3 py-2.5">Files &amp; Answers</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredFormResponses.map((r) => (
-                    <tr key={`${r.form_link_id}-${r.response_id}`}>
-                      <td className="px-3 py-2.5">
-                        <div className="font-medium text-slate-900">{r.full_name}</div>
-                        <div className="text-xs text-slate-500">{r.identity_value || r.respondent_email || "—"}</div>
-                        {r.phone && <div className="text-xs text-slate-500">{r.phone}</div>}
-                      </td>
-                      <td className="px-3 py-2.5 font-mono text-xs whitespace-nowrap">{r.roll_number}</td>
-                      <td className="px-3 py-2.5 text-xs whitespace-nowrap">
-                        {r.department}
-                        {r.batch_label && r.batch_label !== "—" ? ` · ${r.batch_label}` : ""}
-                      </td>
-                      <td className="px-3 py-2.5 text-xs tabular-nums whitespace-nowrap">{r.cgpa || "—"}</td>
-                      <td className="px-3 py-2.5 text-xs text-slate-500 whitespace-nowrap">{formatDateTime(r.submitted_at)}</td>
-                      <td className="px-3 py-2.5 space-y-1">
-                        <Badge
-                          tone={
-                            r.processing_status === "processed"
-                              ? "success"
-                              : r.processing_status === "unmatched"
-                                ? "warn"
-                                : "danger"
-                          }
-                        >
-                          {r.processing_status === "processed"
-                            ? "Registered"
-                            : r.processing_status === "unmatched"
-                              ? "Unmatched Email/Roll"
-                              : r.processing_status === "pending_sync"
-                                ? "Ready to Sync"
-                                : "Ineligible / Skipped"}
-                        </Badge>
-                        {r.unmet_reasons && r.unmet_reasons.length > 0 && (
-                          <div className="text-[11px] text-rose-700">{r.unmet_reasons.join(" • ")}</div>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5 text-xs text-slate-600 max-w-sm space-y-0.5">
-                        <div className="flex flex-wrap gap-2">
-                          {r.resume_file_id ? (
-                            <button
-                              type="button"
-                              onClick={() => onOpenResume(r.resume_file_id!)}
-                              className="text-blue-900 underline font-medium cursor-pointer"
-                            >
-                              View Resume PDF
-                            </button>
-                          ) : null}
-                          {r.resume_url && (
-                            <a href={r.resume_url} target="_blank" rel="noopener noreferrer" className="text-slate-600 underline">
-                              {r.resume_file_id ? "Drive Link" : "Resume URL"}
-                            </a>
-                          )}
-                          {r.photo_file_id ? (
-                            <button
-                              type="button"
-                              onClick={() => onOpenResume(r.photo_file_id!)}
-                              className="text-emerald-800 underline font-medium cursor-pointer"
-                            >
-                              View Photo
-                            </button>
-                          ) : null}
-                          {r.photo_url && (
-                            <a href={r.photo_url} target="_blank" rel="noopener noreferrer" className="text-slate-600 underline">
-                              {r.photo_file_id ? "Drive Photo" : "Photo URL"}
-                            </a>
-                          )}
-                        </div>
-                        {Object.entries(r.answers).map(([k, v]) => (
-                          <div key={k} className="truncate">
-                            <span className="font-medium text-slate-700">{k}:</span>{" "}
-                            {v.startsWith("file:") ? (
-                              <button
-                                type="button"
-                                onClick={() => onOpenResume(v.slice(5))}
-                                className="font-medium text-blue-900 hover:underline cursor-pointer"
-                              >
-                                View Bucket File
-                              </button>
-                            ) : /^https?:\/\//i.test(v) ? (
-                              <a href={v} target="_blank" rel="noopener noreferrer" className="font-medium text-blue-900 hover:underline">
-                                Open Link
-                              </a>
-                            ) : (
-                              v
-                            )}
-                          </div>
-                        ))}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+        <GoogleFormResponsesPanel
+          driveId={drive.id}
+          formLinks={formLinks}
+          formResponses={filteredFormResponses}
+          formLiveError={formLiveError}
+          loadingForms={loadingForms}
+          applicants={applicants}
+          notRegistered={notRegistered}
+          ineligibleStudents={ineligibleStudents}
+          busy={busy}
+          setBusy={setBusy}
+          onSuccess={onSuccess}
+          onError={onError}
+          onReloadAll={onReloadAll}
+          onReloadFormResponses={loadFormResponses}
+          onOpenResume={onOpenResume}
+        />
       )}
 
       {/* Sub-view 3: Kanban Rounds */}
@@ -1295,9 +1238,9 @@ export function DriveRegisteredStudentsPanel({
               </Button>
             </div>
 
-            <div className="overflow-x-auto border border-slate-200 rounded-md bg-white">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+            <div className="border border-slate-200 rounded-xl bg-white overflow-hidden md:overflow-x-auto">
+              <table className="w-full text-left text-sm block md:table">
+                <thead className="hidden md:table-header-group bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                   <tr>
                     <th className="px-3 py-2.5">Roll No</th>
                     <th className="px-3 py-2.5">Eligible Student</th>
@@ -1307,29 +1250,29 @@ export function DriveRegisteredStudentsPanel({
                     <th className="px-3 py-2.5">24h Nudges</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="block md:table-row-group divide-y divide-slate-200 md:divide-slate-100">
                   {filteredNotRegistered.map((s) => (
-                    <tr key={s.studentId}>
-                      <td className="px-3 py-2.5 font-mono text-xs">{s.rollNumber}</td>
-                      <td className="px-3 py-2.5">
+                    <tr key={s.studentId} className="block md:table-row p-3.5 md:p-0 space-y-1.5 md:space-y-0">
+                      <td className="inline-block md:table-cell p-0 md:px-3 md:py-2.5 font-mono text-xs mr-2 md:mr-0">{s.rollNumber}</td>
+                      <td className="block md:table-cell p-0 md:px-3 md:py-2.5">
                         <div className="font-medium text-slate-900">{s.fullName}</div>
-                        <div className="text-xs text-slate-500">{s.email}</div>
+                        <div className="text-xs text-slate-500 break-all">{s.email}</div>
                       </td>
-                      <td className="px-3 py-2.5 text-xs text-slate-600">
+                      <td className="inline-block md:table-cell p-0 md:px-3 md:py-2.5 text-xs text-slate-600 mr-3 md:mr-0">
                         {s.branchCode} &bull; {s.batchLabel}
                       </td>
-                      <td className="px-3 py-2.5 text-xs tabular-nums">
+                      <td className="inline-block md:table-cell p-0 md:px-3 md:py-2.5 text-xs tabular-nums">
                         {s.currentCgpa.toFixed(2)} CGPA &bull; {s.activeBacklogs} backlogs
                       </td>
-                      <td className="px-3 py-2.5 text-xs">
+                      <td className="inline-block md:table-cell p-0 md:px-3 md:py-2.5 text-xs mr-2 md:mr-0">
                         {s.hasPrimaryResume ? (
                           <Badge tone="success">Ready</Badge>
                         ) : (
                           <Badge tone="warn">No Resume</Badge>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-xs text-slate-600">
-                        <span className="tabular-nums font-medium">{s.nudges_last_24h ?? 0} today</span>
+                      <td className="inline-block md:table-cell p-0 md:px-3 md:py-2.5 text-xs text-slate-600">
+                        <span className="tabular-nums font-medium">{s.nudges_last_24h ?? 0} nudges today</span>
                         {s.last_nudged_at && (
                           <div className="text-[11px] text-slate-400">Last: {formatDateTime(s.last_nudged_at)}</div>
                         )}
@@ -1347,9 +1290,9 @@ export function DriveRegisteredStudentsPanel({
         (filteredIneligible.length === 0 ? (
           <EmptyState title="No ineligible students" />
         ) : (
-          <div className="overflow-x-auto border border-slate-200 rounded-md bg-white">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+          <div className="border border-slate-200 rounded-xl bg-white overflow-hidden md:overflow-x-auto">
+            <table className="w-full text-left text-sm block md:table">
+              <thead className="hidden md:table-header-group bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                 <tr>
                   <th className="px-3 py-2.5">Roll No</th>
                   <th className="px-3 py-2.5">Student</th>
@@ -1358,21 +1301,21 @@ export function DriveRegisteredStudentsPanel({
                   <th className="px-3 py-2.5">Unmet Criteria</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="block md:table-row-group divide-y divide-slate-200 md:divide-slate-100">
                 {filteredIneligible.map((s) => (
-                  <tr key={s.studentId}>
-                    <td className="px-3 py-2.5 font-mono text-xs">{s.rollNumber}</td>
-                    <td className="px-3 py-2.5">
+                  <tr key={s.studentId} className="block md:table-row p-3.5 md:p-0 space-y-1.5 md:space-y-0">
+                    <td className="inline-block md:table-cell p-0 md:px-3 md:py-2.5 font-mono text-xs mr-2 md:mr-0">{s.rollNumber}</td>
+                    <td className="block md:table-cell p-0 md:px-3 md:py-2.5">
                       <div className="font-medium text-slate-900">{s.fullName}</div>
-                      <div className="text-xs text-slate-500">{s.email}</div>
+                      <div className="text-xs text-slate-500 break-all">{s.email}</div>
                     </td>
-                    <td className="px-3 py-2.5 text-xs text-slate-600">
+                    <td className="inline-block md:table-cell p-0 md:px-3 md:py-2.5 text-xs text-slate-600 mr-3 md:mr-0">
                       {s.branchCode} &bull; {s.batchLabel}
                     </td>
-                    <td className="px-3 py-2.5 text-xs tabular-nums">
+                    <td className="inline-block md:table-cell p-0 md:px-3 md:py-2.5 text-xs tabular-nums">
                       {s.currentCgpa.toFixed(2)} CGPA &bull; {s.activeBacklogs} backlogs
                     </td>
-                    <td className="px-3 py-2.5 text-xs text-rose-700">{s.unmetReasons.join(" • ")}</td>
+                    <td className="block md:table-cell p-0 md:px-3 md:py-2.5 text-xs text-rose-700">{s.unmetReasons.join(" • ")}</td>
                   </tr>
                 ))}
               </tbody>

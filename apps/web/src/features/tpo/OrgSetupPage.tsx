@@ -7,6 +7,7 @@ import {
   FeedbackBanners,
   FieldLabel,
   Input,
+  LoadingCard,
   PageHeader,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
@@ -83,6 +84,7 @@ function makeBatchSpanLabel(startStr: string, gradStr: string): string {
 export function OrgSetupPage() {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
+  const [loading, setLoading] = useState(true);
   const [retention, setRetention] = useState<RetentionSummary | null>(null);
   const [retentionYears, setRetentionYears] = useState<3 | 5>(5);
   const [autoAnonymize, setAutoAnonymize] = useState(false);
@@ -99,6 +101,7 @@ export function OrgSetupPage() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const loadAll = useCallback(() => {
+    setLoading(true);
     Promise.all([
       apiRequest<{ data: Department[] }>("/api/v1/org/departments"),
       apiRequest<{ data: Batch[] }>("/api/v1/org/batches"),
@@ -107,7 +110,8 @@ export function OrgSetupPage() {
         setDepartments(d.data);
         setBatches(ba.data);
       })
-      .catch((err) => showError(err, "Failed to load organization setup."));
+      .catch((err) => showError(err, "Failed to load organization setup."))
+      .finally(() => setLoading(false));
 
     apiRequest<{ data: RetentionSummary }>("/api/v1/org/retention")
       .then((res) => {
@@ -192,6 +196,9 @@ export function OrgSetupPage() {
 
       <FeedbackBanners error={error} notice={notice} />
 
+      {loading && batches.length === 0 && departments.length === 0 ? (
+        <LoadingCard label="Loading batches, departments, and retention settings..." rows={4} />
+      ) : (
       <div className="space-y-6 max-w-4xl">
         <Card className="p-6">
           <div className="flex items-start justify-between gap-4 mb-3">
@@ -553,6 +560,7 @@ export function OrgSetupPage() {
 
         <MfaSecurityCard />
       </div>
+      )}
     </WorkspaceLayout>
   );
 }

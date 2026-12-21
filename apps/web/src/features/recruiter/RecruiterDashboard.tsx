@@ -9,6 +9,7 @@ import {
   EmptyState,
   FeedbackBanners,
   Input,
+  LoadingCard,
   PageHeader,
   StatCard,
 } from "../../components/ui/primitives.js";
@@ -236,7 +237,9 @@ export function RecruiterDashboard() {
           <h2 className="text-sm font-semibold text-slate-900">Assigned Drives</h2>
         </div>
         {loading && !data ? (
-          <div className="p-8 text-center text-sm text-slate-500">Loading assigned drives...</div>
+          <div className="p-4">
+            <LoadingCard label="Loading assigned drives..." rows={3} />
+          </div>
         ) : assignedDrives.length === 0 ? (
           <EmptyState title="No placement drives assigned" description="Once this institution's TPO assigns your account to a drive, candidates will appear here." />
         ) : (
@@ -331,7 +334,9 @@ export function RecruiterDashboard() {
           </div>
 
           {loadingDrive ? (
-            <div className="p-6 text-center text-sm text-slate-500">Loading applicants...</div>
+            <div className="p-4">
+              <LoadingCard label="Loading drive applicants..." rows={4} />
+            </div>
           ) : viewMode === "kanban" ? (
             <div className="p-4">
               <RecruitmentKanbanBoard

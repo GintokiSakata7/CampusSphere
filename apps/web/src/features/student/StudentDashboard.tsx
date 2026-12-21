@@ -9,6 +9,7 @@ import {
   Badge,
   Button,
   Card,
+  DashboardSkeleton,
   EmptyState,
   FeedbackBanners,
   FieldLabel,
@@ -267,6 +268,7 @@ export function StudentDashboard() {
   const tab = resolveStudentSection(location.pathname);
 
   const [data, setData] = useState<StudentDashboardData | null>(null);
+  const [loading, setLoading] = useState(true);
   const [announcements, setAnnouncements] = useState<StudentAnnouncement[]>([]);
   const [mockTests, setMockTests] = useState<StudentMockTest[]>([]);
   const [radarFilter, setRadarFilter] = useState<"all" | "eligible" | "open" | "applied">("all");
@@ -310,6 +312,7 @@ export function StudentDashboard() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
+    setLoading(true);
     Promise.all([
       apiRequest<{ data: StudentDashboardData }>("/api/v1/dashboards/student"),
       apiRequest<{ data: StudentAnnouncement[] }>("/api/v1/announcements"),
@@ -335,7 +338,8 @@ export function StudentDashboard() {
           setProfPortfolio(prof.portfolio_url ?? "");
         }
       })
-      .catch((err) => showError(err, "Failed to load student dashboard."));
+      .catch((err) => showError(err, "Failed to load student dashboard."))
+      .finally(() => setLoading(false));
 
     apiRequest<{ data: Array<{ id: string; scan_status: string; scan_summary: string | null }> }>("/api/v1/files/scans")
       .then((res) => {
@@ -619,7 +623,7 @@ export function StudentDashboard() {
       (d.form_schema?.length ?? 0) > 0 || Boolean(d.external_form_url) || Boolean(d.requires_external_confirmation);
 
     return (
-      <div key={d.drive_id} className="p-5 space-y-4">
+      <div key={d.drive_id} className="p-4 sm:p-5 space-y-4">
         {/* Card Header: Role/Company on left, Status Badges only on right */}
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="min-w-0">
@@ -900,6 +904,11 @@ export function StudentDashboard() {
 
       <FeedbackBanners error={error} notice={notice} />
 
+      {loading && !data ? (
+        <DashboardSkeleton label="Loading your placement portal..." />
+      ) : (
+        <>
+
       {p && missingChecklistItems.length > 0 && tab !== "profile" && (
         <div className="mb-5">
           <Alert tone="info">
@@ -965,15 +974,15 @@ export function StudentDashboard() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <Card className="p-6 space-y-4">
+            <Card className="p-4 sm:p-6 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900">Placement Readiness Checklist</h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Keep your academics, resume, and photo verified before registrations open.
+                    Complete these items once so you can apply to drives in 1 click.
                   </p>
                 </div>
-                <span className="text-xs font-semibold text-slate-700 tabular-nums">
+                <span className="text-xs font-semibold text-slate-700 tabular-nums shrink-0">
                   {p?.profile_completeness_pct ?? 0}%
                 </span>
               </div>
@@ -988,85 +997,89 @@ export function StudentDashboard() {
               <div className="space-y-2 text-sm">
                 <Link
                   to="/student/profile"
-                  className="flex items-center justify-between p-3 rounded-md border border-slate-200 hover:bg-slate-50"
+                  className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 hover:bg-slate-50"
                 >
-                  <span>1. Roll Number &amp; Contact Phone</span>
+                  <span className="min-w-0 leading-snug">1. Roll Number &amp; Contact Phone</span>
                   <Badge tone={hasCustomRoll && hasPhone ? "success" : "warn"}>
                     {hasCustomRoll && hasPhone ? "Done" : "Pending"}
                   </Badge>
                 </Link>
                 <Link
                   to="/student/profile"
-                  className="flex items-center justify-between p-3 rounded-md border border-slate-200 hover:bg-slate-50"
+                  className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 hover:bg-slate-50"
                 >
-                  <span>2. 10th &amp; 12th / Diploma Scores</span>
+                  <span className="min-w-0 leading-snug">2. 10th &amp; 12th / Diploma Scores</span>
                   <Badge tone={hasScores ? "success" : "warn"}>{hasScores ? "Done" : "Pending"}</Badge>
                 </Link>
-                <div className="flex items-center justify-between p-3 rounded-md border border-slate-200">
-                  <span>3. Primary Resume (PDF)</span>
-                  <div className="flex items-center gap-2.5">
-                    {p?.primary_resume_file_id && (
-                      <button
-                        type="button"
-                        onClick={() => handleViewResume(p.primary_resume_file_id!)}
-                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
-                      >
-                        View
-                      </button>
-                    )}
-                    <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
-                      {busy === "upload" ? "Uploading..." : hasResume ? "Replace" : "Upload PDF"}
-                      <input
-                        type="file"
-                        accept="application/pdf"
-                        disabled={busy !== null}
-                        onChange={handleResumeUpload}
-                        className="hidden"
-                      />
-                    </label>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-lg border border-slate-200">
+                  <span className="min-w-0 leading-snug">3. Primary Resume (PDF)</span>
+                  <div className="flex items-center justify-between sm:justify-end gap-2.5">
+                    <div className="flex items-center gap-3">
+                      {p?.primary_resume_file_id && (
+                        <button
+                          type="button"
+                          onClick={() => handleViewResume(p.primary_resume_file_id!)}
+                          className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                        >
+                          View
+                        </button>
+                      )}
+                      <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                        {busy === "upload" ? "Uploading..." : hasResume ? "Replace" : "Upload PDF"}
+                        <input
+                          type="file"
+                          accept="application/pdf"
+                          disabled={busy !== null}
+                          onChange={handleResumeUpload}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                     <Badge tone={hasResume ? "success" : "warn"}>{hasResume ? "Ready" : "Missing"}</Badge>
                   </div>
                 </div>
-                <div className="flex items-center justify-between p-3 rounded-md border border-slate-200">
-                  <span>4. Passport Photo (JPG/PNG)</span>
-                  <div className="flex items-center gap-2.5">
-                    {p?.photo_file_id && (
-                      <button
-                        type="button"
-                        onClick={() => handleViewResume(p.photo_file_id!)}
-                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
-                      >
-                        View
-                      </button>
-                    )}
-                    <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
-                      {busy === "upload-photo" ? "Uploading..." : hasPhoto ? "Replace" : "Upload"}
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg"
-                        disabled={busy !== null}
-                        onChange={handlePhotoUpload}
-                        className="hidden"
-                      />
-                    </label>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-lg border border-slate-200">
+                  <span className="min-w-0 leading-snug">4. Passport Photo (JPG/PNG)</span>
+                  <div className="flex items-center justify-between sm:justify-end gap-2.5">
+                    <div className="flex items-center gap-3">
+                      {p?.photo_file_id && (
+                        <button
+                          type="button"
+                          onClick={() => handleViewResume(p.photo_file_id!)}
+                          className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                        >
+                          View
+                        </button>
+                      )}
+                      <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                        {busy === "upload-photo" ? "Uploading..." : hasPhoto ? "Replace" : "Upload"}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg"
+                          disabled={busy !== null}
+                          onChange={handlePhotoUpload}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                     <Badge tone={hasPhoto ? "success" : "warn"}>{hasPhoto ? "Ready" : "Required"}</Badge>
                   </div>
                 </div>
                 <Link
                   to="/student/profile"
-                  className="flex items-center justify-between p-3 rounded-md border border-slate-200 hover:bg-slate-50"
+                  className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 hover:bg-slate-50"
                 >
-                  <span>5. LinkedIn / GitHub / Portfolio Links</span>
+                  <span className="min-w-0 leading-snug">5. LinkedIn / GitHub / Portfolio Links</span>
                   <Badge tone={hasLinks ? "success" : "neutral"}>{hasLinks ? "Added" : "Optional"}</Badge>
                 </Link>
               </div>
             </Card>
 
-            <Card className="p-6 space-y-4">
+            <Card className="p-4 sm:p-6 space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-slate-900">Upcoming Rounds &amp; Circulars</h2>
-                <Link to="/student/announcements" className="text-xs font-medium text-blue-900 hover:underline">
-                  All Circulars &rarr;
+                <h2 className="text-base font-semibold text-slate-900">Upcoming Interviews &amp; Notices</h2>
+                <Link to="/student/announcements" className="text-xs font-medium text-blue-900 hover:underline whitespace-nowrap">
+                  All Notices &rarr;
                 </Link>
               </div>
 
@@ -1132,8 +1145,8 @@ export function StudentDashboard() {
 
       {tab === "radar" && (
         <Card className="overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
               {(
                 [
                   { id: "all", label: `All (${radar.length})` },
@@ -1146,7 +1159,7 @@ export function StudentDashboard() {
                   key={f.id}
                   type="button"
                   onClick={() => setRadarFilter(f.id)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition ${
+                  className={`px-3 py-2 sm:py-1.5 rounded-lg sm:rounded-md text-xs font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
                     radarFilter === f.id ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                   }`}
                 >
@@ -1892,6 +1905,8 @@ export function StudentDashboard() {
       )}
 
       {tab === "ats" && <ResumeAtsAnalyzerCard hasPrimaryResume={hasResume} drives={radar} />}
+        </>
+      )}
     </WorkspaceLayout>
   );
 }

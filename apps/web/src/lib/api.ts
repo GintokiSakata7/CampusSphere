@@ -15,6 +15,26 @@ export function resolveApiBaseUrl(envBase?: string, hostname?: string): string {
 
 const SESSION_KEY = "cb_session_v1";
 
+let activeApiRequests = 0;
+const requestListeners = new Set<(count: number) => void>();
+
+function notifyRequestListeners() {
+  for (const listener of requestListeners) {
+    listener(activeApiRequests);
+  }
+}
+
+export function getActiveApiRequestCount(): number {
+  return activeApiRequests;
+}
+
+export function subscribeActiveApiRequests(listener: (count: number) => void): () => void {
+  requestListeners.add(listener);
+  return () => {
+    requestListeners.delete(listener);
+  };
+}
+
 export interface CoordinatorScopeDto {
   scopeType: string;
   departmentId: string | null;
@@ -99,7 +119,12 @@ function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+export interface ApiRequestOptions extends RequestInit {
+  silent?: boolean;
+}
+
+export async function apiRequest<T>(path: string, init?: ApiRequestOptions): Promise<T> {
+  const { silent = false, ...fetchInit } = init ?? {};
   const apiBase = resolveApiBaseUrl(
     import.meta.env.VITE_API_URL,
     typeof window !== "undefined" ? window.location.hostname : undefined
@@ -107,7 +132,7 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   const session = loadStoredSession();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    ...(init?.headers as Record<string, string> | undefined),
+    ...(fetchInit.headers as Record<string, string> | undefined),
   };
   if (session?.token && !headers.Authorization) {
     headers.Authorization = `Bearer ${session.token}`;
@@ -119,27 +144,38 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
     }
   }
 
-  const method = (init?.method ?? "GET").toUpperCase();
+  const method = (fetchInit.method ?? "GET").toUpperCase();
   const maxAttempts = method === "GET" ? 3 : 1;
   const retryDelaysMs = [350, 800];
 
   let res: Response | null = null;
   let lastFetchError: unknown = null;
 
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    try {
-      res = await fetch(`${apiBase}${path}`, { ...init, headers });
-      lastFetchError = null;
-      if (!RETRYABLE_GET_STATUSES.has(res.status) || attempt === maxAttempts - 1) {
-        break;
+  if (!silent) {
+    activeApiRequests += 1;
+    notifyRequestListeners();
+  }
+  try {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        res = await fetch(`${apiBase}${path}`, { ...fetchInit, headers });
+        lastFetchError = null;
+        if (!RETRYABLE_GET_STATUSES.has(res.status) || attempt === maxAttempts - 1) {
+          break;
+        }
+      } catch (err) {
+        lastFetchError = err;
+        if (attempt === maxAttempts - 1) {
+          throw err;
+        }
       }
-    } catch (err) {
-      lastFetchError = err;
-      if (attempt === maxAttempts - 1) {
-        throw err;
-      }
+      await waitMs(retryDelaysMs[attempt] ?? 500);
     }
-    await waitMs(retryDelaysMs[attempt] ?? 500);
+  } finally {
+    if (!silent) {
+      activeApiRequests = Math.max(0, activeApiRequests - 1);
+      notifyRequestListeners();
+    }
   }
 
   if (!res) {
@@ -346,5 +382,5 @@ export function checkEmailAvailability(email: string) {
         message: string;
       } | null;
     };
-  }>(`/api/v1/auth/check-email?email=${encodeURIComponent(email.trim().toLowerCase())}`);
+  }>(`/api/v1/auth/check-email?email=${encodeURIComponent(email.trim().toLowerCase())}`, { silent: true });
 }

@@ -53,7 +53,7 @@ export function RegisterCollegePage() {
           <FieldLabel htmlFor="college_name">Institution Name</FieldLabel>
           <Input id="college_name" name="college_name" required placeholder="ABC Institute of Technology" />
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <FieldLabel htmlFor="aishe_code">AISHE / AICTE Code</FieldLabel>
             <Input id="aishe_code" name="aishe_code" required placeholder="C-12345" />
@@ -63,7 +63,7 @@ export function RegisterCollegePage() {
             <Input id="official_domain" name="official_domain" required placeholder="abcit.edu.in" />
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <FieldLabel htmlFor="city">City</FieldLabel>
             <Input id="city" name="city" required placeholder="Bengaluru" />
@@ -77,7 +77,7 @@ export function RegisterCollegePage() {
           <FieldLabel htmlFor="tpo_name">Primary TPO Full Name</FieldLabel>
           <Input id="tpo_name" name="tpo_name" required placeholder="Dr. Ananya Rao" />
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <FieldLabel htmlFor="tpo_email">Official TPO Email</FieldLabel>
             <Input id="tpo_email" name="tpo_email" type="email" required placeholder="tpo@abcit.edu.in" />

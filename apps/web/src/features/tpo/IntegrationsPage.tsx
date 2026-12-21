@@ -9,6 +9,7 @@ import {
   FeedbackBanners,
   FieldLabel,
   Input,
+  LoadingCard,
   PageHeader,
   Tabs,
 } from "../../components/ui/primitives.js";
@@ -78,6 +79,7 @@ export function IntegrationsPage() {
   const [params] = useSearchParams();
   const [tab, setTab] = useState<"hub" | "utility-combine">("hub");
   const [statusData, setStatusData] = useState<GoogleStatusData | null>(null);
+  const [loading, setLoading] = useState(true);
   const [drives, setDrives] = useState<DriveOption[]>([]);
   const [jumpDriveId, setJumpDriveId] = useState("");
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
@@ -100,6 +102,7 @@ export function IntegrationsPage() {
   const [combineResult, setCombineResult] = useState<CombineResult | null>(null);
 
   const load = useCallback(() => {
+    setLoading(true);
     Promise.all([
       apiRequest<{ data: GoogleStatusData }>("/api/v1/integrations/google/status"),
       apiRequest<{ data: DriveOption[] }>("/api/v1/drives"),
@@ -110,7 +113,8 @@ export function IntegrationsPage() {
         setDrives(driveList);
         setJumpDriveId((prev) => prev || driveList[0]?.id || "");
       })
-      .catch((err) => showError(err, "Failed to load Google Workspace status."));
+      .catch((err) => showError(err, "Failed to load Google Workspace status."))
+      .finally(() => setLoading(false));
   }, [showError]);
 
   useEffect(() => {
@@ -244,7 +248,10 @@ export function IntegrationsPage() {
         ]}
       />
 
-      {tab === "hub" && (
+      {tab === "hub" &&
+        (loading && !statusData ? (
+          <LoadingCard label="Loading Google Workspace connection & sync logs..." rows={4} />
+        ) : (
         <div className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <Card className="p-6 space-y-4">
@@ -343,7 +350,7 @@ export function IntegrationsPage() {
                   )}
                 </div>
 
-                <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                <div className="p-3.5 rounded-md bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <div className="font-semibold text-slate-900">Student Directory Import (CSV or Google Sheet)</div>
                     <p className="text-slate-600 mt-0.5">Import or validate batches directly from CSV or Google Sheets.</p>
@@ -359,7 +366,7 @@ export function IntegrationsPage() {
             </Card>
           </div>
 
-          <Card className="p-5">
+          <Card className="p-4 sm:p-5">
             <div className="flex items-center justify-between gap-2 mb-3">
               <h3 className="text-sm font-semibold text-slate-900">
                 Linked Google Forms Across Drives ({statusData?.form_links.length ?? 0})
@@ -373,9 +380,9 @@ export function IntegrationsPage() {
             ) : (
               <div className="divide-y divide-slate-100 text-sm">
                 {statusData.form_links.map((l) => (
-                  <div key={l.id} className="py-3 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="font-medium text-slate-900">
+                  <div key={l.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-900 break-words">
                         {l.formTitle} &rarr; <span className="text-slate-600">{l.driveTitle}</span>
                       </div>
                       <div className="text-xs text-slate-500">
@@ -383,7 +390,7 @@ export function IntegrationsPage() {
                         {l.lastSyncedAt ? formatDateTime(l.lastSyncedAt) : "Never"}
                       </div>
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2 shrink-0">
                       <Link
                         to={`/tpo/drives?driveId=${l.driveId}&tab=forms-sheets`}
                         className="px-3 py-1.5 rounded-md border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
@@ -404,15 +411,15 @@ export function IntegrationsPage() {
             )}
           </Card>
 
-          <Card className="p-5">
+          <Card className="p-4 sm:p-5">
             <h3 className="text-sm font-semibold text-slate-900 mb-3">Recent Sync &amp; Reconciliation Audit Log</h3>
             {!statusData || statusData.recent_logs.length === 0 ? (
               <EmptyState title="No integration runs recorded yet" />
             ) : (
               <ul className="divide-y divide-slate-100 text-xs">
                 {statusData.recent_logs.map((l) => (
-                  <li key={l.id} className="py-2.5 flex flex-wrap justify-between gap-2">
-                    <div>
+                  <li key={l.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3">
+                    <div className="min-w-0 break-words">
                       <span className="font-medium text-slate-900">{formatLabel(l.operationType)}</span>{" "}
                       <span className="text-slate-500">{l.sourceRef ?? ""}</span>
                       {l.driveId && (
@@ -425,7 +432,7 @@ export function IntegrationsPage() {
                         </>
                       )}
                     </div>
-                    <div className="text-slate-600 tabular-nums">
+                    <div className="text-slate-600 tabular-nums whitespace-nowrap shrink-0">
                       Matched {l.matchedCount} &bull; Applied/Created {l.createdCount} &bull; Skipped {l.skippedCount} &bull;{" "}
                       {formatDateTime(l.createdAt)}
                     </div>
@@ -435,7 +442,7 @@ export function IntegrationsPage() {
             )}
           </Card>
         </div>
-      )}
+        ))}
 
       {tab === "utility-combine" && (
         <div className="space-y-6">

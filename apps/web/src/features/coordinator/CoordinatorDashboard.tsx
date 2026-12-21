@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   Card,
+  DashboardSkeleton,
   EmptyState,
   FeedbackBanners,
   FieldLabel,
@@ -140,6 +141,7 @@ export function CoordinatorDashboard() {
   const studentEmailCheck = useEmailAvailability(studentEmail, tab === "add");
 
   const [editStudent, setEditStudent] = useState<{ id: string; name: string; cgpa: string; backlogs: string } | null>(null);
+  const [loading, setLoading] = useState(true);
   const [inspectDriveId, setInspectDriveId] = useState<string | null>(null);
   const [driveApplicants, setDriveApplicants] = useState<ScopedApplicant[]>([]);
   const [driveNotRegistered, setDriveNotRegistered] = useState<ScopedNotRegistered[]>([]);
@@ -156,6 +158,7 @@ export function CoordinatorDashboard() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
+    setLoading(true);
     Promise.all([
       apiRequest<{ data: CoordinatorData }>("/api/v1/dashboards/coordinator"),
       apiRequest<{ data: OrgOpt[] }>("/api/v1/org/departments"),
@@ -172,7 +175,8 @@ export function CoordinatorDashboard() {
         setDeptId((prev) => prev || (d.data.length === 1 ? d.data[0]!.id : ""));
         setBatchId((prev) => prev || (ba.data.length === 1 ? ba.data[0]!.id : ""));
       })
-      .catch((err) => showError(err, "Failed to load coordinator workspace."));
+      .catch((err) => showError(err, "Failed to load coordinator workspace."))
+      .finally(() => setLoading(false));
   }, [showError]);
 
   useEffect(() => {
@@ -357,6 +361,10 @@ export function CoordinatorDashboard() {
 
       <FeedbackBanners error={error} notice={notice} />
 
+      {loading && !data ? (
+        <DashboardSkeleton label="Loading coordinator workspace..." />
+      ) : (
+        <>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard label="Assigned Students" value={data?.metrics.assigned_students ?? 0} />
         <StatCard label="Placed Students" value={data?.metrics.placed_students ?? 0} />
@@ -948,6 +956,8 @@ export function CoordinatorDashboard() {
             )}
           </Card>
         </div>
+      )}
+        </>
       )}
     </WorkspaceLayout>
   );

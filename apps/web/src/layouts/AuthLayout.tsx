@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { BrandLogo } from "../components/ui/primitives.js";
 
 export function AuthLayout({
   title,
@@ -16,8 +17,11 @@ export function AuthLayout({
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center px-4 py-10">
       <div className="w-full max-w-md">
         <div className="mb-6">
-          <div className="text-xs font-semibold uppercase tracking-wider text-blue-900">CampusSphere</div>
-          <h1 className="text-xl font-semibold text-slate-900 mt-1">{title}</h1>
+          <div className="flex items-center gap-2.5">
+            <BrandLogo size="sm" />
+            <div className="text-xs font-semibold uppercase tracking-wider text-blue-900">CampusSphere</div>
+          </div>
+          <h1 className="text-xl font-semibold text-slate-900 mt-2.5">{title}</h1>
           <p className="text-sm text-slate-600 mt-1">{subtitle}</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-6">{children}</div>

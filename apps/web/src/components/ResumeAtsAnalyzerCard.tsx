@@ -172,7 +172,7 @@ export function ResumeAtsAnalyzerCard({
                 }}
                 className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed ${
                   resumeSource === "primary_resume"
-                    ? "bg-slate-900 text-white"
+                    ? "bg-[#0A2E2B] text-white"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
@@ -186,7 +186,7 @@ export function ResumeAtsAnalyzerCard({
                 }}
                 className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition ${
                   resumeSource === "uploaded_pdf"
-                    ? "bg-slate-900 text-white"
+                    ? "bg-[#0A2E2B] text-white"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
@@ -255,7 +255,7 @@ export function ResumeAtsAnalyzerCard({
                 }}
                 className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed ${
                   jdMode === "existing_drive"
-                    ? "bg-slate-900 text-white"
+                    ? "bg-[#0A2E2B] text-white"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
@@ -269,7 +269,7 @@ export function ResumeAtsAnalyzerCard({
                 }}
                 className={`px-2.5 py-1 rounded text-xs font-medium cursor-pointer transition ${
                   jdMode === "manual_jd"
-                    ? "bg-slate-900 text-white"
+                    ? "bg-[#0A2E2B] text-white"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
@@ -311,7 +311,7 @@ export function ResumeAtsAnalyzerCard({
                 value={manualJd}
                 onChange={(e) => setManualJd(e.target.value)}
                 placeholder="Paste the full job description, required skills, and responsibilities here..."
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                className="w-full px-3 py-2 border border-slate-300 rounded-md text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-[#04786E]"
               />
             </div>
           )}
@@ -347,7 +347,7 @@ export function ResumeAtsAnalyzerCard({
                 <span className="text-xs text-slate-500">/ 100 &bull; {analysis.word_count} words</span>
               </div>
               <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                <div className="h-full bg-slate-900 transition-all" style={{ width: `${analysis.ats_score}%` }} />
+                <div className="h-full bg-[#0A2E2B] transition-all" style={{ width: `${analysis.ats_score}%` }} />
               </div>
             </div>
 
@@ -381,7 +381,7 @@ export function ResumeAtsAnalyzerCard({
                   </div>
                   <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-blue-900 transition-all"
+                      className="h-full bg-[#00B87C] transition-all"
                       style={{ width: `${analysis.jd_match_score}%` }}
                     />
                   </div>
@@ -478,7 +478,7 @@ export function ResumeAtsAnalyzerCard({
               <button
                 type="button"
                 onClick={() => setShowExtracted((v) => !v)}
-                className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
               >
                 {showExtracted ? "Hide Extracted Resume Text" : "Preview Extracted Resume Text"}
               </button>

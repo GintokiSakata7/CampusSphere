@@ -743,7 +743,7 @@ export function StudentDashboard() {
                   href={d.company_website}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-medium text-blue-900 hover:underline break-all"
+                  className="inline-flex items-center gap-1 font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline break-all"
                 >
                   {d.company_website} <ExternalLink className="w-3 h-3 shrink-0" />
                 </a>
@@ -817,7 +817,7 @@ export function StudentDashboard() {
                     </Button>
                   )
                 ) : missingResumeOnly ? (
-                  <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white border border-slate-900 transition cursor-pointer">
+                  <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-sm font-medium bg-[#0A2E2B] hover:bg-[#0F423E] text-white border border-[#0A2E2B] transition cursor-pointer">
                     {busy === "upload" ? "Uploading Resume..." : "Upload Resume to Apply"}
                     <input
                       type="file"
@@ -989,7 +989,7 @@ export function StudentDashboard() {
 
               <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-slate-900 transition-all"
+                  className="h-full bg-[#0A2E2B] transition-all"
                   style={{ width: `${Math.min(100, Math.max(0, p?.profile_completeness_pct ?? 0))}%` }}
                 />
               </div>
@@ -1019,7 +1019,7 @@ export function StudentDashboard() {
                         <button
                           type="button"
                           onClick={() => handleViewResume(p.primary_resume_file_id!)}
-                          className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                          className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                         >
                           View
                         </button>
@@ -1046,7 +1046,7 @@ export function StudentDashboard() {
                         <button
                           type="button"
                           onClick={() => handleViewResume(p.photo_file_id!)}
-                          className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                          className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                         >
                           View
                         </button>
@@ -1078,7 +1078,7 @@ export function StudentDashboard() {
             <Card className="p-4 sm:p-6 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-base font-semibold text-slate-900">Upcoming Interviews &amp; Notices</h2>
-                <Link to="/student/announcements" className="text-xs font-medium text-blue-900 hover:underline whitespace-nowrap">
+                <Link to="/student/announcements" className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline whitespace-nowrap">
                   All Notices &rarr;
                 </Link>
               </div>
@@ -1125,7 +1125,7 @@ export function StudentDashboard() {
               <h2 className="text-sm font-semibold text-slate-900">
                 Active Placement Drives ({openEligibleDrives.length > 0 ? openEligibleDrives.length : radar.length})
               </h2>
-              <Link to="/student/drives" className="text-xs font-medium text-blue-900 hover:underline">
+              <Link to="/student/drives" className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline">
                 View All Drives &rarr;
               </Link>
             </div>
@@ -1160,7 +1160,7 @@ export function StudentDashboard() {
                   type="button"
                   onClick={() => setRadarFilter(f.id)}
                   className={`px-3 py-2 sm:py-1.5 rounded-lg sm:rounded-md text-xs font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
-                    radarFilter === f.id ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    radarFilter === f.id ? "bg-[#0A2E2B] text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                   }`}
                 >
                   {f.label}
@@ -1268,7 +1268,7 @@ export function StudentDashboard() {
       {tab === "mock-tests" && (
         <div className="space-y-4">
           {lastMockReview && (
-            <Card className="p-5 border-blue-200 bg-blue-50/40 space-y-3">
+            <Card className="p-5 border-teal-200 bg-teal-50/40 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold text-slate-900">
                   Latest Result: {lastMockReview.score}/{lastMockReview.maxScore} ({lastMockReview.percentage}%)
@@ -1348,7 +1348,7 @@ export function StudentDashboard() {
                                     key={optIdx}
                                     className={`flex items-center gap-2 p-2.5 rounded border text-xs cursor-pointer ${
                                       mockAnswers[qIdx] === optIdx
-                                        ? "border-slate-900 bg-white font-medium"
+                                        ? "border-[#04786E] bg-emerald-50/40 font-medium"
                                         : "border-slate-200 bg-white/70"
                                     }`}
                                   >
@@ -1613,7 +1613,7 @@ export function StudentDashboard() {
                       <button
                         type="button"
                         onClick={() => handleViewResume(p.primary_resume_file_id!)}
-                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                        className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                       >
                         View PDF
                       </button>
@@ -1656,7 +1656,7 @@ export function StudentDashboard() {
                       <button
                         type="button"
                         onClick={() => handleViewResume(p.photo_file_id!)}
-                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                        className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                       >
                         View Photo
                       </button>
@@ -1690,7 +1690,7 @@ export function StudentDashboard() {
               </div>
               <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-slate-900 transition-all"
+                  className="h-full bg-[#0A2E2B] transition-all"
                   style={{ width: `${Math.min(100, Math.max(0, p.profile_completeness_pct ?? 0))}%` }}
                 />
               </div>

@@ -377,7 +377,7 @@ export function GoogleFormResponsesPanel({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-blue-900 shrink-0" />
+                <ShieldCheck className="w-4 h-4 text-[#04786E] shrink-0" />
                 <span>Student Information Verification &amp; Bulk Sync</span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -414,9 +414,9 @@ export function GoogleFormResponsesPanel({
               <div className="text-[11px] uppercase tracking-wide text-slate-500">Total Submitted</div>
               <div className="text-lg font-semibold text-slate-900 tabular-nums">{counts.total}</div>
             </div>
-            <div className="rounded-md border border-blue-200 bg-blue-50/60 px-3 py-2">
-              <div className="text-[11px] uppercase tracking-wide text-blue-800">Matched — Ready to Sync</div>
-              <div className="text-lg font-semibold text-blue-950 tabular-nums">{counts.syncableTotal}</div>
+            <div className="rounded-md border border-teal-200 bg-teal-50/60 px-3 py-2">
+              <div className="text-[11px] uppercase tracking-wide text-[#04786E]">Matched — Ready to Sync</div>
+              <div className="text-lg font-semibold text-[#0A2E2B] tabular-nums">{counts.syncableTotal}</div>
               {counts.rollMatchedEmailDiffers > 0 && (
                 <div className="text-[11px] text-amber-800">
                   {counts.rollMatchedEmailDiffers} matched by Roll No (email differs)
@@ -451,7 +451,7 @@ export function GoogleFormResponsesPanel({
                 onClick={() => setStatusFilter(pill.id)}
                 className={`px-3 py-1.5 sm:px-2.5 sm:py-1 rounded-lg sm:rounded text-xs font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
                   statusFilter === pill.id
-                    ? "bg-slate-900 text-white"
+                    ? "bg-[#0A2E2B] text-white"
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
@@ -540,7 +540,7 @@ export function GoogleFormResponsesPanel({
                             No exact Email or Roll match in CampusBridge
                           </div>
                           {v.suggestedStudent && (
-                            <div className="text-[11px] text-blue-900 bg-blue-50 border border-blue-200 rounded px-2 py-1">
+                            <div className="text-[11px] text-[#04786E] bg-teal-50 border border-teal-200 rounded px-2 py-1">
                               Possible match: <span className="font-semibold">{v.suggestedStudent.fullName}</span> (
                               <span className="font-mono">{v.suggestedStudent.rollNumber}</span>,{" "}
                               {v.suggestedStudent.email}) — {v.suggestionReason}
@@ -568,7 +568,7 @@ export function GoogleFormResponsesPanel({
                           <button
                             type="button"
                             onClick={() => onOpenResume(r.resume_file_id!)}
-                            className="text-blue-900 underline font-medium cursor-pointer"
+                            className="text-[#04786E] underline font-medium cursor-pointer"
                           >
                             Resume
                           </button>
@@ -831,7 +831,7 @@ export function GoogleFormResponsesPanel({
                 {isOnboarding && (
                   <form
                     onSubmit={handleOnboardAndSync}
-                    className="p-3.5 rounded-lg bg-blue-50/60 border border-blue-200 space-y-2.5"
+                    className="p-3.5 rounded-lg bg-teal-50/60 border border-teal-200 space-y-2.5"
                   >
                     <div className="text-xs font-semibold text-slate-900">
                       Verify &amp; Add Student to CampusBridge Roster
@@ -934,7 +934,7 @@ export function GoogleFormResponsesPanel({
                           <button
                             type="button"
                             onClick={() => onOpenResume(val.slice(5))}
-                            className="font-medium text-blue-900 hover:underline cursor-pointer"
+                            className="font-medium text-[#04786E] hover:underline cursor-pointer"
                           >
                             View Bucket File
                           </button>
@@ -943,7 +943,7 @@ export function GoogleFormResponsesPanel({
                             href={val}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="font-medium text-blue-900 hover:underline"
+                            className="font-medium text-[#04786E] hover:underline"
                           >
                             Open Link
                           </a>

@@ -1,5 +1,33 @@
 @import "tailwindcss";
 
+:root {
+  accent-color: #04786e;
+}
+
+@layer base {
+  html,
+  body {
+    caret-color: transparent;
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  input,
+  textarea,
+  select,
+  [contenteditable="true"],
+  [role="textbox"] {
+    caret-color: #0a2e2b;
+  }
+
+  button,
+  [role="button"],
+  [role="tab"],
+  nav a {
+    user-select: none;
+  }
+}
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -22,11 +50,11 @@
 }
 
 .animate-cb-progress {
-  animation: cb-progress-indeterminate 1s ease-in-out infinite;
+  animation: cb-progress-indeterminate 1.05s ease-in-out infinite;
   transform-origin: left center;
 }
 
-@keyframes cb-orbit-spin {
+@keyframes cb-arc-rotate {
   0% {
     transform: rotate(0deg);
   }
@@ -35,6 +63,25 @@
   }
 }
 
-.animate-cb-orbit {
-  animation: cb-orbit-spin 0.9s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+@keyframes cb-arc-dash {
+  0% {
+    stroke-dasharray: 24 240;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 165 240;
+    stroke-dashoffset: -45;
+  }
+  100% {
+    stroke-dasharray: 24 240;
+    stroke-dashoffset: -238;
+  }
+}
+
+.animate-cb-arc-rotate {
+  animation: cb-arc-rotate 1.4s linear infinite;
+}
+
+.animate-cb-arc-dash {
+  animation: cb-arc-dash 1.4s ease-in-out infinite;
 }

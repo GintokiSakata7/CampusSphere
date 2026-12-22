@@ -368,7 +368,7 @@ export function LoginPage() {
                   setError(null);
                   setNotice(null);
                 }}
-                className="text-xs text-blue-900 hover:underline cursor-pointer"
+                className="text-xs text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
               >
                 Change / Reset Password with OTP
               </button>

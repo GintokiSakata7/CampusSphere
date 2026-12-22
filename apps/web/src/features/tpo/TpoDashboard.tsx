@@ -109,30 +109,30 @@ export function TpoDashboard() {
         title="Placement Cell Overview"
         description="Track students, drives, and offers at a glance, or jump straight into your next task."
         actions={
-          <>
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full sm:w-auto">
             <Link
               to="/tpo/drives?tab=create"
-              className="inline-flex items-center px-3.5 py-2 rounded-lg sm:rounded-md text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white transition"
+              className="inline-flex items-center justify-center px-3 py-2 rounded-lg sm:rounded-md text-xs sm:text-sm font-medium bg-[#0A2E2B] hover:bg-[#0F423E] text-white transition whitespace-nowrap"
             >
               + New Drive
             </Link>
             <Link
               to="/tpo/students"
-              className="inline-flex items-center px-3.5 py-2 rounded-lg sm:rounded-md text-sm font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 transition"
+              className="inline-flex items-center justify-center px-3 py-2 rounded-lg sm:rounded-md text-xs sm:text-sm font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 transition whitespace-nowrap"
             >
               Manage Students
             </Link>
             {data && (
               <>
-                <Button variant="secondary" disabled={exportingPdf} onClick={handleExportPdf}>
+                <Button variant="secondary" className="px-2.5 sm:px-3 py-2 text-xs sm:text-sm text-center leading-tight sm:whitespace-nowrap" disabled={exportingPdf} onClick={handleExportPdf}>
                   {exportingPdf ? "Generating PDF..." : "Download Summary PDF"}
                 </Button>
-                <Button variant="secondary" onClick={handleExportSummary}>
+                <Button variant="secondary" className="px-2.5 sm:px-3 py-2 text-xs sm:text-sm text-center leading-tight sm:whitespace-nowrap" onClick={handleExportSummary}>
                   Export Summary CSV
                 </Button>
               </>
             )}
-          </>
+          </div>
         }
       />
 

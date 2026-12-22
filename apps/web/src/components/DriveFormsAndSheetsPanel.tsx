@@ -448,7 +448,7 @@ export function DriveFormsAndSheetsPanel({
   return (
     <div className="space-y-5">
       <div
-        className="flex flex-nowrap sm:flex-wrap gap-2 border-b border-slate-200 pb-3 overflow-x-auto no-scrollbar"
+        className="flex sm:inline-flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 rounded-xl bg-emerald-950/[0.04] border border-emerald-950/10 max-w-full overflow-x-auto no-scrollbar"
         role="tablist"
         aria-label="Drive registration and Google integrations"
       >
@@ -465,10 +465,10 @@ export function DriveFormsAndSheetsPanel({
             role="tab"
             aria-selected={activePanelSection === section}
             onClick={() => setActivePanelSection(section)}
-            className={`rounded-lg px-3 py-2 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`rounded-lg px-3.5 py-2 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
               activePanelSection === section
-                ? "bg-slate-900 text-white shadow-sm"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900"
+                ? "bg-white text-[#0A2E2B] shadow-xs border border-emerald-950/10"
+                : "text-slate-600 hover:text-[#0A2E2B] border border-transparent"
             }`}
           >
             {label}
@@ -600,7 +600,7 @@ export function DriveFormsAndSheetsPanel({
                     href={googleFormUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-mono text-blue-900 underline break-all"
+                    className="font-mono text-[#04786E] hover:text-[#0A2E2B] underline break-all"
                   >
                     {googleFormUrl}
                   </a>
@@ -749,7 +749,7 @@ export function DriveFormsAndSheetsPanel({
                         type="button"
                         onClick={() => setSheetSource("csv")}
                         className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
-                          sheetSource === "csv" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+                          sheetSource === "csv" ? "bg-[#0A2E2B] text-white" : "text-slate-600 hover:text-slate-900"
                         }`}
                       >
                         Upload CSV
@@ -758,7 +758,7 @@ export function DriveFormsAndSheetsPanel({
                         type="button"
                         onClick={() => setSheetSource("gsheet")}
                         className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
-                          sheetSource === "gsheet" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+                          sheetSource === "gsheet" ? "bg-[#0A2E2B] text-white" : "text-slate-600 hover:text-slate-900"
                         }`}
                       >
                         Google Sheet
@@ -969,7 +969,7 @@ export function DriveFormsAndSheetsPanel({
                         href={reconcileResult.pushed_sheet.spreadsheet_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="text-xs font-medium text-blue-900 underline self-center mr-2"
+                        className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] underline self-center mr-2"
                       >
                         Open in Google Sheets &rarr;
                       </a>
@@ -1050,7 +1050,7 @@ export function DriveFormsAndSheetsPanel({
                 </p>
               </div>
               {!isGoogleConnected && (
-                <Link to="/tpo/integrations" className="text-xs font-medium text-blue-900 hover:underline">
+                <Link to="/tpo/integrations" className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline">
                   Connect Google Workspace &rarr;
                 </Link>
               )}

@@ -355,70 +355,123 @@ export function RecruiterDashboard() {
           ) : visibleApplicants.length === 0 ? (
             <EmptyState title="No matching applicants" description="No candidates match this filter yet." />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                    <th className="py-2.5 px-3 w-8"></th>
-                    <th className="py-2.5 px-3">Student</th>
-                    <th className="py-2.5 px-3">Academics</th>
-                    <th className="py-2.5 px-3">Stage</th>
-                    <th className="py-2.5 px-3">Status</th>
-                    <th className="py-2.5 px-3">Resume</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {visibleApplicants.map((a) => (
-                    <tr key={a.applicationId} className="hover:bg-slate-50/60">
-                      <td className="py-2.5 px-3">
-                        <input
-                          type="checkbox"
-                          disabled={a.status === "withdrawn"}
-                          checked={selectedAppIds.includes(a.applicationId)}
-                          onChange={() => toggleApplicant(a.applicationId)}
-                        />
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-medium text-slate-900">{a.fullName}</div>
-                        <div className="text-xs text-slate-500">
-                          {a.rollNumber} &bull; {a.email}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-xs text-slate-700">
-                        CGPA {a.currentCgpa ?? "—"} &bull; {a.activeBacklogs ?? 0} backlogs
-                      </td>
-                      <td className="py-2.5 px-3 text-xs text-slate-700">{a.current_stage_name ?? "Registered"}</td>
-                      <td className="py-2.5 px-3">
-                        <Badge
-                          tone={
-                            a.status === "selected"
-                              ? "success"
-                              : a.status === "rejected" || a.status === "withdrawn"
-                                ? "danger"
-                                : "info"
-                          }
-                        >
-                          {formatLabel(a.status)}
-                        </Badge>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        {a.resumeFileId ? (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenResume(a.resumeFileId!)}
-                            className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+            <>
+              <div className="md:hidden divide-y divide-slate-100">
+                {visibleApplicants.map((a) => (
+                  <div key={a.applicationId} className="p-4 space-y-2.5 text-xs">
+                    <div className="flex items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        disabled={a.status === "withdrawn"}
+                        checked={selectedAppIds.includes(a.applicationId)}
+                        onChange={() => toggleApplicant(a.applicationId)}
+                        className="mt-1 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold text-sm text-[#0A2E2B]">{a.fullName}</div>
+                            <div className="text-slate-500 break-all">
+                              {a.rollNumber} &bull; {a.email}
+                            </div>
+                          </div>
+                          <Badge
+                            tone={
+                              a.status === "selected"
+                                ? "success"
+                                : a.status === "rejected" || a.status === "withdrawn"
+                                  ? "danger"
+                                  : "info"
+                            }
                           >
-                            View PDF
-                          </button>
-                        ) : (
-                          <span className="text-xs text-slate-400">None</span>
-                        )}
-                      </td>
+                            {formatLabel(a.status)}
+                          </Badge>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mt-2 text-slate-600">
+                          <span>
+                            CGPA {a.currentCgpa ?? "—"} &bull; {a.activeBacklogs ?? 0} backlogs &bull;{" "}
+                            <span className="font-medium text-slate-800">{a.current_stage_name ?? "Registered"}</span>
+                          </span>
+                          {a.resumeFileId && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenResume(a.resumeFileId!)}
+                              className="font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
+                            >
+                              View Resume PDF
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                      <th className="py-2.5 px-3 w-8"></th>
+                      <th className="py-2.5 px-3">Student</th>
+                      <th className="py-2.5 px-3">Academics</th>
+                      <th className="py-2.5 px-3">Stage</th>
+                      <th className="py-2.5 px-3">Status</th>
+                      <th className="py-2.5 px-3">Resume</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visibleApplicants.map((a) => (
+                      <tr key={a.applicationId} className="hover:bg-slate-50/60">
+                        <td className="py-2.5 px-3">
+                          <input
+                            type="checkbox"
+                            disabled={a.status === "withdrawn"}
+                            checked={selectedAppIds.includes(a.applicationId)}
+                            onChange={() => toggleApplicant(a.applicationId)}
+                          />
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-medium text-slate-900">{a.fullName}</div>
+                          <div className="text-xs text-slate-500">
+                            {a.rollNumber} &bull; {a.email}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-slate-700">
+                          CGPA {a.currentCgpa ?? "—"} &bull; {a.activeBacklogs ?? 0} backlogs
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-slate-700">{a.current_stage_name ?? "Registered"}</td>
+                        <td className="py-2.5 px-3">
+                          <Badge
+                            tone={
+                              a.status === "selected"
+                                ? "success"
+                                : a.status === "rejected" || a.status === "withdrawn"
+                                  ? "danger"
+                                  : "info"
+                            }
+                          >
+                            {formatLabel(a.status)}
+                          </Badge>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          {a.resumeFileId ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenResume(a.resumeFileId!)}
+                              className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
+                            >
+                              View PDF
+                            </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">None</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
 
           {applicants.length > 0 && (

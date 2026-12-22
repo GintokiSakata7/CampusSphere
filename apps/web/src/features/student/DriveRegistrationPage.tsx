@@ -406,7 +406,7 @@ export function DriveRegistrationPage() {
                       <button
                         type="button"
                         onClick={() => void openStudentAsset(data.prefill!.primary_resume_file_id!).catch((err) => showError(err, "Unable to open PDF."))}
-                        className="font-medium text-blue-900 hover:underline cursor-pointer"
+                        className="font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                       >
                         View PDF
                       </button>
@@ -448,7 +448,7 @@ export function DriveRegistrationPage() {
                       <button
                         type="button"
                         onClick={() => void openStudentAsset(data.prefill!.photo_file_id!).catch((err) => showError(err, "Unable to open photo."))}
-                        className="font-medium text-blue-900 hover:underline cursor-pointer"
+                        className="font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                       >
                         View
                       </button>
@@ -512,7 +512,7 @@ export function DriveRegistrationPage() {
                                   showError(err, "Unable to open uploaded file.")
                                 )
                               }
-                              className="font-medium text-blue-900 underline cursor-pointer"
+                              className="font-medium text-[#04786E] hover:text-[#0A2E2B] underline cursor-pointer"
                             >
                               View Uploaded File
                             </button>
@@ -521,7 +521,7 @@ export function DriveRegistrationPage() {
                               href={strVal}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="font-medium text-blue-900 underline"
+                              className="font-medium text-[#04786E] hover:text-[#0A2E2B] underline"
                             >
                               Open Uploaded Link
                             </a>
@@ -550,7 +550,7 @@ export function DriveRegistrationPage() {
                       href={data.drive.external_form_url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-block text-sm font-medium text-blue-900 underline"
+                      className="inline-block text-sm font-medium text-[#04786E] hover:text-[#0A2E2B] underline"
                     >
                       Open Company Portal Form &rarr;
                     </a>
@@ -601,7 +601,7 @@ export function DriveRegistrationPage() {
                       href={data.drive.google_form_url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-900 hover:underline whitespace-nowrap"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline whitespace-nowrap"
                     >
                       Linked Google Form <ExternalLink className="w-3 h-3" />
                     </a>
@@ -740,7 +740,7 @@ export function DriveRegistrationPage() {
                                         showError(err, "Unable to open uploaded file.")
                                       )
                                     }
-                                    className="font-medium text-blue-900 hover:underline cursor-pointer"
+                                    className="font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                                   >
                                     View File
                                   </button>
@@ -811,7 +811,7 @@ export function DriveRegistrationPage() {
                             href={data.drive.external_form_url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-xs font-medium text-blue-900 underline"
+                            className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] underline"
                           >
                             1. Open Company Registration Form &rarr;
                           </a>

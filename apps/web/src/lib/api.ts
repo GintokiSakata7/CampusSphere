@@ -13,7 +13,7 @@ export function resolveApiBaseUrl(envBase?: string, hostname?: string): string {
   return "";
 }
 
-const SESSION_KEY = "cb_session_v1";
+export const SESSION_KEY = "cb_session_v1";
 
 let activeApiRequests = 0;
 const requestListeners = new Set<(count: number) => void>();
@@ -119,6 +119,16 @@ function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isPublicAuthAttempt(path: string): boolean {
+  return (
+    path.startsWith("/api/v1/auth/login") ||
+    path.startsWith("/api/v1/auth/platform/login") ||
+    path.startsWith("/api/v1/auth/mfa/verify-login") ||
+    path.startsWith("/api/v1/auth/invitations") ||
+    path.startsWith("/api/v1/auth/student/password-otp/")
+  );
+}
+
 export interface ApiRequestOptions extends RequestInit {
   silent?: boolean;
 }
@@ -187,11 +197,7 @@ export async function apiRequest<T>(path: string, init?: ApiRequestOptions): Pro
   }
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const isAuthAttempt =
-      path.startsWith("/api/v1/auth/login") ||
-      path.startsWith("/api/v1/auth/platform/login") ||
-      path.startsWith("/api/v1/auth/invitations");
-    if (res.status === 401 && session?.token && !isAuthAttempt && typeof window !== "undefined") {
+    if (res.status === 401 && !isPublicAuthAttempt(path) && typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("cb:unauthorized"));
     }
 
@@ -325,6 +331,9 @@ export async function downloadAuthenticatedBinary(path: string, filename: string
   }
   const res = await fetch(`${apiBase}${path}`, { method: "GET", headers });
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("cb:unauthorized"));
+    }
     const errPayload = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
     throw new ApiError(errPayload?.error?.message ?? `Download failed (${res.status})`, res.status);
   }

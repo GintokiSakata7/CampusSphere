@@ -439,48 +439,38 @@ export function CoordinatorDashboard() {
           {filteredStudents.length === 0 ? (
             <EmptyState title="No matching students in scope" description="Try clearing the search box or add a student in your assigned scope." />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-                  <tr>
-                    <th className="px-4 py-3 font-medium">Roll No</th>
-                    <th className="px-4 py-3 font-medium">Name</th>
-                    <th className="px-4 py-3 font-medium">Academics</th>
-                    <th className="px-4 py-3 font-medium">Resume</th>
-                    <th className="px-4 py-3 font-medium">Placement</th>
-                    <th className="px-4 py-3 font-medium text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredStudents.map((s) => (
-                    <tr key={s.id}>
-                      <td className="px-4 py-3 font-mono text-xs">{s.rollNumber}</td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{s.fullName}</div>
-                        <div className="text-xs text-slate-500">{s.email}</div>
-                      </td>
-                      <td className="px-4 py-3 tabular-nums text-slate-700">
+            <>
+              <div className="md:hidden divide-y divide-slate-100">
+                {filteredStudents.map((s) => (
+                  <div key={s.id} className="p-4 space-y-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-sm text-[#0A2E2B]">{s.fullName}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-[11px] text-slate-700">{s.rollNumber}</span>
+                        </div>
+                        <div className="text-slate-500 break-all mt-0.5">{s.email}</div>
+                      </div>
+                      <Badge tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
+                        {formatLabel(s.placementStatus)}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-slate-700">
+                      <span className="tabular-nums font-medium">
                         {s.currentCgpa ?? "0.00"} CGPA &bull; {s.activeBacklogs ?? 0} backlogs
-                      </td>
-                      <td className="px-4 py-3">
+                      </span>
+                      <div className="flex items-center gap-3">
                         {s.primaryResumeFileId ? (
                           <button
                             type="button"
                             onClick={() => handleViewResume(s.primaryResumeFileId!)}
-                            className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                            className="font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                           >
-                            View PDF
+                            Resume PDF
                           </button>
                         ) : (
-                          <Badge tone="warn">Missing</Badge>
+                          <Badge tone="warn">No Resume</Badge>
                         )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <Badge tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
-                          {formatLabel(s.placementStatus)}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3 text-right">
                         <button
                           type="button"
                           onClick={() =>
@@ -491,16 +481,79 @@ export function CoordinatorDashboard() {
                               backlogs: String(s.activeBacklogs ?? 0),
                             })
                           }
-                          className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                          className="font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                         >
                           Edit Academics
                         </button>
-                      </td>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                    <tr>
+                      <th className="px-4 py-3 font-medium">Roll No</th>
+                      <th className="px-4 py-3 font-medium">Name</th>
+                      <th className="px-4 py-3 font-medium">Academics</th>
+                      <th className="px-4 py-3 font-medium">Resume</th>
+                      <th className="px-4 py-3 font-medium">Placement</th>
+                      <th className="px-4 py-3 font-medium text-right">Actions</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredStudents.map((s) => (
+                      <tr key={s.id}>
+                        <td className="px-4 py-3 font-mono text-xs">{s.rollNumber}</td>
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-slate-900">{s.fullName}</div>
+                          <div className="text-xs text-slate-500">{s.email}</div>
+                        </td>
+                        <td className="px-4 py-3 tabular-nums text-slate-700">
+                          {s.currentCgpa ?? "0.00"} CGPA &bull; {s.activeBacklogs ?? 0} backlogs
+                        </td>
+                        <td className="px-4 py-3">
+                          {s.primaryResumeFileId ? (
+                            <button
+                              type="button"
+                              onClick={() => handleViewResume(s.primaryResumeFileId!)}
+                              className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
+                            >
+                              View PDF
+                            </button>
+                          ) : (
+                            <Badge tone="warn">Missing</Badge>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <Badge tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
+                            {formatLabel(s.placementStatus)}
+                          </Badge>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditStudent({
+                                id: s.id,
+                                name: s.fullName,
+                                cgpa: s.currentCgpa ?? "0.00",
+                                backlogs: String(s.activeBacklogs ?? 0),
+                              })
+                            }
+                            className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
+                          >
+                            Edit Academics
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </Card>
       )}
@@ -663,7 +716,7 @@ export function CoordinatorDashboard() {
                       type="button"
                       onClick={() => setDriveCohortTab(ct.id)}
                       className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                        driveCohortTab === ct.id ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700"
+                        driveCohortTab === ct.id ? "bg-[#0A2E2B] text-white" : "bg-slate-100 text-slate-700"
                       }`}
                     >
                       {ct.label}
@@ -713,7 +766,35 @@ export function CoordinatorDashboard() {
                         Download My Dept CSV ({driveApplicants.length})
                       </Button>
                     </div>
-                    <div className="overflow-x-auto">
+                    <div className="md:hidden divide-y divide-slate-100">
+                      {driveApplicants.map((a) => (
+                        <div key={a.applicationId} className="p-4 space-y-2 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-sm text-[#0A2E2B]">{a.fullName}</span>
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-[11px] text-slate-700">{a.rollNumber}</span>
+                              </div>
+                              <div className="text-slate-500 mt-0.5">
+                                CGPA {a.currentCgpa ?? "—"} &bull; {a.current_stage_name ?? "Registered"}
+                              </div>
+                            </div>
+                            <Badge tone={a.status === "selected" ? "success" : "info"}>{formatLabel(a.status)}</Badge>
+                          </div>
+                          {driveFormFields.length > 0 && (
+                            <div className="space-y-0.5 text-slate-600 bg-[#F6FAF8] rounded p-2">
+                              {driveFormFields.map((f) => (
+                                <div key={f.key}>
+                                  <span className="font-medium text-slate-700">{f.label}:</span>{" "}
+                                  {String(a.customAnswers?.[f.key] ?? "—")}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-left text-sm">
                         <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                           <tr>
@@ -791,7 +872,23 @@ export function CoordinatorDashboard() {
                           : `Nudge Cohort via Email (${driveNotRegistered.length})`}
                       </Button>
                     </div>
-                    <div className="overflow-x-auto">
+                    <div className="md:hidden divide-y divide-slate-100">
+                      {driveNotRegistered.map((s) => (
+                        <div key={s.studentId} className="p-4 space-y-1.5 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-sm text-[#0A2E2B]">{s.fullName}</div>
+                              <div className="font-mono text-slate-500">{s.rollNumber} &bull; {s.currentCgpa.toFixed(2)} CGPA</div>
+                              <div className="text-slate-500 break-all">{s.email}</div>
+                            </div>
+                            <Badge tone={s.hasPrimaryResume ? "success" : "warn"}>
+                              {s.hasPrimaryResume ? "Resume Ready" : "Missing Resume"}
+                            </Badge>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-left text-sm">
                         <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                           <tr>
@@ -833,28 +930,41 @@ export function CoordinatorDashboard() {
                 (driveIneligible.length === 0 ? (
                   <EmptyState title="No ineligible students in your cohort for this drive" />
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-                        <tr>
-                          <th className="px-4 py-2.5 font-medium">Roll No</th>
-                          <th className="px-4 py-2.5 font-medium">Student</th>
-                          <th className="px-4 py-2.5 font-medium">CGPA</th>
-                          <th className="px-4 py-2.5 font-medium">Reason</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {driveIneligible.map((s) => (
-                          <tr key={s.studentId}>
-                            <td className="px-4 py-2.5 font-mono text-xs">{s.rollNumber}</td>
-                            <td className="px-4 py-2.5">{s.fullName}</td>
-                            <td className="px-4 py-2.5 tabular-nums text-xs">{s.currentCgpa.toFixed(2)}</td>
-                            <td className="px-4 py-2.5 text-xs text-rose-700">{s.unmetReasons.join("; ")}</td>
+                  <>
+                    <div className="md:hidden divide-y divide-slate-100">
+                      {driveIneligible.map((s) => (
+                        <div key={s.studentId} className="p-4 space-y-1 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-sm text-[#0A2E2B]">{s.fullName}</span>
+                            <span className="font-mono text-slate-500">{s.rollNumber} &bull; {s.currentCgpa.toFixed(2)} CGPA</span>
+                          </div>
+                          <div className="text-rose-700">{s.unmetReasons.join("; ")}</div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left text-sm">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                          <tr>
+                            <th className="px-4 py-2.5 font-medium">Roll No</th>
+                            <th className="px-4 py-2.5 font-medium">Student</th>
+                            <th className="px-4 py-2.5 font-medium">CGPA</th>
+                            <th className="px-4 py-2.5 font-medium">Reason</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {driveIneligible.map((s) => (
+                            <tr key={s.studentId}>
+                              <td className="px-4 py-2.5 font-mono text-xs">{s.rollNumber}</td>
+                              <td className="px-4 py-2.5">{s.fullName}</td>
+                              <td className="px-4 py-2.5 tabular-nums text-xs">{s.currentCgpa.toFixed(2)}</td>
+                              <td className="px-4 py-2.5 text-xs text-rose-700">{s.unmetReasons.join("; ")}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
                 ))}
             </Card>
           )}

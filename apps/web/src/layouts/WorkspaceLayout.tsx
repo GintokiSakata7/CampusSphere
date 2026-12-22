@@ -2,7 +2,7 @@ import { LogOut, Menu, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../app/AuthContext.js";
-import { BrandLogo } from "../components/ui/primitives.js";
+import { BrandLogo, BrandWordmark } from "../components/ui/primitives.js";
 
 export interface NavItem {
   label: string;
@@ -36,11 +36,16 @@ export function WorkspaceLayout({
 
   useEffect(() => {
     if (!mobileOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     function handleKey(e: KeyboardEvent) {
       if (e.key === "Escape") setMobileOpen(false);
     }
     document.addEventListener("keydown", handleKey);
-    return () => document.removeEventListener("keydown", handleKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", handleKey);
+    };
   }, [mobileOpen]);
 
   async function handleSignOut() {
@@ -71,15 +76,17 @@ export function WorkspaceLayout({
               to={item.to}
               onClick={() => setMobileOpen(false)}
               className={`flex items-center gap-2.5 px-3 py-2.5 md:py-2 rounded-lg md:rounded-md text-sm font-medium transition ${
-                active ? "bg-slate-900 text-white shadow-xs" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                active
+                  ? "bg-[#0A2E2B] text-white shadow-xs"
+                  : "text-slate-600 hover:bg-emerald-50/70 hover:text-[#0A2E2B]"
               }`}
             >
-              {item.icon && <span className="shrink-0 opacity-85">{item.icon}</span>}
+              {item.icon && <span className={`shrink-0 ${active ? "text-[#1FE04D]" : "opacity-85"}`}>{item.icon}</span>}
               <span className="truncate flex-1">{item.label}</span>
               {item.badge !== undefined && (
                 <span
                   className={`ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${
-                    active ? "bg-white/15 text-white" : "bg-slate-100 text-slate-600"
+                    active ? "bg-[#16C952]/20 text-emerald-100" : "bg-slate-100 text-slate-600"
                   }`}
                 >
                   {item.badge}
@@ -93,19 +100,19 @@ export function WorkspaceLayout({
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row">
+    <div className="min-h-screen bg-[#F6FAF8] flex flex-col md:flex-row">
       {/* Sticky Mobile Top Bar */}
-      <header className="sticky top-0 z-30 md:hidden bg-white/95 backdrop-blur-sm border-b border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 md:hidden bg-white/95 backdrop-blur-sm border-b border-emerald-950/10 px-3.5 py-2.5 flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
           <BrandLogo size="sm" />
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-blue-900">CampusSphere</span>
-              <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium truncate">
+            <div className="flex items-center gap-1.5">
+              <BrandWordmark className="text-sm" />
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 text-[#04786E] border border-emerald-200/70 font-medium truncate">
                 {getRoleSubtitle(session?.role, session?.membership?.is_primary_owner)}
               </span>
             </div>
-            <div className="text-sm font-semibold text-slate-900 truncate mt-0.5">
+            <div className="text-xs font-semibold text-slate-800 truncate mt-0.5">
               {session?.membership?.tenant_name ?? "Platform Operations"}
             </div>
           </div>
@@ -115,32 +122,32 @@ export function WorkspaceLayout({
           onClick={() => setMobileOpen(true)}
           aria-label="Toggle navigation"
           aria-expanded={mobileOpen}
-          className="inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 active:bg-slate-100 cursor-pointer shrink-0"
+          className="inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 bg-white text-[#0A2E2B] hover:bg-emerald-50/60 active:bg-emerald-50 cursor-pointer shrink-0 transition"
         >
           <Menu className="w-5 h-5" />
         </button>
       </header>
 
-      {/* Mobile Slide-Over Navigation Drawer */}
+      {/* Mobile Right-Anchored Navigation Drawer (matches top-right menu button) */}
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-50 md:hidden flex bg-slate-900/40 backdrop-blur-[1px]"
+          className="fixed inset-0 z-50 md:hidden flex justify-end bg-[#0A2E2B]/40 backdrop-blur-[1px]"
           onClick={() => setMobileOpen(false)}
         >
           <aside
             aria-label="Mobile navigation"
             onClick={(e) => e.stopPropagation()}
-            className="w-72 max-w-[85vw] h-full bg-white shadow-2xl border-r border-slate-200 flex flex-col justify-between"
+            className="w-72 max-w-[85vw] h-full bg-white shadow-2xl border-l border-emerald-950/15 flex flex-col justify-between"
           >
-            <div className="p-4 flex items-center justify-between border-b border-slate-100">
+            <div className="px-4 py-3.5 bg-[#F6FAF8] flex items-center justify-between gap-2 border-b border-emerald-950/10">
               <div className="flex items-center gap-2.5 min-w-0">
                 <BrandLogo size="sm" />
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-blue-900">CampusSphere</div>
-                  <div className="text-sm font-semibold text-slate-900 mt-0.5 truncate">
+                  <BrandWordmark className="text-sm block" />
+                  <div className="text-xs font-semibold text-slate-900 mt-0.5 truncate">
                     {session?.membership?.tenant_name ?? "Platform Operations"}
                   </div>
-                  <div className="text-xs text-slate-500 mt-0.5">
+                  <div className="text-[11px] text-[#04786E] font-medium mt-0.5">
                     {getRoleSubtitle(session?.role, session?.membership?.is_primary_owner)}
                   </div>
                 </div>
@@ -149,7 +156,7 @@ export function WorkspaceLayout({
                 type="button"
                 onClick={() => setMobileOpen(false)}
                 aria-label="Close navigation"
-                className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg text-slate-500 hover:text-[#0A2E2B] hover:bg-white cursor-pointer shrink-0 transition"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -157,7 +164,7 @@ export function WorkspaceLayout({
 
             <div className="flex-1 overflow-y-auto p-3">{navContent}</div>
 
-            <div className="p-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between gap-2">
+            <div className="p-4 border-t border-slate-100 bg-[#F6FAF8]/80 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-slate-900 truncate">{session?.user.full_name}</div>
                 <div className="text-xs text-slate-500 truncate">{session?.user.email}</div>
@@ -165,7 +172,7 @@ export function WorkspaceLayout({
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 px-3 py-2 border border-slate-200 bg-white rounded-lg hover:bg-slate-50 cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0A2E2B] px-3 py-2 border border-slate-200 bg-white rounded-lg hover:bg-emerald-50/60 cursor-pointer shrink-0 transition"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 Sign out
@@ -176,12 +183,12 @@ export function WorkspaceLayout({
       )}
 
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 bg-white border-r border-slate-200 flex-col justify-between shrink-0">
+      <aside className="hidden md:flex md:w-56 lg:w-60 bg-white border-r border-emerald-950/10 flex-col justify-between shrink-0">
         <div className="p-4">
           <div className="pb-4 mb-4 border-b border-slate-100 flex items-center gap-2.5">
             <BrandLogo size="md" />
             <div className="min-w-0">
-              <div className="text-xs font-semibold uppercase tracking-wider text-blue-900">CampusSphere</div>
+              <BrandWordmark className="text-sm block" />
               <div className="text-sm font-semibold text-slate-900 mt-0.5 truncate">
                 {session?.membership?.tenant_name ?? "Platform Operations"}
               </div>
@@ -209,7 +216,7 @@ export function WorkspaceLayout({
         </div>
       </aside>
 
-      <main className="flex-1 min-w-0 p-3.5 sm:p-5 md:p-8 max-w-6xl w-full">{children}</main>
+      <main className="flex-1 min-w-0 overflow-x-hidden px-3.5 pt-4 pb-10 sm:p-5 lg:p-7 max-w-6xl w-full">{children}</main>
     </div>
   );
 }

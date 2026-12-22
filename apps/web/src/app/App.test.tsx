@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiRequest, resolveApiBaseUrl, saveStoredSession, type StoredSession } from "../lib/api.js";
@@ -273,9 +273,19 @@ describe("CampusBridge authentication & portal boundaries", () => {
 
     const companiesView = renderRoute("/tpo/companies");
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Add Company" })).toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: /Add Company/i })).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: /Invite Recruiter/i })).toHaveLength(1);
       expect(screen.queryByText(/Register Company & Role/i)).not.toBeInTheDocument();
     });
+    fireEvent.click(screen.getByRole("button", { name: "Add Company" }));
+    expect(screen.getByRole("heading", { name: "Add Partner Company" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Software Engineer — Full Stack/i)).toBeInTheDocument();
+    expect(screen.getByText(/Optionally invite Company HR \/ Recruiter now/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Back to Companies & Recruiters/i }));
+    expect(screen.getByRole("heading", { name: "Companies & Recruiters" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Invite Recruiter" }));
+    expect(screen.getByRole("heading", { name: "Invite Partner Recruiter" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Software Engineer — Full Stack/i)).toBeInTheDocument();
     companiesView.unmount();
 
     renderRoute("/tpo/drives?tab=create");
@@ -1135,6 +1145,98 @@ describe("CampusBridge authentication & portal boundaries", () => {
 
     await waitFor(() => {
       expect(ackCalls).toHaveLength(1);
+    });
+  });
+
+  it("dispatches cb:unauthorized on 401 from protected endpoints even if stored session was cleared", async () => {
+    const unauthorizedEvents: Event[] = [];
+    const listener = (e: Event) => unauthorizedEvents.push(e);
+    window.addEventListener("cb:unauthorized", listener);
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: { code: "UNAUTHORIZED", message: "Authentication token required.", request_id: "req-unauth" },
+        }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    await expect(apiRequest("/api/v1/students")).rejects.toThrow("Authentication token required.");
+    expect(unauthorizedEvents).toHaveLength(1);
+
+    window.removeEventListener("cb:unauthorized", listener);
+  });
+
+  it("redirects TPO students page to /login immediately when session storage is cleared in another tab", async () => {
+    const tpoSession: StoredSession = {
+      token: "tpo-token-123",
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      user: { id: "u-tpo", email: "tpo@college.edu.in", full_name: "TPO Lead" },
+      role: "tpo",
+      membership: {
+        id: "m-tpo",
+        tenant_id: "t-1",
+        tenant_name: "JNTU Engineering College",
+        tenant_slug: "jntu",
+        role: "tpo",
+        is_primary_owner: true,
+      },
+      coordinator_scopes: [],
+    };
+    saveStoredSession(tpoSession);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("/api/v1/auth/me")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              actor: {
+                userId: "u-tpo",
+                email: "tpo@college.edu.in",
+                role: "tpo",
+                tenantId: "t-1",
+                membershipId: "m-tpo",
+                isPrimaryOwner: true,
+              },
+              coordinator_scopes: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/v1/integrations/google/status")) {
+        return new Response(JSON.stringify({ data: { connection: null } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    renderRoute("/tpo/students");
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /^Students$/i })).toBeInTheDocument();
+    });
+
+    act(() => {
+      localStorage.removeItem("cb_session_v1");
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "cb_session_v1",
+          oldValue: JSON.stringify(tpoSession),
+          newValue: null,
+        })
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Sign in to your placement portal/i)).toBeInTheDocument();
     });
   });
 });

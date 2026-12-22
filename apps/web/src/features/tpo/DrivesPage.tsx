@@ -549,7 +549,7 @@ export function DrivesPage() {
                   key={br.id}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs cursor-pointer ${
                     checked
-                      ? "bg-slate-900 text-white border-slate-900"
+                      ? "bg-[#0A2E2B] text-white border-[#0A2E2B]"
                       : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
                   }`}
                 >
@@ -911,11 +911,70 @@ export function DrivesPage() {
       ) : selectedDrive ? (
         <PageHeader
           title={`${selectedDrive.company_name} — ${selectedDrive.title}`}
-          description="Inspect registered candidates, filter by department or CGPA, edit data, or manage rounds & forms."
+          description={`${applicants.length} Registered • ${selectedDrive.eligible_count} Eligible • ${selectedDrive.stages.length} Round(s)${
+            selectedDrive.assigned_recruiters && selectedDrive.assigned_recruiters.length > 0
+              ? ` • HR: ${selectedDrive.assigned_recruiters.map((r) => r.fullName).join(", ")}`
+              : ""
+          }`}
           actions={
-            <Button variant="secondary" onClick={exitDriveWorkspace}>
-              &larr; All Drives
-            </Button>
+            <>
+              <Button variant="secondary" className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap" onClick={exitDriveWorkspace}>
+                <ArrowLeft className="w-3.5 h-3.5" />
+                All Drives
+              </Button>
+              <Badge
+                tone={
+                  selectedDrive.status === "registration_open"
+                    ? "info"
+                    : selectedDrive.status === "completed"
+                      ? "success"
+                      : selectedDrive.status === "cancelled"
+                        ? "danger"
+                        : "neutral"
+                }
+              >
+                {formatLabel(selectedDrive.status)}
+              </Badge>
+              {selectedDrive.status === "draft" && (
+                <Button className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap" disabled={busy !== null} onClick={() => handlePublish(selectedDrive.id)}>
+                  {busy === "publish" ? "Publishing..." : "Publish Drive"}
+                </Button>
+              )}
+              {selectedDrive.status === "registration_open" && (
+                <Button
+                  variant="secondary"
+                  className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                  disabled={busy !== null}
+                  onClick={() => handleCloseRegistration(selectedDrive.id)}
+                >
+                  {busy === "close" ? "Closing..." : "Close Registration"}
+                </Button>
+              )}
+              {selectedDrive.status !== "completed" && selectedDrive.status !== "cancelled" && (
+                <ActionMenu
+                  label="Manage"
+                  icon={<MoreHorizontal className="w-3.5 h-3.5" />}
+                  items={[
+                    {
+                      label: showEditDrive ? "Close Drive Editor" : "Edit Drive Details",
+                      disabled: busy !== null,
+                      icon: <Pencil className="w-3.5 h-3.5" />,
+                      onClick: () => (showEditDrive ? setShowEditDrive(false) : startEditDrive(selectedDrive)),
+                    },
+                    {
+                      label: "Cancel Drive",
+                      disabled: busy !== null,
+                      tone: "danger",
+                      icon: <XCircle className="w-3.5 h-3.5" />,
+                      onClick: () => {
+                        setShowCancelForm((v) => !v);
+                        setCancelReason("");
+                      },
+                    },
+                  ]}
+                />
+              )}
+            </>
           }
         />
       ) : (
@@ -953,7 +1012,7 @@ export function DrivesPage() {
                         type="button"
                         onClick={() => setCompanyMode("existing")}
                         className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
-                          companyMode === "existing" ? "bg-slate-900 text-white" : "text-slate-600"
+                          companyMode === "existing" ? "bg-[#0A2E2B] text-white" : "text-slate-600"
                         }`}
                       >
                         Select Existing
@@ -962,7 +1021,7 @@ export function DrivesPage() {
                         type="button"
                         onClick={() => setCompanyMode("manual")}
                         className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
-                          companyMode === "manual" ? "bg-slate-900 text-white" : "text-slate-600"
+                          companyMode === "manual" ? "bg-[#0A2E2B] text-white" : "text-slate-600"
                         }`}
                       >
                         + Type New Company
@@ -1108,7 +1167,7 @@ export function DrivesPage() {
                     name="jd_markdown"
                     rows={3}
                     placeholder="Role responsibilities, selection rounds, assessment pattern, and growth path..."
-                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-[#04786E]"
                   />
                 </div>
               </div>
@@ -1192,7 +1251,7 @@ export function DrivesPage() {
                     <button
                       type="button"
                       onClick={() => setShowStandardFormFields((v) => !v)}
-                      className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                      className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                     >
                       {showStandardFormFields ? "Hide standard fields" : "View standard fields (8)"}
                     </button>
@@ -1253,7 +1312,7 @@ export function DrivesPage() {
                       type="button"
                       onClick={() => setCreateRecMode("none")}
                       className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
-                        createRecMode === "none" ? "bg-slate-900 text-white" : "text-slate-600"
+                        createRecMode === "none" ? "bg-[#0A2E2B] text-white" : "text-slate-600"
                       }`}
                     >
                       Assign Later
@@ -1263,7 +1322,7 @@ export function DrivesPage() {
                         type="button"
                         onClick={() => setCreateRecMode("existing")}
                         className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
-                          createRecMode === "existing" ? "bg-slate-900 text-white" : "text-slate-600"
+                          createRecMode === "existing" ? "bg-[#0A2E2B] text-white" : "text-slate-600"
                         }`}
                       >
                         Existing HR
@@ -1273,7 +1332,7 @@ export function DrivesPage() {
                       type="button"
                       onClick={() => setCreateRecMode("invite")}
                       className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
-                        createRecMode === "invite" ? "bg-slate-900 text-white" : "text-slate-600"
+                        createRecMode === "invite" ? "bg-[#0A2E2B] text-white" : "text-slate-600"
                       }`}
                     >
                       + Invite New HR
@@ -1354,7 +1413,7 @@ export function DrivesPage() {
                     type="button"
                     onClick={() => setStatusFilter(opt.id)}
                     className={`px-3 py-2 sm:py-1.5 rounded-lg sm:rounded-md text-xs font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
-                      statusFilter === opt.id ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      statusFilter === opt.id ? "bg-[#0A2E2B] text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                     }`}
                   >
                     {opt.label} ({opt.count})
@@ -1446,153 +1505,63 @@ export function DrivesPage() {
 
       {tab === "list" && selectedDrive && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setSelectedDrive(null)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+          {showCancelForm && (
+            <form
+              onSubmit={handleCancelDrive}
+              className="p-4 rounded-xl bg-rose-50/70 border border-rose-200 flex flex-col sm:flex-row sm:items-end gap-3"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              All Placement Drives
-            </button>
-          </div>
-          <Card className="p-3.5 sm:p-5 space-y-4 sm:space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-lg font-semibold text-slate-900">
-                    {selectedDrive.company_name} &mdash; {selectedDrive.title}
-                  </h2>
-                  <Badge
-                    tone={
-                      selectedDrive.status === "registration_open"
-                        ? "info"
-                        : selectedDrive.status === "completed"
-                          ? "success"
-                          : selectedDrive.status === "cancelled"
-                            ? "danger"
-                            : "neutral"
-                    }
-                  >
-                    {formatLabel(selectedDrive.status)}
-                  </Badge>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 mt-1.5">
-                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-medium">
-                    {applicants.length} Registered
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                    {selectedDrive.eligible_count} Eligible
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                    {selectedDrive.stages.length} Round(s)
-                  </span>
-                  {selectedDrive.assigned_recruiters && selectedDrive.assigned_recruiters.length > 0 && (
-                    <span className="text-slate-500">
-                      HR: {selectedDrive.assigned_recruiters.map((r) => r.fullName).join(", ")}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {selectedDrive.status === "draft" && (
-                  <Button disabled={busy !== null} onClick={() => handlePublish(selectedDrive.id)}>
-                    {busy === "publish" ? "Publishing..." : "Publish Drive"}
-                  </Button>
-                )}
-                {selectedDrive.status === "registration_open" && (
-                  <Button
-                    variant="secondary"
-                    disabled={busy !== null}
-                    onClick={() => handleCloseRegistration(selectedDrive.id)}
-                  >
-                    {busy === "close" ? "Closing..." : "Close Registration"}
-                  </Button>
-                )}
-                {selectedDrive.status !== "completed" && selectedDrive.status !== "cancelled" && (
-                  <ActionMenu
-                    label="Manage"
-                    icon={<MoreHorizontal className="w-3.5 h-3.5" />}
-                    items={[
-                      {
-                        label: showEditDrive ? "Close Drive Editor" : "Edit Drive Details",
-                        disabled: busy !== null,
-                        icon: <Pencil className="w-3.5 h-3.5" />,
-                        onClick: () => (showEditDrive ? setShowEditDrive(false) : startEditDrive(selectedDrive)),
-                      },
-                      {
-                        label: "Cancel Drive",
-                        disabled: busy !== null,
-                        tone: "danger",
-                        icon: <XCircle className="w-3.5 h-3.5" />,
-                        onClick: () => {
-                          setShowCancelForm((v) => !v);
-                          setCancelReason("");
-                        },
-                      },
-                    ]}
-                  />
-                )}
-              </div>
-            </div>
-
-            {showCancelForm && (
-              <form
-                onSubmit={handleCancelDrive}
-                className="p-4 rounded-md bg-rose-50/70 border border-rose-200 flex flex-col sm:flex-row sm:items-end gap-3"
-              >
-                <div className="flex-1">
-                  <FieldLabel>Cancellation Audit Reason (min 5 characters)</FieldLabel>
-                  <Input
-                    required
-                    minLength={5}
-                    value={cancelReason}
-                    onChange={(e) => setCancelReason(e.target.value)}
-                    placeholder="e.g. Role deferred by employer until next semester"
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <Button type="submit" variant="danger" disabled={busy !== null || cancelReason.trim().length < 5}>
-                    {busy === "cancel" ? "Cancelling..." : "Confirm Cancel"}
-                  </Button>
-                  <Button type="button" variant="secondary" onClick={() => setShowCancelForm(false)}>
-                    Keep Active
-                  </Button>
-                </div>
-              </form>
-            )}
-
-            <Tabs
-              activeId={driveTab}
-              onChange={setDriveTab}
-              items={[
-                { id: "students", label: "Students", count: applicants.length },
-                { id: "overview", label: "Details & Rounds" },
-                { id: "forms-sheets", label: "Google Form & Sheets" },
-                { id: "schedule", label: "Schedule", count: schedules.length },
-              ]}
-            />
-
-            {driveTab === "students" &&
-              (loadingDrive && applicants.length === 0 ? (
-                <LoadingCard label="Loading drive students & eligibility..." rows={4} />
-              ) : (
-                <DriveRegisteredStudentsPanel
-                  drive={selectedDrive}
-                  applicants={applicants}
-                  notRegistered={notRegistered}
-                  ineligibleStudents={ineligibleStudents}
-                  busy={busy}
-                  setBusy={setBusy}
-                  onSuccess={showNotice}
-                  onError={showError}
-                  onReloadAll={async () => {
-                    await load();
-                    await openDrivePanel(selectedDrive);
-                  }}
-                  onOpenResume={handleViewResume}
+              <div className="flex-1">
+                <FieldLabel>Cancellation Audit Reason (min 5 characters)</FieldLabel>
+                <Input
+                  required
+                  minLength={5}
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  placeholder="e.g. Role deferred by employer until next semester"
                 />
-              ))}
+              </div>
+              <div className="flex gap-2">
+                <Button type="submit" variant="danger" disabled={busy !== null || cancelReason.trim().length < 5}>
+                  {busy === "cancel" ? "Cancelling..." : "Confirm Cancel"}
+                </Button>
+                <Button type="button" variant="secondary" onClick={() => setShowCancelForm(false)}>
+                  Keep Active
+                </Button>
+              </div>
+            </form>
+          )}
+
+          <Tabs
+            activeId={driveTab}
+            onChange={setDriveTab}
+            items={[
+              { id: "students", label: "Students", count: applicants.length },
+              { id: "overview", label: "Details & Rounds" },
+              { id: "forms-sheets", label: "Google Form & Sheets" },
+              { id: "schedule", label: "Schedule", count: schedules.length },
+            ]}
+          />
+
+          {driveTab === "students" &&
+            (loadingDrive && applicants.length === 0 ? (
+              <LoadingCard label="Loading drive students & eligibility..." rows={4} />
+            ) : (
+              <DriveRegisteredStudentsPanel
+                drive={selectedDrive}
+                applicants={applicants}
+                notRegistered={notRegistered}
+                ineligibleStudents={ineligibleStudents}
+                busy={busy}
+                setBusy={setBusy}
+                onSuccess={showNotice}
+                onError={showError}
+                onReloadAll={async () => {
+                  await load();
+                  await openDrivePanel(selectedDrive);
+                }}
+                onOpenResume={handleViewResume}
+              />
+            ))}
 
             <SlideOverDrawer
               open={showEditDrive}
@@ -1781,6 +1750,7 @@ export function DrivesPage() {
             </SlideOverDrawer>
 
             {driveTab === "overview" && (
+                <Card className="p-4 sm:p-6">
                 <div className="space-y-5">
 
                   <div className="p-4 rounded-md bg-slate-50 border border-slate-200 space-y-3 text-xs">
@@ -1874,7 +1844,7 @@ export function DrivesPage() {
                             type="button"
                             onClick={() => setOverviewRecMode("existing")}
                             className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
-                              overviewRecMode === "existing" ? "bg-slate-900 text-white" : "text-slate-600"
+                              overviewRecMode === "existing" ? "bg-[#0A2E2B] text-white" : "text-slate-600"
                             }`}
                           >
                             Existing HR
@@ -1884,7 +1854,7 @@ export function DrivesPage() {
                           type="button"
                           onClick={() => setOverviewRecMode("invite")}
                           className={`px-2.5 py-1 rounded cursor-pointer font-medium ${
-                            overviewRecMode === "invite" ? "bg-slate-900 text-white" : "text-slate-600"
+                            overviewRecMode === "invite" ? "bg-[#0A2E2B] text-white" : "text-slate-600"
                           }`}
                         >
                           + Invite New HR
@@ -2018,7 +1988,66 @@ export function DrivesPage() {
                             Reasons: {preview.failure_breakdown.map((f) => `${f.reason} (${f.count})`).join(" | ")}
                           </div>
                         )}
-                        <div className="overflow-x-auto max-h-64">
+                        <div className="md:hidden divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                          {preview.students.map((s) => (
+                            <div key={s.studentId} className="py-2.5 space-y-1.5 text-xs">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-[#0A2E2B]">
+                                    {s.fullName} ({s.branchCode})
+                                  </div>
+                                  <div className="font-mono text-slate-500">
+                                    {s.rollNumber} &bull; {s.currentCgpa.toFixed(2)} CGPA
+                                  </div>
+                                </div>
+                                {s.evaluation.isEligible ? (
+                                  <Badge tone="success">
+                                    {s.evaluation.overridden ? "Eligible (Override)" : "Eligible"}
+                                  </Badge>
+                                ) : (
+                                  <Badge tone="danger">Ineligible</Badge>
+                                )}
+                              </div>
+                              {!s.evaluation.isEligible && (
+                                <div className="text-rose-700">{s.evaluation.unmetReasons.join("; ")}</div>
+                              )}
+                              <div>
+                                {!s.evaluation.isEligible ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOverrideTarget({
+                                        studentId: s.studentId,
+                                        fullName: s.fullName,
+                                        overrideType: "force_eligible",
+                                      });
+                                      setOverrideReason("");
+                                    }}
+                                    className="text-[#04786E] hover:text-[#0A2E2B] font-medium hover:underline cursor-pointer"
+                                  >
+                                    Allow Override
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOverrideTarget({
+                                        studentId: s.studentId,
+                                        fullName: s.fullName,
+                                        overrideType: "force_ineligible",
+                                      });
+                                      setOverrideReason("");
+                                    }}
+                                    className="text-rose-700 font-medium hover:underline cursor-pointer"
+                                  >
+                                    Exclude
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="hidden md:block overflow-x-auto max-h-64">
                           <table className="w-full text-left text-sm">
                             <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                               <tr>
@@ -2058,7 +2087,7 @@ export function DrivesPage() {
                                           });
                                           setOverrideReason("");
                                         }}
-                                        className="text-blue-900 font-medium hover:underline cursor-pointer"
+                                        className="text-[#04786E] hover:text-[#0A2E2B] font-medium hover:underline cursor-pointer"
                                       >
                                         Allow Override
                                       </button>
@@ -2166,7 +2195,7 @@ export function DrivesPage() {
                                   setEditingStageId(st.id);
                                   setEditingStageName(st.stageName);
                                 }}
-                                className="text-blue-900 font-medium hover:underline cursor-pointer"
+                                className="text-[#04786E] hover:text-[#0A2E2B] font-medium hover:underline cursor-pointer"
                               >
                                 Rename
                               </button>
@@ -2214,6 +2243,7 @@ export function DrivesPage() {
                     </form>
                   </div>
                 </div>
+                </Card>
               )}
 
               {driveTab === "forms-sheets" && (
@@ -2244,7 +2274,6 @@ export function DrivesPage() {
                   onReload={() => openDrivePanel(selectedDrive)}
                 />
               )}
-            </Card>
         </div>
       )}
     </WorkspaceLayout>

@@ -35,15 +35,15 @@ export function AppShell({ role, children }: { role: SystemRole; children: React
   const nav = ROLE_NAV[role];
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-slate-50">
-      <aside className="w-full md:w-64 bg-slate-950 text-slate-100 flex flex-col justify-between p-5 shrink-0">
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#F6FAF8]">
+      <aside className="w-full md:w-64 bg-[#07211F] text-slate-100 flex flex-col justify-between p-5 shrink-0">
         <div>
           <Link to="/" className="block mb-6">
-            <div className="text-xs font-bold tracking-widest uppercase text-blue-400">Majin Studios</div>
-            <div className="text-xl font-extrabold tracking-tight text-white">CampusSphere</div>
+            <div className="text-xs font-bold tracking-widest uppercase text-[#1FE04D]">Majin Studios</div>
+            <div className="text-xl font-extrabold tracking-tight text-white">Campus<span className="text-[#1FE04D]">Sphere</span></div>
           </Link>
-          <div className="mb-4 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 text-xs text-slate-300">
-            Role: <span className="font-semibold text-blue-300 uppercase">{role.replace("_", " ")}</span>
+          <div className="mb-4 px-2.5 py-1.5 rounded bg-[#0A2E2B] border border-emerald-800/40 text-xs text-slate-200">
+            Role: <span className="font-semibold text-[#1FE04D] uppercase">{role.replace("_", " ")}</span>
           </div>
           <nav className="space-y-1">
             {nav.map((item) => {
@@ -52,9 +52,9 @@ export function AppShell({ role, children }: { role: SystemRole; children: React
                 <Link
                   key={item.label}
                   to={item.to}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium text-slate-300 hover:bg-slate-900 hover:text-white transition"
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium text-slate-200 hover:bg-[#0A2E2B] hover:text-white transition"
                 >
-                  <Icon className="w-4 h-4 text-blue-400" />
+                  <Icon className="w-4 h-4 text-[#1FE04D]" />
                   <span>{item.label}</span>
                 </Link>
               );

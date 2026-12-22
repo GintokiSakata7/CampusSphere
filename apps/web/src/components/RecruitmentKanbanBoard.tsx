@@ -250,7 +250,7 @@ export function RecruitmentKanbanBoard({
                 }}
                 onDrop={(e) => handleDrop(e, stage)}
                 className={`w-72 shrink-0 rounded-lg border flex flex-col max-h-[540px] transition ${
-                  isOver ? "border-blue-600 bg-blue-50/40" : "border-slate-200 bg-slate-50/70"
+                  isOver ? "border-[#00B87C] bg-emerald-50/50" : "border-slate-200 bg-slate-50/70"
                 }`}
               >
                 <div className="p-3 border-b border-slate-200 bg-white rounded-t-lg">
@@ -320,7 +320,7 @@ export function RecruitmentKanbanBoard({
                           }}
                           className={`p-3 rounded-md bg-white border shadow-2xs space-y-2 ${
                             draggedAppId === app.applicationId
-                              ? "opacity-50 border-blue-500"
+                              ? "opacity-50 border-[#00B87C]"
                               : "border-slate-200 hover:border-slate-300"
                           } ${canEditStages && !isWithdrawn ? "cursor-grab active:cursor-grabbing" : ""}`}
                         >
@@ -363,7 +363,7 @@ export function RecruitmentKanbanBoard({
                               <button
                                 type="button"
                                 onClick={() => onOpenResume(app.resumeFileId!)}
-                                className="text-[11px] font-medium text-blue-900 hover:underline cursor-pointer"
+                                className="text-[11px] font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                               >
                                 Resume PDF
                               </button>
@@ -378,7 +378,7 @@ export function RecruitmentKanbanBoard({
                                     type="button"
                                     disabled={busyAction !== null}
                                     onClick={() => moveApplicantToStage(app.applicationId, nextStage, "passed")}
-                                    className="px-2 py-0.5 rounded bg-slate-900 text-white text-[11px] font-medium hover:bg-slate-800 cursor-pointer"
+                                    className="px-2 py-0.5 rounded bg-[#0A2E2B] text-white text-[11px] font-medium hover:bg-[#0F423E] cursor-pointer"
                                   >
                                     Next &rarr;
                                   </button>

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import type { DriveFormField } from "./DriveFormFieldBuilder.js";
 import { GoogleFormResponsesPanel, type GoogleFormLinkSummary } from "./GoogleFormResponsesPanel.js";
 import { RecruitmentKanbanBoard, type KanbanStage } from "./RecruitmentKanbanBoard.js";
-import { ActionMenu, Alert, Badge, Button, Card, EmptyState, FieldLabel, Input, SlideOverDrawer } from "./ui/primitives.js";
+import { ActionMenu, Badge, Button, Card, EmptyState, FieldLabel, Input, SlideOverDrawer } from "./ui/primitives.js";
 import { apiRequest, downloadAuthenticatedBinary } from "../lib/api.js";
 import { downloadCsv, formatDateTime, formatLabel } from "../lib/format.js";
 
@@ -450,25 +450,25 @@ export function DriveRegisteredStudentsPanel({
 
   return (
     <div className="space-y-4">
-      {/* Clean Two-Tier Toolbar: View Tabs + Actions, then Filter Strip */}
+      {/* Streamlined Single-Line Toolbar + Search Strip */}
       <Card className="p-3.5 sm:p-4 space-y-3 bg-white">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pb-3 border-b border-slate-100">
-          <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
+          <div className="flex flex-nowrap sm:flex-wrap items-center gap-1 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
             {(
               [
                 { id: "table", label: `Registered (${filteredApplicants.length})` },
-                { id: "form_responses", label: `Google Form Responses (${filteredFormResponses.length})` },
-                { id: "kanban", label: `Round Board (${filteredApplicants.length})` },
-                { id: "not_registered", label: `Not Applied Yet (${filteredNotRegistered.length})` },
-                { id: "ineligible", label: `Not Eligible (${filteredIneligible.length})` },
+                { id: "form_responses", label: `Form Responses (${filteredFormResponses.length})` },
+                { id: "kanban", label: `Rounds (${filteredApplicants.length})` },
+                { id: "not_registered", label: `Not Applied (${filteredNotRegistered.length})` },
+                { id: "ineligible", label: `Ineligible (${filteredIneligible.length})` },
               ] as const
             ).map((v) => (
               <button
                 key={v.id}
                 type="button"
                 onClick={() => setSubView(v.id)}
-                className={`px-3 py-2 sm:py-1.5 rounded-lg sm:rounded-md text-xs font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
-                  subView === v.id ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                className={`px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
+                  subView === v.id ? "bg-[#0A2E2B] text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
                 {v.label}
@@ -478,9 +478,15 @@ export function DriveRegisteredStudentsPanel({
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {formLinks.length > 0 && (
-              <Button type="button" variant="secondary" disabled={busy !== null} onClick={handleSyncGoogleForm}>
+              <Button
+                type="button"
+                variant="secondary"
+                className="h-8 px-2.5 py-0 sm:py-0 text-xs whitespace-nowrap"
+                disabled={busy !== null}
+                onClick={handleSyncGoogleForm}
+              >
                 <RefreshCw className={`w-3.5 h-3.5 ${busy === "sync-form" ? "animate-spin" : ""}`} />
-                {busy === "sync-form" ? "Syncing..." : "Sync Google Form"}
+                {busy === "sync-form" ? "Syncing..." : "Sync Form"}
               </Button>
             )}
             <ActionMenu
@@ -660,39 +666,33 @@ export function DriveRegisteredStudentsPanel({
           </select>
         </div>
 
-        <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-1">
-          <span>
-            {subView === "table" && "Select students to update interview rounds or confirm offers. Click View / Edit to inspect answers or update academics."}
-            {subView === "form_responses" && "Compare Google Form submissions against CampusBridge student records and sync matched students in one click."}
-            {subView === "kanban" && "Move candidates visually across interview rounds."}
-            {subView === "not_registered" && "Eligible students who haven't applied yet — send a reminder email below."}
-            {subView === "ineligible" && "Students who do not meet this drive's eligibility rules (CGPA, backlogs, or department)."}
-          </span>
-          {formLinks[0]?.lastSyncedAt && (
-            <span className="whitespace-nowrap">Last synced: {formatDateTime(formLinks[0].lastSyncedAt)}</span>
-          )}
-        </div>
+        {formLinks[0]?.lastSyncedAt && (
+          <div className="text-[11px] text-slate-400 text-right">
+            Last synced: {formatDateTime(formLinks[0].lastSyncedAt)}
+          </div>
+        )}
       </Card>
 
       {(unmatchedFormCount > 0 || pendingFormCount > 0) && subView !== "form_responses" && (
-        <Alert tone="info">
-          {unmatchedFormCount > 0
-            ? `${unmatchedFormCount} Google Form submission(s) need student information verification against CampusBridge records`
-            : `${pendingFormCount} Google Form submission(s) are matched and ready to sync`}
-          .{" "}
+        <div className="px-4 py-2.5 rounded-xl bg-teal-50/70 border border-teal-200 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0A2E2B]">
+          <span>
+            {unmatchedFormCount > 0
+              ? `${unmatchedFormCount} form submission(s) need verification against student records.`
+              : `${pendingFormCount} form submission(s) matched and ready to sync.`}
+          </span>
           <button
             type="button"
             onClick={() => setSubView("form_responses")}
-            className="font-semibold underline cursor-pointer"
+            className="font-semibold text-[#04786E] hover:text-[#0A2E2B] underline cursor-pointer shrink-0"
           >
-            Check &amp; Sync Google Form Responses ({formResponses.length})
+            Review Responses ({formResponses.length})
           </button>
-        </Alert>
+        </div>
       )}
 
       {/* Selection-only Bulk Stage / Official Offer Bar */}
       {(subView === "table" || subView === "kanban") && selectedAppIds.length > 0 && (
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 px-3.5 py-3 rounded-xl bg-blue-50/80 border border-blue-200">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 px-3.5 py-3 rounded-xl bg-teal-50/80 border border-teal-200">
           <div className="flex items-center justify-between md:justify-start gap-3 text-xs text-slate-700">
             <span>
               <span className="font-semibold text-slate-900">{selectedAppIds.length}</span> candidate(s) selected
@@ -700,7 +700,7 @@ export function DriveRegisteredStudentsPanel({
             <button
               type="button"
               onClick={() => setSelectedAppIds([])}
-              className="text-blue-900 font-medium hover:underline cursor-pointer"
+              className="text-[#04786E] hover:text-[#0A2E2B] font-medium hover:underline cursor-pointer"
             >
               Clear
             </button>
@@ -825,7 +825,7 @@ export function DriveRegisteredStudentsPanel({
                 <button
                   type="button"
                   onClick={() => onOpenResume(editingApp.resumeFileId!)}
-                  className="font-medium text-blue-900 hover:underline cursor-pointer"
+                  className="font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                 >
                   View Resume PDF
                 </button>
@@ -834,7 +834,7 @@ export function DriveRegisteredStudentsPanel({
                   href={editingApp.customAnswers.resume_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="font-medium text-blue-900 hover:underline"
+                  className="font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline"
                 >
                   Open Resume Link
                 </a>
@@ -938,7 +938,7 @@ export function DriveRegisteredStudentsPanel({
                             <button
                               type="button"
                               onClick={() => onOpenResume(String(editAnswers[f.key]).slice(5))}
-                              className="text-xs font-medium text-blue-900 hover:underline shrink-0 cursor-pointer"
+                              className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline shrink-0 cursor-pointer"
                             >
                               View File
                             </button>
@@ -1107,7 +1107,7 @@ export function DriveRegisteredStudentsPanel({
                             <button
                               type="button"
                               onClick={() => onOpenResume(a.resumeFileId!)}
-                              className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                              className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                             >
                               Resume
                             </button>
@@ -1116,7 +1116,7 @@ export function DriveRegisteredStudentsPanel({
                               href={a.customAnswers.resume_url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="text-xs font-medium text-blue-900 hover:underline"
+                              className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline"
                             >
                               Resume
                             </a>

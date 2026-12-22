@@ -1,20 +1,37 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="csFavBg" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0F172A" />
-      <stop offset="55%" stop-color="#1D4ED8" />
-      <stop offset="100%" stop-color="#0EA5E9" />
+    <linearGradient id="csFavC" x1="14" y1="9" x2="50" y2="55" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#04786E" />
+      <stop offset="48%" stop-color="#00B87C" />
+      <stop offset="100%" stop-color="#1FE04D" />
     </linearGradient>
-    <linearGradient id="csFavBridge" x1="16" y1="32" x2="48" y2="44" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E0F2FE" />
-      <stop offset="100%" stop-color="#38BDF8" />
+    <linearGradient id="csFavSwoosh" x1="5" y1="40" x2="46" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00F0B5" />
+      <stop offset="100%" stop-color="#0EC866" />
     </linearGradient>
   </defs>
-  <circle cx="32" cy="32" r="30" fill="url(#csFavBg)" />
-  <circle cx="32" cy="32" r="29" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5" />
-  <ellipse cx="32" cy="33" rx="22" ry="11" stroke="#7DD3FC" stroke-opacity="0.28" stroke-width="1.5" />
-  <path d="M32 14L46 21.5L32 29L18 21.5L32 14Z" fill="#FFFFFF" />
-  <path d="M23.5 26.2V31.5C23.5 34 27.3 36 32 36C36.7 36 40.5 34 40.5 31.5V26.2L32 30.8L23.5 26.2Z" fill="#BAE6FD" />
-  <path d="M15 43.5C20.2 37.5 25.8 35 32 35C38.2 35 43.8 37.5 49 43.5" stroke="url(#csFavBridge)" stroke-width="3.2" stroke-linecap="round" />
-  <circle cx="32" cy="45.5" r="2.6" fill="#F8FAFC" />
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5" />
+  <g transform="translate(1.8, 0)">
+    <path
+      d="M51.7 17.0 A22.5 22.5 0 1 0 51.7 47.0 L46.6 41.8 A13.8 13.8 0 1 1 46.6 22.2 Z"
+      fill="url(#csFavC)"
+    />
+    <path
+      d="M44.5 14.5 A19.5 19.5 0 0 0 15.2 26.5 A17 17 0 0 1 42.5 17.8 Z"
+      fill="#2DD4BF"
+      fill-opacity="0.32"
+    />
+    <path
+      d="M14.5 34.5 C4.5 39.2 4.2 47.8 15.8 50.8 C26.8 53.6 38.2 49.4 46.2 41.8 C36.8 47.0 25.0 49.2 15.8 46.2 C9.2 44.0 9.0 39.5 14.5 34.5 Z"
+      fill="url(#csFavSwoosh)"
+    />
+    <path d="M39 22.4 L53.4 28.0 L39 33.6 L24.6 28.0 Z" fill="#0A2E2B" />
+    <path
+      d="M30.2 31.8 V36.2 C30.2 38.5 34.1 40.2 39 40.2 C43.9 40.2 47.8 38.5 47.8 36.2 V31.8 L39 35.3 Z"
+      fill="#0A2E2B"
+    />
+    <path d="M51.2 28.8 V36.2" stroke="#0A2E2B" stroke-width="1.9" stroke-linecap="round" />
+    <circle cx="51.2" cy="36.2" r="1.4" fill="#0A2E2B" />
+    <path d="M51.2 36.8 L52.8 40.2 C52.8 41.0 52.1 41.6 51.2 41.6 C50.3 41.6 49.6 41.0 49.6 40.2 Z" fill="#0A2E2B" />
+  </g>
 </svg>

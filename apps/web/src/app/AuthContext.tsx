@@ -4,8 +4,10 @@ import {
   ApiError,
   apiRequest,
   fetchCurrentSession,
+  getPortalHeaderForRole,
   loadStoredSession,
   saveStoredSession,
+  SESSION_KEY,
   type StoredSession,
 } from "../lib/api.js";
 
@@ -20,6 +22,8 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSessionState] = useState<StoredSession | null>(() => loadStoredSession());
   const skipInitialVerifyTokenRef = useRef<string | null>(null);
+  const sessionRef = useRef<StoredSession | null>(session);
+  sessionRef.current = session;
 
   function setSession(next: StoredSession | null) {
     skipInitialVerifyTokenRef.current = next?.token ?? null;
@@ -32,9 +36,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       saveStoredSession(null);
       setSessionState(null);
     }
+    function syncFromStorage() {
+      const stored = loadStoredSession();
+      const current = sessionRef.current;
+      if ((stored?.token ?? null) !== (current?.token ?? null)) {
+        setSessionState(stored);
+      }
+    }
+    function handleStorage(e: StorageEvent) {
+      if (e.key === null || e.key === SESSION_KEY) {
+        syncFromStorage();
+      }
+    }
+    function handleVisibility() {
+      if (document.visibilityState === "visible") {
+        syncFromStorage();
+      }
+    }
     window.addEventListener("cb:unauthorized", handleUnauthorized);
-    return () => window.removeEventListener("cb:unauthorized", handleUnauthorized);
+    window.addEventListener("storage", handleStorage);
+    window.addEventListener("focus", syncFromStorage);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("cb:unauthorized", handleUnauthorized);
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener("focus", syncFromStorage);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!session?.expires_at) return;
+    const expiresAtMs = new Date(session.expires_at).getTime();
+    if (!Number.isFinite(expiresAtMs)) return;
+    const remainingMs = expiresAtMs - Date.now();
+    if (remainingMs <= 0) {
+      saveStoredSession(null);
+      setSessionState(null);
+      return;
+    }
+    const maxTimeoutMs = 2_147_483_647;
+    const timer = window.setTimeout(() => {
+      if (remainingMs > maxTimeoutMs) return;
+      saveStoredSession(null);
+      setSessionState(null);
+    }, Math.min(remainingMs, maxTimeoutMs));
+    return () => window.clearTimeout(timer);
+  }, [session?.expires_at, session?.token]);
 
   useEffect(() => {
     const activeToken = session?.token;
@@ -82,14 +130,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [session?.token]);
 
   async function logout() {
+    const prevSession = sessionRef.current;
+    setSession(null);
+    if (!prevSession?.token) return;
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${prevSession.token}`,
+      "X-Portal": getPortalHeaderForRole(prevSession.role),
+    };
+    if (prevSession.membership?.tenant_id) {
+      headers["X-Tenant-ID"] = prevSession.membership.tenant_id;
+    }
+
     try {
-      if (session?.token) {
-        await apiRequest("/api/v1/auth/logout", { method: "POST" });
-      }
+      await apiRequest("/api/v1/auth/logout", {
+        method: "POST",
+        silent: true,
+        headers,
+      });
     } catch {
       // Clear local session even if server session already expired
     }
-    setSession(null);
   }
 
   return <AuthContext.Provider value={{ session, setSession, logout }}>{children}</AuthContext.Provider>;

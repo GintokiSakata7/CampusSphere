@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   Card,
+  DashboardSkeleton,
   EmptyState,
   FeedbackBanners,
   FieldLabel,
@@ -73,15 +74,18 @@ interface OperationsData {
 export function SuperAdminDashboard() {
   const [overview, setOverview] = useState<OverviewResponse["data"] | null>(null);
   const [operations, setOperations] = useState<OperationsData | null>(null);
+  const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<"requests" | "tenants" | "operations" | "audit">("requests");
   const [rejectTarget, setRejectTarget] = useState<{ id: string; name: string } | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
+    setLoading(true);
     apiRequest<OverviewResponse>("/api/v1/platform/overview")
       .then((res) => setOverview(res.data))
-      .catch((err) => showError(err, "Failed to load platform overview."));
+      .catch((err) => showError(err, "Failed to load platform overview."))
+      .finally(() => setLoading(false));
     apiRequest<{ data: OperationsData }>("/api/v1/platform/operations")
       .then((res) => setOperations(res.data))
       .catch(() => undefined);
@@ -182,6 +186,10 @@ export function SuperAdminDashboard() {
 
       <FeedbackBanners error={error} notice={notice} />
 
+      {loading && !overview ? (
+        <DashboardSkeleton label="Loading platform overview..." />
+      ) : (
+        <>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard label="Pending Requests" value={overview?.metrics.pending_requests ?? 0} />
         <StatCard label="Active Colleges" value={overview?.metrics.active_tenants ?? 0} />
@@ -205,8 +213,48 @@ export function SuperAdminDashboard() {
           {requests.length === 0 ? (
             <EmptyState title="No college registration requests" description="Submitted college onboarding requests will appear here for review." />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
+            <>
+              <div className="md:hidden divide-y divide-slate-100">
+                {requests.map((r) => (
+                  <div key={r.id} className="p-4 space-y-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm text-[#0A2E2B]">{r.collegeName}</div>
+                        <div className="text-slate-500">{r.city}, {r.state}</div>
+                      </div>
+                      <Badge tone={r.status === "approved" ? "success" : r.status === "rejected" ? "danger" : "warn"}>
+                        {formatLabel(r.status)}
+                      </Badge>
+                    </div>
+                    <div className="text-slate-600">
+                      <span className="font-mono">{r.aisheCode}</span> &bull; {r.officialDomain}
+                    </div>
+                    <div className="text-slate-600 break-all">
+                      TPO: <span className="font-medium text-slate-800">{r.tpoName}</span> ({r.tpoEmail})
+                    </div>
+                    {r.status === "submitted" && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <Button className="flex-1 py-1.5 text-xs" disabled={busy !== null} onClick={() => handleApprove(r.id)}>
+                          {busy === `approve-${r.id}` ? "Approving..." : "Approve"}
+                        </Button>
+                        <Button
+                          className="flex-1 py-1.5 text-xs"
+                          variant="danger"
+                          disabled={busy !== null}
+                          onClick={() => {
+                            setRejectTarget({ id: r.id, name: r.collegeName });
+                            setRejectReason("");
+                          }}
+                        >
+                          Reject
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                   <tr>
                     <th className="px-4 py-3 font-medium">Institution</th>
@@ -262,6 +310,7 @@ export function SuperAdminDashboard() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
 
           {rejectTarget && (
@@ -297,8 +346,43 @@ export function SuperAdminDashboard() {
           {tenants.length === 0 ? (
             <EmptyState title="No provisioned colleges" description="Approved college registration requests create active college workspaces here." />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
+            <>
+              <div className="md:hidden divide-y divide-slate-100">
+                {tenants.map((t) => (
+                  <div key={t.id} className="p-4 space-y-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm text-[#0A2E2B]">{t.name}</div>
+                        <div className="font-mono text-slate-500">{t.slug}</div>
+                        <div className="text-slate-600 mt-0.5">{formatLabel(t.onboardingStage)}</div>
+                      </div>
+                      <Badge tone={t.status === "active" ? "success" : "danger"}>{formatLabel(t.status)}</Badge>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {t.onboardingStage === "tpo_invited" && (
+                        <Button
+                          variant="secondary"
+                          className="flex-1 py-1.5 text-xs"
+                          disabled={busy !== null}
+                          onClick={() => handleResendTpoInvite(t.id, t.name)}
+                        >
+                          {busy === `resend-${t.id}` ? "Sending..." : "Resend TPO Invite"}
+                        </Button>
+                      )}
+                      <Button
+                        variant={t.status === "active" ? "danger" : "secondary"}
+                        className="flex-1 py-1.5 text-xs"
+                        disabled={busy !== null}
+                        onClick={() => toggleTenantStatus(t)}
+                      >
+                        {busy === `toggle-${t.id}` ? "Updating..." : t.status === "active" ? "Suspend" : "Reactivate"}
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                   <tr>
                     <th className="px-4 py-3 font-medium">College</th>
@@ -341,6 +425,7 @@ export function SuperAdminDashboard() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </Card>
       )}
@@ -414,8 +499,20 @@ export function SuperAdminDashboard() {
           {auditLogs.length === 0 ? (
             <EmptyState title="No platform audit entries yet" />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
+            <>
+              <div className="md:hidden divide-y divide-slate-100">
+                {auditLogs.map((a) => (
+                  <div key={a.id} className="p-4 space-y-1 text-xs">
+                    <div className="font-mono font-medium text-[#0A2E2B] break-words">{a.action}</div>
+                    <div className="flex items-center justify-between gap-2 text-slate-500">
+                      <span>{formatLabel(a.resourceType)}</span>
+                      <span>{formatDateTime(a.createdAt)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
                   <tr>
                     <th className="px-4 py-3 font-medium">Action</th>
@@ -434,8 +531,11 @@ export function SuperAdminDashboard() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </Card>
+      )}
+        </>
       )}
     </WorkspaceLayout>
   );

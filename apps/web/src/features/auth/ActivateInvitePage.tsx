@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { getHomeRouteForRole, useAuth } from "../../app/AuthContext.js";
 import { PasswordConfirmationFields } from "../../components/PasswordConfirmationFields.js";
-import { Alert, Badge, Button, FieldLabel, Input } from "../../components/ui/primitives.js";
+import { Alert, Badge, Button, FieldLabel, Input, LoadingCard } from "../../components/ui/primitives.js";
 import { AuthLayout } from "../../layouts/AuthLayout.js";
 import { acceptInvitation, getInvitationPreview } from "../../lib/api.js";
 import { validateNewPassword } from "../../lib/password.js";
@@ -81,7 +81,7 @@ export function ActivateInvitePage() {
       {loadError ? (
         <Alert tone="danger">{loadError}</Alert>
       ) : !preview ? (
-        <div className="text-sm text-slate-500">Verifying invitation link...</div>
+        <LoadingCard label="Verifying invitation link..." />
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-1">

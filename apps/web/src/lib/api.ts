@@ -13,7 +13,27 @@ export function resolveApiBaseUrl(envBase?: string, hostname?: string): string {
   return "";
 }
 
-const SESSION_KEY = "cb_session_v1";
+export const SESSION_KEY = "cb_session_v1";
+
+let activeApiRequests = 0;
+const requestListeners = new Set<(count: number) => void>();
+
+function notifyRequestListeners() {
+  for (const listener of requestListeners) {
+    listener(activeApiRequests);
+  }
+}
+
+export function getActiveApiRequestCount(): number {
+  return activeApiRequests;
+}
+
+export function subscribeActiveApiRequests(listener: (count: number) => void): () => void {
+  requestListeners.add(listener);
+  return () => {
+    requestListeners.delete(listener);
+  };
+}
 
 export interface CoordinatorScopeDto {
   scopeType: string;
@@ -99,7 +119,22 @@ function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+function isPublicAuthAttempt(path: string): boolean {
+  return (
+    path.startsWith("/api/v1/auth/login") ||
+    path.startsWith("/api/v1/auth/platform/login") ||
+    path.startsWith("/api/v1/auth/mfa/verify-login") ||
+    path.startsWith("/api/v1/auth/invitations") ||
+    path.startsWith("/api/v1/auth/student/password-otp/")
+  );
+}
+
+export interface ApiRequestOptions extends RequestInit {
+  silent?: boolean;
+}
+
+export async function apiRequest<T>(path: string, init?: ApiRequestOptions): Promise<T> {
+  const { silent = false, ...fetchInit } = init ?? {};
   const apiBase = resolveApiBaseUrl(
     import.meta.env.VITE_API_URL,
     typeof window !== "undefined" ? window.location.hostname : undefined
@@ -107,7 +142,7 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   const session = loadStoredSession();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    ...(init?.headers as Record<string, string> | undefined),
+    ...(fetchInit.headers as Record<string, string> | undefined),
   };
   if (session?.token && !headers.Authorization) {
     headers.Authorization = `Bearer ${session.token}`;
@@ -119,27 +154,38 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
     }
   }
 
-  const method = (init?.method ?? "GET").toUpperCase();
+  const method = (fetchInit.method ?? "GET").toUpperCase();
   const maxAttempts = method === "GET" ? 3 : 1;
   const retryDelaysMs = [350, 800];
 
   let res: Response | null = null;
   let lastFetchError: unknown = null;
 
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    try {
-      res = await fetch(`${apiBase}${path}`, { ...init, headers });
-      lastFetchError = null;
-      if (!RETRYABLE_GET_STATUSES.has(res.status) || attempt === maxAttempts - 1) {
-        break;
+  if (!silent) {
+    activeApiRequests += 1;
+    notifyRequestListeners();
+  }
+  try {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        res = await fetch(`${apiBase}${path}`, { ...fetchInit, headers });
+        lastFetchError = null;
+        if (!RETRYABLE_GET_STATUSES.has(res.status) || attempt === maxAttempts - 1) {
+          break;
+        }
+      } catch (err) {
+        lastFetchError = err;
+        if (attempt === maxAttempts - 1) {
+          throw err;
+        }
       }
-    } catch (err) {
-      lastFetchError = err;
-      if (attempt === maxAttempts - 1) {
-        throw err;
-      }
+      await waitMs(retryDelaysMs[attempt] ?? 500);
     }
-    await waitMs(retryDelaysMs[attempt] ?? 500);
+  } finally {
+    if (!silent) {
+      activeApiRequests = Math.max(0, activeApiRequests - 1);
+      notifyRequestListeners();
+    }
   }
 
   if (!res) {
@@ -151,11 +197,7 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   }
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const isAuthAttempt =
-      path.startsWith("/api/v1/auth/login") ||
-      path.startsWith("/api/v1/auth/platform/login") ||
-      path.startsWith("/api/v1/auth/invitations");
-    if (res.status === 401 && session?.token && !isAuthAttempt && typeof window !== "undefined") {
+    if (res.status === 401 && !isPublicAuthAttempt(path) && typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("cb:unauthorized"));
     }
 
@@ -289,6 +331,9 @@ export async function downloadAuthenticatedBinary(path: string, filename: string
   }
   const res = await fetch(`${apiBase}${path}`, { method: "GET", headers });
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("cb:unauthorized"));
+    }
     const errPayload = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
     throw new ApiError(errPayload?.error?.message ?? `Download failed (${res.status})`, res.status);
   }
@@ -346,5 +391,5 @@ export function checkEmailAvailability(email: string) {
         message: string;
       } | null;
     };
-  }>(`/api/v1/auth/check-email?email=${encodeURIComponent(email.trim().toLowerCase())}`);
+  }>(`/api/v1/auth/check-email?email=${encodeURIComponent(email.trim().toLowerCase())}`, { silent: true });
 }

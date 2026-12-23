@@ -2,19 +2,19 @@ import { Link } from "react-router-dom";
 
 export function PrivacyPolicyPage() {
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-10 text-slate-800">
-      <div className="mx-auto max-w-3xl bg-white border border-slate-200 rounded-lg p-6 sm:p-10 space-y-6">
+    <div className="min-h-screen bg-[#F6FAF8] px-4 py-10 text-slate-800">
+      <div className="mx-auto max-w-3xl bg-white border border-emerald-950/10 rounded-xl p-6 sm:p-10 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-4">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-wider text-blue-900">CampusSphere</div>
-            <h1 className="text-2xl font-semibold text-slate-900 mt-1">Privacy Policy</h1>
+            <div className="text-xs font-semibold uppercase tracking-wider text-[#04786E]">CampusSphere</div>
+            <h1 className="text-2xl font-semibold text-[#0A2E2B] mt-1">Privacy Policy</h1>
             <p className="text-xs text-slate-500 mt-1">Effective Date: 8 December 2026 &bull; Operated by Majin Studios</p>
           </div>
           <div className="flex gap-3 text-xs font-medium">
-            <Link to="/terms" className="text-slate-600 hover:text-slate-900 underline underline-offset-2">
+            <Link to="/terms" className="text-slate-600 hover:text-[#0A2E2B] underline underline-offset-2">
               Terms of Service
             </Link>
-            <Link to="/login" className="text-blue-900 hover:underline">
+            <Link to="/login" className="text-[#04786E] hover:text-[#0A2E2B] hover:underline">
               Back to Portal Sign-In &rarr;
             </Link>
           </div>
@@ -49,7 +49,7 @@ export function PrivacyPolicyPage() {
           </ul>
         </section>
 
-        <section className="space-y-2 text-sm leading-relaxed text-slate-700 p-4 rounded-md bg-blue-50/60 border border-blue-200">
+        <section className="space-y-2 text-sm leading-relaxed text-slate-700 p-4 rounded-md bg-teal-50/60 border border-teal-200">
           <h2 className="text-base font-semibold text-slate-900">
             3. Google API Services User Data Policy &amp; Limited Use Disclosure
           </h2>
@@ -85,7 +85,7 @@ export function PrivacyPolicyPage() {
               href="https://developers.google.com/terms/api-services-user-data-policy"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-blue-900 underline"
+              className="text-[#04786E] underline"
             >
               Google API Services User Data Policy
             </a>
@@ -110,7 +110,7 @@ export function PrivacyPolicyPage() {
           <h2 className="text-base font-semibold text-slate-900">5. Contact</h2>
           <p>
             For privacy questions, security inquiries, or data deletion requests, contact{" "}
-            <a href="mailto:majinstudios03@gmail.com" className="text-blue-900 underline">
+            <a href="mailto:majinstudios03@gmail.com" className="text-[#04786E] underline">
               majinstudios03@gmail.com
             </a>
             .

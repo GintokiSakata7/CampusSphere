@@ -8,7 +8,7 @@ import {
   type DriveFormField,
   type DriveFormFieldDraft,
 } from "./DriveFormFieldBuilder.js";
-import { Alert, Badge, Button, Card, EmptyState, FieldLabel, Input } from "./ui/primitives.js";
+import { ActionMenu, Alert, Badge, Button, Card, EmptyState, FieldLabel, Input } from "./ui/primitives.js";
 import { apiRequest } from "../lib/api.js";
 import { downloadCsv, formatDateTime, parseCsvRecords } from "../lib/format.js";
 
@@ -448,15 +448,15 @@ export function DriveFormsAndSheetsPanel({
   return (
     <div className="space-y-5">
       <div
-        className="flex flex-wrap gap-2 border-b border-slate-200 pb-3"
+        className="flex sm:inline-flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 rounded-xl bg-emerald-950/[0.04] border border-emerald-950/10 max-w-full overflow-x-auto no-scrollbar"
         role="tablist"
         aria-label="Drive registration and Google integrations"
       >
         {(
           [
-            ["registration", "Registration & sharing"],
-            ["reconcile", "Company reconciliation"],
-            ["external", `External Google Forms (${driveFormLinks.length})`],
+            ["registration", "1. Share Form & Sheet"],
+            ["reconcile", "2. Match Company Sheet"],
+            ["external", `3. Link Another Form (${driveFormLinks.length})`],
           ] as const
         ).map(([section, label]) => (
           <button
@@ -465,10 +465,10 @@ export function DriveFormsAndSheetsPanel({
             role="tab"
             aria-selected={activePanelSection === section}
             onClick={() => setActivePanelSection(section)}
-            className={`rounded-lg px-3 py-2 text-sm font-medium transition cursor-pointer ${
+            className={`rounded-lg px-3.5 py-2 text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
               activePanelSection === section
-                ? "bg-slate-900 text-white shadow-sm"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900"
+                ? "bg-white text-[#0A2E2B] shadow-xs border border-emerald-950/10"
+                : "text-slate-600 hover:text-[#0A2E2B] border border-transparent"
             }`}
           >
             {label}
@@ -508,23 +508,8 @@ export function DriveFormsAndSheetsPanel({
                       variant="secondary"
                       onClick={() => window.open(googleFormUrl, "_blank", "noopener,noreferrer")}
                     >
-                      Open Google Form
+                      Open Form
                     </Button>
-                    {activeFormLink && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={() =>
-                          window.open(
-                            `https://docs.google.com/forms/d/${encodeURIComponent(activeFormLink.formId)}/edit`,
-                            "_blank",
-                            "noopener,noreferrer"
-                          )
-                        }
-                      >
-                        Edit in Google Forms (Enable File Upload)
-                      </Button>
-                    )}
                     {activeFormLink && (
                       <Button
                         type="button"
@@ -535,50 +520,75 @@ export function DriveFormsAndSheetsPanel({
                         {busy === `sync-${activeFormLink.id}` ? "Syncing..." : "Sync Responses"}
                       </Button>
                     )}
-                    {canGenerateForms && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        disabled={busy !== null}
-                        onClick={() => handleGenerateGoogleForm(true)}
-                      >
-                        {busy === "regen-gform" ? "Regenerating..." : "Regenerate Google Form"}
-                      </Button>
-                    )}
+                    <ActionMenu
+                      label="More"
+                      items={[
+                        ...(activeFormLink
+                          ? [
+                              {
+                                label: "Edit in Google Forms (Enable File Upload)",
+                                onClick: () =>
+                                  window.open(
+                                    `https://docs.google.com/forms/d/${encodeURIComponent(activeFormLink.formId)}/edit`,
+                                    "_blank",
+                                    "noopener,noreferrer"
+                                  ),
+                              },
+                            ]
+                          : []),
+                        ...(canGenerateForms
+                          ? [
+                              {
+                                label: busy === "regen-gform" ? "Regenerating..." : "Regenerate Google Form",
+                                disabled: busy !== null,
+                                onClick: () => handleGenerateGoogleForm(true),
+                              },
+                            ]
+                          : []),
+                        {
+                          label: showBuilder ? "Close Form Builder" : `Configure Questions (${drive.formSchema?.length ?? 0})`,
+                          onClick: () => setShowBuilder((v) => !v),
+                        },
+                        {
+                          label: busy === "export-gsheet" ? "Syncing Sheet..." : "Sync Placement Workbook",
+                          disabled: busy !== null || !isGoogleConnected,
+                          onClick: handlePushDriveToGoogleSheet,
+                        },
+                      ]}
+                    />
                   </>
                 ) : !isGoogleConnected ? (
-                  <Button
-                    type="button"
-                    disabled={busy !== null || !googleStatus?.oauth_configured}
-                    onClick={handleConnectGoogleOAuth}
-                  >
-                    {busy === "connect-google" ? "Redirecting..." : "Connect Google Workspace"}
-                  </Button>
+                  <>
+                    <Button
+                      type="button"
+                      disabled={busy !== null || !googleStatus?.oauth_configured}
+                      onClick={handleConnectGoogleOAuth}
+                    >
+                      {busy === "connect-google" ? "Redirecting..." : "Connect Google Workspace"}
+                    </Button>
+                    <Button type="button" variant="secondary" onClick={() => setShowBuilder((v) => !v)}>
+                      {showBuilder ? "Close Form Builder" : `Configure Questions (${drive.formSchema?.length ?? 0})`}
+                    </Button>
+                  </>
                 ) : !canGenerateForms ? (
-                  <Button type="button" disabled={busy !== null} onClick={handleConnectGoogleOAuth}>
-                    {busy === "connect-google" ? "Redirecting..." : "Reconnect Google to Auto-Generate Form"}
-                  </Button>
+                  <>
+                    <Button type="button" disabled={busy !== null} onClick={handleConnectGoogleOAuth}>
+                      {busy === "connect-google" ? "Redirecting..." : "Reconnect Google to Auto-Generate Form"}
+                    </Button>
+                    <Button type="button" variant="secondary" onClick={() => setShowBuilder((v) => !v)}>
+                      {showBuilder ? "Close Form Builder" : `Configure Questions (${drive.formSchema?.length ?? 0})`}
+                    </Button>
+                  </>
                 ) : (
-                  <Button type="button" disabled={busy !== null} onClick={() => handleGenerateGoogleForm(false)}>
-                    {busy === "gen-gform" ? "Generating..." : "Generate Google Form"}
-                  </Button>
+                  <>
+                    <Button type="button" disabled={busy !== null} onClick={() => handleGenerateGoogleForm(false)}>
+                      {busy === "gen-gform" ? "Generating..." : "Generate Google Form"}
+                    </Button>
+                    <Button type="button" variant="secondary" onClick={() => setShowBuilder((v) => !v)}>
+                      {showBuilder ? "Close Form Builder" : `Configure Questions (${drive.formSchema?.length ?? 0})`}
+                    </Button>
+                  </>
                 )}
-                <Button type="button" variant="secondary" onClick={() => setShowBuilder((v) => !v)}>
-                  {showBuilder ? "Close Form Builder" : `Configure Questions (${drive.formSchema?.length ?? 0})`}
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={busy !== null || !isGoogleConnected}
-                  onClick={handlePushDriveToGoogleSheet}
-                  title={
-                    isGoogleConnected
-                      ? "Create or refresh this drive's tab in the college placement workbook"
-                      : "Connect Google Workspace first"
-                  }
-                >
-                  {busy === "export-gsheet" ? "Syncing..." : "Sync placement workbook"}
-                </Button>
               </div>
             </div>
 
@@ -590,7 +600,7 @@ export function DriveFormsAndSheetsPanel({
                     href={googleFormUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-mono text-blue-900 underline break-all"
+                    className="font-mono text-[#04786E] hover:text-[#0A2E2B] underline break-all"
                   >
                     {googleFormUrl}
                   </a>
@@ -600,7 +610,7 @@ export function DriveFormsAndSheetsPanel({
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  Google&apos;s Forms API restricts creating native File Upload questions programmatically. CampusSphere gives students direct PDF/Photo upload buttons natively, and if you want native Google Drive upload widgets inside this Google Form, click <span className="font-medium text-slate-700">Edit in Google Forms</span> to flip Resume/Photo to File Upload (CampusSphere syncs those uploaded Drive files automatically).
+                  Students can submit this Google Form or apply directly on CampusSphere. Click <span className="font-medium text-slate-700">More</span> to customize questions, enable Drive file uploads, or sync to Google Sheets.
                 </p>
               </div>
             ) : !isGoogleConnected ? (
@@ -739,7 +749,7 @@ export function DriveFormsAndSheetsPanel({
                         type="button"
                         onClick={() => setSheetSource("csv")}
                         className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
-                          sheetSource === "csv" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+                          sheetSource === "csv" ? "bg-[#0A2E2B] text-white" : "text-slate-600 hover:text-slate-900"
                         }`}
                       >
                         Upload CSV
@@ -748,7 +758,7 @@ export function DriveFormsAndSheetsPanel({
                         type="button"
                         onClick={() => setSheetSource("gsheet")}
                         className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
-                          sheetSource === "gsheet" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+                          sheetSource === "gsheet" ? "bg-[#0A2E2B] text-white" : "text-slate-600 hover:text-slate-900"
                         }`}
                       >
                         Google Sheet
@@ -959,7 +969,7 @@ export function DriveFormsAndSheetsPanel({
                         href={reconcileResult.pushed_sheet.spreadsheet_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="text-xs font-medium text-blue-900 underline self-center mr-2"
+                        className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] underline self-center mr-2"
                       >
                         Open in Google Sheets &rarr;
                       </a>
@@ -1040,7 +1050,7 @@ export function DriveFormsAndSheetsPanel({
                 </p>
               </div>
               {!isGoogleConnected && (
-                <Link to="/tpo/integrations" className="text-xs font-medium text-blue-900 hover:underline">
+                <Link to="/tpo/integrations" className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline">
                   Connect Google Workspace &rarr;
                 </Link>
               )}

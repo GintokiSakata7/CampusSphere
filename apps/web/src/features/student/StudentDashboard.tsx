@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, Search } from "lucide-react";
+import { Award, CalendarCheck, CheckCircle2, Compass, ExternalLink, Search, UserCheck } from "lucide-react";
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { MfaSecurityCard } from "../../components/MfaSecurityCard.js";
@@ -9,12 +9,12 @@ import {
   Badge,
   Button,
   Card,
+  DashboardSkeleton,
   EmptyState,
   FeedbackBanners,
   FieldLabel,
   Input,
   PageHeader,
-  StatCard,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
@@ -267,6 +267,7 @@ export function StudentDashboard() {
   const tab = resolveStudentSection(location.pathname);
 
   const [data, setData] = useState<StudentDashboardData | null>(null);
+  const [loading, setLoading] = useState(true);
   const [announcements, setAnnouncements] = useState<StudentAnnouncement[]>([]);
   const [mockTests, setMockTests] = useState<StudentMockTest[]>([]);
   const [radarFilter, setRadarFilter] = useState<"all" | "eligible" | "open" | "applied">("all");
@@ -310,6 +311,7 @@ export function StudentDashboard() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
+    setLoading(true);
     Promise.all([
       apiRequest<{ data: StudentDashboardData }>("/api/v1/dashboards/student"),
       apiRequest<{ data: StudentAnnouncement[] }>("/api/v1/announcements"),
@@ -335,7 +337,8 @@ export function StudentDashboard() {
           setProfPortfolio(prof.portfolio_url ?? "");
         }
       })
-      .catch((err) => showError(err, "Failed to load student dashboard."));
+      .catch((err) => showError(err, "Failed to load student dashboard."))
+      .finally(() => setLoading(false));
 
     apiRequest<{ data: Array<{ id: string; scan_status: string; scan_summary: string | null }> }>("/api/v1/files/scans")
       .then((res) => {
@@ -619,7 +622,7 @@ export function StudentDashboard() {
       (d.form_schema?.length ?? 0) > 0 || Boolean(d.external_form_url) || Boolean(d.requires_external_confirmation);
 
     return (
-      <div key={d.drive_id} className="p-5 space-y-4">
+      <div key={d.drive_id} className="p-4 sm:p-5 space-y-4">
         {/* Card Header: Role/Company on left, Status Badges only on right */}
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="min-w-0">
@@ -739,7 +742,7 @@ export function StudentDashboard() {
                   href={d.company_website}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-medium text-blue-900 hover:underline break-all"
+                  className="inline-flex items-center gap-1 font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline break-all"
                 >
                   {d.company_website} <ExternalLink className="w-3 h-3 shrink-0" />
                 </a>
@@ -813,7 +816,7 @@ export function StudentDashboard() {
                     </Button>
                   )
                 ) : missingResumeOnly ? (
-                  <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-sm font-medium bg-slate-900 hover:bg-slate-800 text-white border border-slate-900 transition cursor-pointer">
+                  <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-sm font-medium bg-[#0A2E2B] hover:bg-[#0F423E] text-white border border-[#0A2E2B] transition cursor-pointer">
                     {busy === "upload" ? "Uploading Resume..." : "Upload Resume to Apply"}
                     <input
                       type="file"
@@ -900,6 +903,11 @@ export function StudentDashboard() {
 
       <FeedbackBanners error={error} notice={notice} />
 
+      {loading && !data ? (
+        <DashboardSkeleton label="Loading your placement portal..." />
+      ) : (
+        <>
+
       {p && missingChecklistItems.length > 0 && tab !== "profile" && (
         <div className="mb-5">
           <Alert tone="info">
@@ -940,47 +948,98 @@ export function StudentDashboard() {
       )}
 
       {tab === "overview" && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <StatCard
-              label="Verified CGPA"
-              value={p?.current_cgpa ?? "0.00"}
-              hint={`${p?.active_backlogs ?? 0} active backlogs${p?.tenth_pct ? ` • 10th ${p.tenth_pct}%` : ""}`}
-            />
-            <StatCard
-              label="Opportunity Radar"
-              value={eligibleCount}
-              hint={`${radar.length} active drive(s) • ${openDrives.length} open now`}
-            />
-            <StatCard
-              label="Applications & Rounds"
-              value={appliedDrives.length}
-              hint={`${schedules.length} schedule(s) • ${offers.length} offer(s)`}
-            />
-            <StatCard
-              label="Profile Readiness"
-              value={`${p?.profile_completeness_pct ?? 0}%`}
-              hint={`Resume ${hasResume ? "Ready" : "Missing"} • Photo ${hasPhoto ? "Ready" : "Missing"}`}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <Card className="p-6 space-y-4">
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <Link
+              to="/student/profile"
+              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+            >
               <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">Placement Readiness Checklist</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Keep your academics, resume, and photo verified before registrations open.
-                  </p>
-                </div>
-                <span className="text-xs font-semibold text-slate-700 tabular-nums">
-                  {p?.profile_completeness_pct ?? 0}%
+                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Verified CGPA</span>
+                <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <Award className="w-3.5 h-3.5" />
                 </span>
               </div>
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                {p?.current_cgpa ?? "0.00"}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 truncate">
+                {p?.active_backlogs ?? 0} active backlogs{p?.tenth_pct ? ` • 10th ${p.tenth_pct}%` : ""}
+              </div>
+            </Link>
 
-              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+            <Link
+              to="/student/drives"
+              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Eligible Drives</span>
+                <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <Compass className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                {eligibleCount}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 truncate">
+                {radar.length} active &bull; {openDrives.length} open now
+              </div>
+            </Link>
+
+            <Link
+              to="/student/applications"
+              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Applications</span>
+                <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <CalendarCheck className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                {appliedDrives.length}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 truncate">
+                {schedules.length} schedule(s) &bull; {offers.length} offer(s)
+              </div>
+            </Link>
+
+            <Link
+              to="/student/profile"
+              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Readiness</span>
+                <span className="w-7 h-7 rounded-lg bg-emerald-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <UserCheck className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                {p?.profile_completeness_pct ?? 0}%
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 truncate">
+                Resume {hasResume ? "Ready" : "Missing"} &bull; Photo {hasPhoto ? "Ready" : "Missing"}
+              </div>
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            <Card className="p-4 sm:p-5 space-y-3.5 flex flex-col">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm sm:text-base font-semibold text-[#0A2E2B]">Placement Readiness Checklist</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Complete these items once so you can apply to drives in 1 click.
+                  </p>
+                </div>
+                <Badge tone={(p?.profile_completeness_pct ?? 0) >= 100 ? "success" : "info"}>
+                  {p?.profile_completeness_pct ?? 0}%
+                </Badge>
+              </div>
+
+              <div className="w-full h-2 bg-emerald-950/10 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-slate-900 transition-all"
+                  className="h-full bg-gradient-to-r from-[#04786E] to-[#16C952] transition-all"
                   style={{ width: `${Math.min(100, Math.max(0, p?.profile_completeness_pct ?? 0))}%` }}
                 />
               </div>
@@ -988,85 +1047,89 @@ export function StudentDashboard() {
               <div className="space-y-2 text-sm">
                 <Link
                   to="/student/profile"
-                  className="flex items-center justify-between p-3 rounded-md border border-slate-200 hover:bg-slate-50"
+                  className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 hover:bg-slate-50"
                 >
-                  <span>1. Roll Number &amp; Contact Phone</span>
+                  <span className="min-w-0 leading-snug">1. Roll Number &amp; Contact Phone</span>
                   <Badge tone={hasCustomRoll && hasPhone ? "success" : "warn"}>
                     {hasCustomRoll && hasPhone ? "Done" : "Pending"}
                   </Badge>
                 </Link>
                 <Link
                   to="/student/profile"
-                  className="flex items-center justify-between p-3 rounded-md border border-slate-200 hover:bg-slate-50"
+                  className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 hover:bg-slate-50"
                 >
-                  <span>2. 10th &amp; 12th / Diploma Scores</span>
+                  <span className="min-w-0 leading-snug">2. 10th &amp; 12th / Diploma Scores</span>
                   <Badge tone={hasScores ? "success" : "warn"}>{hasScores ? "Done" : "Pending"}</Badge>
                 </Link>
-                <div className="flex items-center justify-between p-3 rounded-md border border-slate-200">
-                  <span>3. Primary Resume (PDF)</span>
-                  <div className="flex items-center gap-2.5">
-                    {p?.primary_resume_file_id && (
-                      <button
-                        type="button"
-                        onClick={() => handleViewResume(p.primary_resume_file_id!)}
-                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
-                      >
-                        View
-                      </button>
-                    )}
-                    <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
-                      {busy === "upload" ? "Uploading..." : hasResume ? "Replace" : "Upload PDF"}
-                      <input
-                        type="file"
-                        accept="application/pdf"
-                        disabled={busy !== null}
-                        onChange={handleResumeUpload}
-                        className="hidden"
-                      />
-                    </label>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-lg border border-slate-200">
+                  <span className="min-w-0 leading-snug">3. Primary Resume (PDF)</span>
+                  <div className="flex items-center justify-between sm:justify-end gap-2.5">
+                    <div className="flex items-center gap-3">
+                      {p?.primary_resume_file_id && (
+                        <button
+                          type="button"
+                          onClick={() => handleViewResume(p.primary_resume_file_id!)}
+                          className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
+                        >
+                          View
+                        </button>
+                      )}
+                      <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                        {busy === "upload" ? "Uploading..." : hasResume ? "Replace" : "Upload PDF"}
+                        <input
+                          type="file"
+                          accept="application/pdf"
+                          disabled={busy !== null}
+                          onChange={handleResumeUpload}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                     <Badge tone={hasResume ? "success" : "warn"}>{hasResume ? "Ready" : "Missing"}</Badge>
                   </div>
                 </div>
-                <div className="flex items-center justify-between p-3 rounded-md border border-slate-200">
-                  <span>4. Passport Photo (JPG/PNG)</span>
-                  <div className="flex items-center gap-2.5">
-                    {p?.photo_file_id && (
-                      <button
-                        type="button"
-                        onClick={() => handleViewResume(p.photo_file_id!)}
-                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
-                      >
-                        View
-                      </button>
-                    )}
-                    <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
-                      {busy === "upload-photo" ? "Uploading..." : hasPhoto ? "Replace" : "Upload"}
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg"
-                        disabled={busy !== null}
-                        onChange={handlePhotoUpload}
-                        className="hidden"
-                      />
-                    </label>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-lg border border-slate-200">
+                  <span className="min-w-0 leading-snug">4. Passport Photo (JPG/PNG)</span>
+                  <div className="flex items-center justify-between sm:justify-end gap-2.5">
+                    <div className="flex items-center gap-3">
+                      {p?.photo_file_id && (
+                        <button
+                          type="button"
+                          onClick={() => handleViewResume(p.photo_file_id!)}
+                          className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
+                        >
+                          View
+                        </button>
+                      )}
+                      <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                        {busy === "upload-photo" ? "Uploading..." : hasPhoto ? "Replace" : "Upload"}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg"
+                          disabled={busy !== null}
+                          onChange={handlePhotoUpload}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                     <Badge tone={hasPhoto ? "success" : "warn"}>{hasPhoto ? "Ready" : "Required"}</Badge>
                   </div>
                 </div>
                 <Link
                   to="/student/profile"
-                  className="flex items-center justify-between p-3 rounded-md border border-slate-200 hover:bg-slate-50"
+                  className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 hover:bg-slate-50"
                 >
-                  <span>5. LinkedIn / GitHub / Portfolio Links</span>
+                  <span className="min-w-0 leading-snug">5. LinkedIn / GitHub / Portfolio Links</span>
                   <Badge tone={hasLinks ? "success" : "neutral"}>{hasLinks ? "Added" : "Optional"}</Badge>
                 </Link>
               </div>
             </Card>
 
-            <Card className="p-6 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-slate-900">Upcoming Rounds &amp; Circulars</h2>
-                <Link to="/student/announcements" className="text-xs font-medium text-blue-900 hover:underline">
-                  All Circulars &rarr;
+            <Card className="p-4 sm:p-5 space-y-3.5 flex flex-col">
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                <h2 className="text-sm sm:text-base font-semibold text-[#0A2E2B]">Upcoming Interviews &amp; Notices</h2>
+                <Link to="/student/announcements" className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline whitespace-nowrap">
+                  All Notices &rarr;
                 </Link>
               </div>
 
@@ -1112,7 +1175,7 @@ export function StudentDashboard() {
               <h2 className="text-sm font-semibold text-slate-900">
                 Active Placement Drives ({openEligibleDrives.length > 0 ? openEligibleDrives.length : radar.length})
               </h2>
-              <Link to="/student/drives" className="text-xs font-medium text-blue-900 hover:underline">
+              <Link to="/student/drives" className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline">
                 View All Drives &rarr;
               </Link>
             </div>
@@ -1132,8 +1195,8 @@ export function StudentDashboard() {
 
       {tab === "radar" && (
         <Card className="overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0">
               {(
                 [
                   { id: "all", label: `All (${radar.length})` },
@@ -1146,8 +1209,8 @@ export function StudentDashboard() {
                   key={f.id}
                   type="button"
                   onClick={() => setRadarFilter(f.id)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition ${
-                    radarFilter === f.id ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  className={`px-3 py-2 sm:py-1.5 rounded-lg sm:rounded-md text-xs font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
+                    radarFilter === f.id ? "bg-[#0A2E2B] text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                   }`}
                 >
                   {f.label}
@@ -1255,7 +1318,7 @@ export function StudentDashboard() {
       {tab === "mock-tests" && (
         <div className="space-y-4">
           {lastMockReview && (
-            <Card className="p-5 border-blue-200 bg-blue-50/40 space-y-3">
+            <Card className="p-5 border-teal-200 bg-teal-50/40 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold text-slate-900">
                   Latest Result: {lastMockReview.score}/{lastMockReview.maxScore} ({lastMockReview.percentage}%)
@@ -1335,7 +1398,7 @@ export function StudentDashboard() {
                                     key={optIdx}
                                     className={`flex items-center gap-2 p-2.5 rounded border text-xs cursor-pointer ${
                                       mockAnswers[qIdx] === optIdx
-                                        ? "border-slate-900 bg-white font-medium"
+                                        ? "border-[#04786E] bg-emerald-50/40 font-medium"
                                         : "border-slate-200 bg-white/70"
                                     }`}
                                   >
@@ -1600,7 +1663,7 @@ export function StudentDashboard() {
                       <button
                         type="button"
                         onClick={() => handleViewResume(p.primary_resume_file_id!)}
-                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                        className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                       >
                         View PDF
                       </button>
@@ -1643,7 +1706,7 @@ export function StudentDashboard() {
                       <button
                         type="button"
                         onClick={() => handleViewResume(p.photo_file_id!)}
-                        className="text-xs font-medium text-blue-900 hover:underline cursor-pointer"
+                        className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                       >
                         View Photo
                       </button>
@@ -1677,7 +1740,7 @@ export function StudentDashboard() {
               </div>
               <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-slate-900 transition-all"
+                  className="h-full bg-[#0A2E2B] transition-all"
                   style={{ width: `${Math.min(100, Math.max(0, p.profile_completeness_pct ?? 0))}%` }}
                 />
               </div>
@@ -1892,6 +1955,8 @@ export function StudentDashboard() {
       )}
 
       {tab === "ats" && <ResumeAtsAnalyzerCard hasPrimaryResume={hasResume} drives={radar} />}
+        </>
+      )}
     </WorkspaceLayout>
   );
 }

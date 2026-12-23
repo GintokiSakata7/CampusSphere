@@ -1,19 +1,33 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  Archive,
+  ArrowLeft,
+  Building2,
+  CalendarRange,
+  Check,
+  FileCheck2,
+  ListChecks,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+} from "lucide-react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { MfaSecurityCard } from "../../components/MfaSecurityCard.js";
 import {
   Badge,
   Button,
   Card,
+  EmptyState,
   FeedbackBanners,
   FieldLabel,
   Input,
+  LoadingCard,
   PageHeader,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
-import { formatBatchStanding, formatDateTime } from "../../lib/format.js";
-import { TPO_NAV } from "./TpoDashboard.js";
+import { formatBatchStanding, formatDateTime, formatLabel } from "../../lib/format.js";
+import { TPO_NAV } from "./tpo-nav.js";
 
 interface Department {
   id: string;
@@ -80,13 +94,18 @@ function makeBatchSpanLabel(startStr: string, gradStr: string): string {
   return g ? `Batch of ${g}` : "";
 }
 
+type OrgTabId = "batches" | "departments" | "retention" | "security";
+
 export function OrgSetupPage() {
+  const [activeView, setActiveView] = useState<"main" | "add-batch" | "add-department">("main");
+  const [tab, setTab] = useState<OrgTabId>("batches");
   const [departments, setDepartments] = useState<Department[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
+  const [loading, setLoading] = useState(true);
   const [retention, setRetention] = useState<RetentionSummary | null>(null);
   const [retentionYears, setRetentionYears] = useState<3 | 5>(5);
   const [autoAnonymize, setAutoAnonymize] = useState(false);
-  const [retentionReason, setRetentionReason] = useState("Annual graduate PII retention archival");
+  const [retentionReason, setRetentionReason] = useState("Annual graduate data retention archival");
   const [fileScans, setFileScans] = useState<FileScanRow[]>([]);
   const [jobs, setJobs] = useState<BackgroundJobRow[]>([]);
 
@@ -96,9 +115,13 @@ export function OrgSetupPage() {
   const [batchLabel, setBatchLabel] = useState(presets[0]!.label);
   const [customBatchLabel, setCustomBatchLabel] = useState(false);
 
+  const [deptCode, setDeptCode] = useState("");
+  const [deptName, setDeptName] = useState("");
+
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const loadAll = useCallback(() => {
+    setLoading(true);
     Promise.all([
       apiRequest<{ data: Department[] }>("/api/v1/org/departments"),
       apiRequest<{ data: Batch[] }>("/api/v1/org/batches"),
@@ -107,7 +130,8 @@ export function OrgSetupPage() {
         setDepartments(d.data);
         setBatches(ba.data);
       })
-      .catch((err) => showError(err, "Failed to load organization setup."));
+      .catch((err) => showError(err, "Failed to load organization setup."))
+      .finally(() => setLoading(false));
 
     apiRequest<{ data: RetentionSummary }>("/api/v1/org/retention")
       .then((res) => {
@@ -130,25 +154,46 @@ export function OrgSetupPage() {
     loadAll();
   }, [loadAll]);
 
+  function openAddBatchPage() {
+    const nextMissing = presets.find(
+      (p) => !batches.some((b) => b.label === p.label || b.graduationYear === p.gradYear)
+    );
+    const chosen = nextMissing ?? presets[0]!;
+    setStartYear(String(chosen.startYear));
+    setGradYear(String(chosen.gradYear));
+    setBatchLabel(chosen.label);
+    setCustomBatchLabel(false);
+    setActiveView("add-batch");
+  }
+
+  function openAddDepartmentPage() {
+    setDeptCode("");
+    setDeptName("");
+    setActiveView("add-department");
+  }
+
   async function createBatch(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
     const numericGrad = Number(gradYear);
     if (!Number.isInteger(numericGrad) || numericGrad < 2020 || numericGrad > 2040) {
-      showError(new Error("Invalid graduation year"), "Graduation year must be between 2020 and 2040.");
+      showError(new Error("Invalid graduation year"), "Passing year must be between 2020 and 2040.");
       return;
     }
+    const finalLabel = batchLabel.trim() || makeBatchSpanLabel(startYear, gradYear);
     setBusy("batch");
     try {
       await apiRequest("/api/v1/org/batches", {
         method: "POST",
         body: JSON.stringify({
           graduation_year: numericGrad,
-          label: batchLabel.trim() || makeBatchSpanLabel(startYear, gradYear),
+          label: finalLabel,
         }),
       });
       setCustomBatchLabel(false);
-      showNotice(`Batch "${batchLabel.trim() || makeBatchSpanLabel(startYear, gradYear)}" added.`);
+      setActiveView("main");
+      setTab("batches");
+      showNotice(`Batch "${finalLabel}" added.`);
       loadAll();
     } catch (err) {
       showError(err, "Failed to create graduation batch.");
@@ -160,19 +205,20 @@ export function OrgSetupPage() {
   async function createDepartment(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
-    const form = e.currentTarget;
     setBusy("dept");
-    const fd = new FormData(form);
     try {
       await apiRequest("/api/v1/org/departments", {
         method: "POST",
         body: JSON.stringify({
-          code: String(fd.get("code")),
-          name: String(fd.get("name")),
+          code: deptCode.trim(),
+          name: deptName.trim(),
         }),
       });
-      form.reset();
-      showNotice("Department added.");
+      setActiveView("main");
+      setTab("departments");
+      setDeptCode("");
+      setDeptName("");
+      showNotice(`Department "${deptCode.trim().toUpperCase()}" added.`);
       loadAll();
     } catch (err) {
       showError(err, "Failed to create department.");
@@ -183,375 +229,587 @@ export function OrgSetupPage() {
 
   const previewStanding = formatBatchStanding(Number(gradYear));
 
+  const tabItems: Array<{ id: OrgTabId; label: string; count?: number; icon: ReactNode }> = [
+    { id: "batches", label: "Batches", count: batches.length, icon: <CalendarRange className="w-3.5 h-3.5" /> },
+    { id: "departments", label: "Departments", count: departments.length, icon: <Building2 className="w-3.5 h-3.5" /> },
+    { id: "retention", label: "Retention", icon: <Archive className="w-3.5 h-3.5" /> },
+    { id: "security", label: "Security", icon: <ShieldCheck className="w-3.5 h-3.5" /> },
+  ];
+
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
-      <PageHeader
-        title="Organization Setup"
-        description="Set up your graduating batch cohorts (e.g. 23-2027 to distinguish 1st, 2nd, 3rd, and final-year students) and departments."
-      />
+      <div className="max-w-5xl">
+        {activeView === "add-batch" ? (
+          <>
+            <PageHeader
+              title="Add Graduation Batch"
+              description="Pick a suggested cohort or enter custom start and passing years."
+              actions={
+                <Button variant="secondary" onClick={() => setActiveView("main")}>
+                  <ArrowLeft className="w-4 h-4" />
+                  Back to Organization Setup
+                </Button>
+              }
+            />
 
-      <FeedbackBanners error={error} notice={notice} />
+            <FeedbackBanners error={error} notice={notice} />
 
-      <div className="space-y-6 max-w-4xl">
-        <Card className="p-6">
-          <div className="flex items-start justify-between gap-4 mb-3">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">1. Grad Year / Batch Cohorts</h2>
-              <p className="text-sm text-slate-500 mt-0.5">
-                Add student batch cohorts (like <span className="font-mono text-slate-700">23-2027</span>,{" "}
-                <span className="font-mono text-slate-700">24-2028</span>,{" "}
-                <span className="font-mono text-slate-700">25-2029</span>) to separate 1st, 2nd, 3rd, and final-year students.
-              </p>
-            </div>
-            <Badge tone={batches.length > 0 ? "success" : "neutral"}>{batches.length} added</Badge>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 mb-4">
-            <span className="text-xs font-medium text-slate-500">Quick fill:</span>
-            {presets.map((p) => (
-              <button
-                key={p.label}
-                type="button"
-                onClick={() => {
-                  setStartYear(String(p.startYear));
-                  setGradYear(String(p.gradYear));
-                  setBatchLabel(p.label);
-                  setCustomBatchLabel(false);
-                }}
-                className="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer"
-              >
-                {p.label} ({formatBatchStanding(p.gradYear)})
-              </button>
-            ))}
-          </div>
-
-          <form onSubmit={createBatch} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-            <div>
-              <FieldLabel>Intake / Start Year</FieldLabel>
-              <Input
-                type="number"
-                min="2015"
-                max="2040"
-                required
-                value={startYear}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setStartYear(v);
-                  if (!customBatchLabel && v.length === 4 && gradYear.length === 4) {
-                    setBatchLabel(makeBatchSpanLabel(v, gradYear));
-                  }
-                }}
-              />
-            </div>
-            <div>
-              <FieldLabel>Grad / Passing Year</FieldLabel>
-              <Input
-                type="number"
-                min="2020"
-                max="2040"
-                required
-                value={gradYear}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setGradYear(v);
-                  if (!customBatchLabel && v.length === 4) {
-                    const computedStart = String(Number(v) - 4);
-                    setStartYear(computedStart);
-                    setBatchLabel(makeBatchSpanLabel(computedStart, v));
-                  }
-                }}
-              />
-            </div>
-            <div>
-              <FieldLabel>Batch Label</FieldLabel>
-              <Input
-                required
-                value={batchLabel}
-                onChange={(e) => {
-                  setBatchLabel(e.target.value);
-                  setCustomBatchLabel(true);
-                }}
-                placeholder="e.g. 23-2027"
-              />
-            </div>
-            <div>
-              <Button type="submit" disabled={busy !== null} className="w-full">
-                {busy === "batch" ? "Saving..." : "Add Batch"}
-              </Button>
-            </div>
-          </form>
-
-          {previewStanding && (
-            <p className="text-xs text-slate-500 mt-2">
-              Current year standing for <span className="font-mono font-medium text-slate-700">{batchLabel || gradYear}</span>:{" "}
-              <span className="font-medium text-slate-800">{previewStanding}</span>
-            </p>
-          )}
-
-          {batches.length > 0 && (
-            <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap gap-2">
-              {batches.map((b) => (
-                <div
-                  key={b.id}
-                  className="px-3 py-1.5 rounded-md bg-slate-50 border border-slate-200 text-sm text-slate-800 flex items-center gap-2"
-                >
-                  <span className="font-mono font-semibold text-slate-900">{b.label}</span>
-                  <Badge tone="info">{formatBatchStanding(b.graduationYear)}</Badge>
+            <Card className="p-5 sm:p-6 max-w-2xl">
+              <form onSubmit={createBatch} className="space-y-5">
+                <div>
+                  <FieldLabel>Suggested Batches</FieldLabel>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {presets.map((p) => {
+                      const alreadyAdded = batches.some((b) => b.label === p.label || b.graduationYear === p.gradYear);
+                      const selected = !alreadyAdded && batchLabel === p.label && !customBatchLabel;
+                      return (
+                        <button
+                          key={p.label}
+                          type="button"
+                          disabled={alreadyAdded}
+                          onClick={() => {
+                            setStartYear(String(p.startYear));
+                            setGradYear(String(p.gradYear));
+                            setBatchLabel(p.label);
+                            setCustomBatchLabel(false);
+                          }}
+                          className={`px-3.5 py-2.5 rounded-lg border text-left text-xs flex items-center justify-between gap-2 transition ${
+                            alreadyAdded
+                              ? "border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed"
+                              : selected
+                                ? "border-[#04786E] bg-emerald-50/70 text-[#0A2E2B] ring-1 ring-[#04786E]/20 cursor-pointer"
+                                : "border-slate-200 bg-white hover:border-[#04786E]/50 text-slate-700 cursor-pointer"
+                          }`}
+                        >
+                          <span>
+                            <span className="font-mono font-semibold text-sm mr-2">{p.label}</span>
+                            <span>{formatBatchStanding(p.gradYear)}</span>
+                          </span>
+                          {alreadyAdded && (
+                            <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                              <Check className="w-3.5 h-3.5" />
+                              Added
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </Card>
 
-        <Card className="p-6">
-          <div className="flex items-start justify-between gap-4 mb-4">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">2. Departments</h2>
-              <p className="text-sm text-slate-500 mt-0.5">
-                Add each engineering department (for example: CSE, ECE, IT, MECH).
-              </p>
-            </div>
-            <Badge tone={departments.length > 0 ? "success" : "neutral"}>{departments.length} added</Badge>
-          </div>
-
-          <form onSubmit={createDepartment} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-            <div>
-              <FieldLabel>Short Code</FieldLabel>
-              <Input name="code" required placeholder="e.g. CSE" />
-            </div>
-            <div className="sm:col-span-2">
-              <FieldLabel>Full Department Name</FieldLabel>
-              <Input name="name" required placeholder="e.g. Computer Science & Engineering" />
-            </div>
-            <div>
-              <Button type="submit" disabled={busy !== null} className="w-full">
-                {busy === "dept" ? "Saving..." : "Add Department"}
-              </Button>
-            </div>
-          </form>
-
-          {departments.length > 0 && (
-            <div className="mt-4 pt-4 border-t border-slate-100 divide-y divide-slate-100">
-              {departments.map((d) => (
-                <div key={d.id} className="py-2 flex items-center gap-3 text-sm">
-                  <span className="font-mono font-semibold text-slate-900 min-w-16">{d.code}</span>
-                  <span className="text-slate-700">{d.name}</span>
+                <div className="pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <FieldLabel>Start Year</FieldLabel>
+                    <Input
+                      type="number"
+                      min="2015"
+                      max="2040"
+                      required
+                      value={startYear}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setStartYear(v);
+                        if (!customBatchLabel && v.length === 4 && gradYear.length === 4) {
+                          setBatchLabel(makeBatchSpanLabel(v, gradYear));
+                        }
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel>Passing Year</FieldLabel>
+                    <Input
+                      type="number"
+                      min="2020"
+                      max="2040"
+                      required
+                      value={gradYear}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setGradYear(v);
+                        if (!customBatchLabel && v.length === 4) {
+                          const computedStart = String(Number(v) - 4);
+                          setStartYear(computedStart);
+                          setBatchLabel(makeBatchSpanLabel(computedStart, v));
+                        }
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel>Batch Name</FieldLabel>
+                    <Input
+                      required
+                      value={batchLabel}
+                      onChange={(e) => {
+                        setBatchLabel(e.target.value);
+                        setCustomBatchLabel(true);
+                      }}
+                      placeholder="e.g. 23-2027"
+                    />
+                  </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </Card>
 
-        <Card className="p-6 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">3. Graduate Data Retention Policy (PD-05)</h2>
-              <p className="text-sm text-slate-500 mt-0.5">
-                Configure 3-year or 5-year post-graduation PII archival while preserving anonymized institutional placement records.
-              </p>
-            </div>
-            {retention && (
-              <Badge tone={retention.total_eligible_students > 0 ? "warn" : "success"}>
-                {retention.total_eligible_students} eligible for archival (&le; {retention.cutoff_graduation_year})
-              </Badge>
-            )}
-          </div>
+                {previewStanding && (
+                  <p className="text-xs text-slate-500">
+                    Year standing: <span className="font-medium text-[#0A2E2B]">{previewStanding}</span>
+                  </p>
+                )}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
-            <div>
-              <FieldLabel htmlFor="retention-years">Retention Window</FieldLabel>
-              <select
-                id="retention-years"
-                value={retentionYears}
-                onChange={(e) => setRetentionYears(Number(e.target.value) === 3 ? 3 : 5)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                  <Button type="submit" disabled={busy !== null}>
+                    {busy === "batch" ? "Saving..." : "Save Batch"}
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={() => setActiveView("main")}>
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          </>
+        ) : activeView === "add-department" ? (
+          <>
+            <PageHeader
+              title="Add Department"
+              description="Add an academic department for students, coordinators, and drives."
+              actions={
+                <Button variant="secondary" onClick={() => setActiveView("main")}>
+                  <ArrowLeft className="w-4 h-4" />
+                  Back to Organization Setup
+                </Button>
+              }
+            />
+
+            <FeedbackBanners error={error} notice={notice} />
+
+            <Card className="p-5 sm:p-6 max-w-2xl">
+              <form onSubmit={createDepartment} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <FieldLabel>Short Code</FieldLabel>
+                    <Input
+                      required
+                      value={deptCode}
+                      onChange={(e) => setDeptCode(e.target.value)}
+                      placeholder="e.g. MECH"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <FieldLabel>Full Department Name</FieldLabel>
+                    <Input
+                      required
+                      value={deptName}
+                      onChange={(e) => setDeptName(e.target.value)}
+                      placeholder="e.g. Mechanical Engineering"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                  <Button type="submit" disabled={busy !== null || !deptCode.trim() || !deptName.trim()}>
+                    {busy === "dept" ? "Saving..." : "Save Department"}
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={() => setActiveView("main")}>
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          </>
+        ) : (
+          <>
+            <PageHeader
+              title="Organization Setup"
+              description="Set up your college batches, departments, retention rules, and security."
+              actions={
+                tab === "batches" ? (
+                  <Button onClick={openAddBatchPage}>
+                    <Plus className="w-4 h-4" />
+                    Add Batch
+                  </Button>
+                ) : tab === "departments" ? (
+                  <Button onClick={openAddDepartmentPage}>
+                    <Plus className="w-4 h-4" />
+                    Add Department
+                  </Button>
+                ) : undefined
+              }
+            />
+
+            <FeedbackBanners error={error} notice={notice} />
+
+            <div className="mb-5">
+              <div
+                role="tablist"
+                aria-label="Organization sections"
+                className="flex sm:inline-flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 rounded-xl bg-emerald-950/[0.04] border border-emerald-950/10 max-w-full overflow-x-auto no-scrollbar"
               >
-                <option value={5}>5 Years Post-Graduation (Recommended)</option>
-                <option value={3}>3 Years Post-Graduation</option>
-              </select>
-            </div>
-            <label className="flex items-center gap-2 text-sm text-slate-700 pb-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoAnonymize}
-                onChange={(e) => setAutoAnonymize(e.target.checked)}
-                className="rounded border-slate-300"
-              />
-              Auto-anonymize eligible cohorts on daily cron
-            </label>
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={busy !== null}
-                onClick={async () => {
-                  setBusy("retention-save");
-                  try {
-                    const res = await apiRequest<{ data: RetentionSummary }>("/api/v1/org/retention", {
-                      method: "PUT",
-                      body: JSON.stringify({
-                        graduate_retention_years: retentionYears,
-                        auto_anonymize: autoAnonymize,
-                      }),
-                    });
-                    setRetention(res.data);
-                    showNotice("Retention policy updated.");
-                  } catch (err) {
-                    showError(err, "Failed to update retention policy.");
-                  } finally {
-                    setBusy(null);
-                  }
-                }}
-              >
-                {busy === "retention-save" ? "Saving..." : "Save Policy"}
-              </Button>
-            </div>
-          </div>
-
-          <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-end gap-3">
-            <div className="flex-1">
-              <FieldLabel htmlFor="retention-reason">Audit Reason for Manual Archival</FieldLabel>
-              <Input
-                id="retention-reason"
-                value={retentionReason}
-                onChange={(e) => setRetentionReason(e.target.value)}
-                placeholder="Reason for anonymizing graduated cohorts"
-              />
-            </div>
-            <Button
-              type="button"
-              variant="danger"
-              disabled={busy !== null || !retention || retention.total_eligible_students === 0 || retentionReason.trim().length < 5}
-              onClick={async () => {
-                setBusy("retention-exec");
-                try {
-                  const res = await apiRequest<{ data: { anonymized_count: number; purged_files_count: number } }>(
-                    "/api/v1/org/retention/execute",
-                    {
-                      method: "POST",
-                      body: JSON.stringify({ reason: retentionReason.trim(), dry_run: false }),
-                    }
+                {tabItems.map((item) => {
+                  const active = item.id === tab;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setTab(item.id)}
+                      className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer whitespace-nowrap ${
+                        active
+                          ? "bg-white text-[#0A2E2B] shadow-xs border border-emerald-950/10"
+                          : "text-slate-600 hover:text-[#0A2E2B] border border-transparent"
+                      }`}
+                    >
+                      <span className={active ? "text-[#04786E]" : "text-slate-400"}>{item.icon}</span>
+                      <span>{item.label}</span>
+                      {item.count !== undefined && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[11px] leading-none tabular-nums ${
+                            active ? "bg-[#0A2E2B] text-white" : "bg-white/80 text-slate-600 border border-slate-200/80"
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      )}
+                    </button>
                   );
-                  showNotice(
-                    `Archived ${res.data.anonymized_count} graduate profile(s) and purged ${res.data.purged_files_count} file record(s).`
-                  );
-                  loadAll();
-                } catch (err) {
-                  showError(err, "Failed to execute retention archival.");
-                } finally {
-                  setBusy(null);
-                }
-              }}
-            >
-              {busy === "retention-exec" ? "Archiving..." : "Run Audited Archival"}
-            </Button>
-          </div>
-          {retention?.policy.last_executed_at && (
-            <p className="text-xs text-slate-500">
-              Last executed: {formatDateTime(retention.policy.last_executed_at)} • Archived records preserved:{" "}
-              {retention.already_archived_students}
-            </p>
-          )}
-        </Card>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Card className="p-6 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-semibold text-slate-900">Uploaded File Malware Scans</h2>
-              <Badge tone="neutral">{fileScans.length} recent</Badge>
+                })}
+              </div>
             </div>
-            {fileScans.length === 0 ? (
-              <p className="text-xs text-slate-500">No uploaded resumes or photos scanned yet.</p>
+
+            {loading && batches.length === 0 && departments.length === 0 ? (
+              <LoadingCard label="Loading organization settings..." rows={4} />
             ) : (
-              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
-                {fileScans.slice(0, 10).map((f) => (
-                  <div key={f.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-medium text-slate-900 truncate">{f.original_filename}</div>
-                      <div className="text-slate-500 truncate">
-                        {f.owner_name} • {f.scan_summary ?? f.category}
+              <>
+                {tab === "batches" && (
+                  <Card className="p-5 sm:p-6">
+                    <div className="pb-4 border-b border-slate-100">
+                      <h2 className="text-base font-semibold text-[#0A2E2B]">Graduation Batches</h2>
+                      <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                        Students and placement drives are organized under these passing years.
+                      </p>
+                    </div>
+
+                    {batches.length === 0 ? (
+                      <EmptyState
+                        title="No graduation batches yet"
+                        description="Add your first batch (for example 23-2027) so students can be grouped by year."
+                        action={
+                          <Button onClick={openAddBatchPage}>
+                            <Plus className="w-4 h-4" />
+                            Add First Batch
+                          </Button>
+                        }
+                      />
+                    ) : (
+                      <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                        {batches.map((b) => (
+                          <div
+                            key={b.id}
+                            className="p-4 rounded-xl bg-[#F6FAF8]/80 border border-emerald-950/10 flex flex-col gap-2.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-base font-semibold text-[#0A2E2B]">{b.label}</span>
+                              <Badge tone="info">{formatBatchStanding(b.graduationYear)}</Badge>
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              {b.graduationYear - 4} intake &bull; Passes out {b.graduationYear}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Card>
+                )}
+
+                {tab === "departments" && (
+                  <Card className="p-5 sm:p-6">
+                    <div className="pb-4 border-b border-slate-100">
+                      <h2 className="text-base font-semibold text-[#0A2E2B]">Academic Departments</h2>
+                      <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                        Branches available when adding students, coordinators, and job drives.
+                      </p>
+                    </div>
+
+                    {departments.length === 0 ? (
+                      <EmptyState
+                        title="No departments added yet"
+                        description="Add departments such as CSE, ECE, IT, or MECH."
+                        action={
+                          <Button onClick={openAddDepartmentPage}>
+                            <Plus className="w-4 h-4" />
+                            Add Department
+                          </Button>
+                        }
+                      />
+                    ) : (
+                      <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {departments.map((d) => (
+                          <div
+                            key={d.id}
+                            className="px-4 py-3.5 rounded-xl bg-[#F6FAF8]/80 border border-emerald-950/10 flex items-center gap-3 min-w-0"
+                          >
+                            <span className="px-2.5 py-1 rounded-md bg-white border border-slate-200 font-mono text-xs font-semibold text-[#0A2E2B] shrink-0">
+                              {d.code}
+                            </span>
+                            <span className="text-sm font-medium text-slate-800 truncate" title={d.name}>
+                              {d.name}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Card>
+                )}
+
+                {tab === "retention" && (
+                  <Card className="p-5 sm:p-6 space-y-5 max-w-3xl">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h2 className="text-base font-semibold text-[#0A2E2B]">Graduate Data Retention Policy</h2>
+                        <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                          Choose how long graduated student contact details are kept before personal information is archived while keeping placement statistics intact.
+                        </p>
+                      </div>
+                      {retention && (
+                        <Badge tone={retention.total_eligible_students > 0 ? "warn" : "success"}>
+                          {retention.total_eligible_students} eligible (&le; {retention.cutoff_graduation_year})
+                        </Badge>
+                      )}
+                    </div>
+
+                    <div className="p-4 rounded-xl bg-[#F6FAF8] border border-emerald-950/10 space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                        <div>
+                          <FieldLabel htmlFor="retention-years">Retention Period</FieldLabel>
+                          <select
+                            id="retention-years"
+                            value={retentionYears}
+                            onChange={(e) => setRetentionYears(Number(e.target.value) === 3 ? 3 : 5)}
+                            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-[#04786E]"
+                          >
+                            <option value={5}>5 Years Post-Graduation (Recommended)</option>
+                            <option value={3}>3 Years Post-Graduation</option>
+                          </select>
+                        </div>
+                        <label className="flex items-center gap-2.5 text-sm text-slate-700 pb-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={autoAnonymize}
+                            onChange={(e) => setAutoAnonymize(e.target.checked)}
+                            className="rounded border-slate-300"
+                          />
+                          Automatically archive eligible graduated batches
+                        </label>
+                      </div>
+                      <div>
+                        <Button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={async () => {
+                            setBusy("retention-save");
+                            try {
+                              const res = await apiRequest<{ data: RetentionSummary }>("/api/v1/org/retention", {
+                                method: "PUT",
+                                body: JSON.stringify({
+                                  graduate_retention_years: retentionYears,
+                                  auto_anonymize: autoAnonymize,
+                                }),
+                              });
+                              setRetention(res.data);
+                              showNotice("Retention policy updated.");
+                            } catch (err) {
+                              showError(err, "Failed to update retention policy.");
+                            } finally {
+                              setBusy(null);
+                            }
+                          }}
+                        >
+                          {busy === "retention-save" ? "Saving..." : "Save Policy"}
+                        </Button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Badge tone={f.scan_status === "clean" ? "success" : f.scan_status === "flagged" ? "danger" : "warn"}>
-                        {f.scan_status}
-                      </Badge>
-                      <button
-                        type="button"
-                        disabled={busy !== null}
-                        onClick={async () => {
-                          setBusy(`scan-${f.id}`);
-                          try {
-                            await apiRequest(`/api/v1/files/${f.id}/scan`, { method: "POST" });
-                            showNotice(`Security scan refreshed for ${f.original_filename}.`);
-                            loadAll();
-                          } catch (err) {
-                            showError(err, "Failed to scan file.");
-                          } finally {
-                            setBusy(null);
+
+                    <div className="pt-4 border-t border-slate-100 space-y-3">
+                      <div>
+                        <h3 className="text-sm font-semibold text-slate-900">Manual Cohort Archival</h3>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Run an audited archive immediately for graduated batches older than the configured retention period.
+                        </p>
+                      </div>
+                      <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                        <div className="flex-1">
+                          <FieldLabel htmlFor="retention-reason">Audit Reason</FieldLabel>
+                          <Input
+                            id="retention-reason"
+                            value={retentionReason}
+                            onChange={(e) => setRetentionReason(e.target.value)}
+                            placeholder="Reason for archiving graduated batches"
+                          />
+                        </div>
+                        <Button
+                          type="button"
+                          variant="danger"
+                          disabled={
+                            busy !== null || !retention || retention.total_eligible_students === 0 || retentionReason.trim().length < 5
                           }
-                        }}
-                        className="text-blue-900 hover:underline cursor-pointer"
-                      >
-                        Scan
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
-
-          <Card className="p-6 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-semibold text-slate-900">Async Background Jobs</h2>
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={busy !== null}
-                onClick={async () => {
-                  setBusy("run-jobs");
-                  try {
-                    const res = await apiRequest<{ data: { processed: number; completed: number; failed: number } }>(
-                      "/api/v1/org/jobs/run",
-                      { method: "POST" }
-                    );
-                    showNotice(`Processed ${res.data.processed} job(s): ${res.data.completed} completed, ${res.data.failed} failed.`);
-                    loadAll();
-                  } catch (err) {
-                    showError(err, "Failed to run background jobs.");
-                  } finally {
-                    setBusy(null);
-                  }
-                }}
-              >
-                {busy === "run-jobs" ? "Running..." : "Process Queue"}
-              </Button>
-            </div>
-            {jobs.length === 0 ? (
-              <p className="text-xs text-slate-500">No background jobs recorded yet.</p>
-            ) : (
-              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
-                {jobs.slice(0, 10).map((j) => (
-                  <div key={j.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-mono text-slate-900">{j.job_type}</div>
-                      <div className="text-slate-500 truncate">
-                        Attempt {j.attempts}/{j.max_attempts}
-                        {j.last_error ? ` • ${j.last_error}` : ""}
+                          onClick={async () => {
+                            setBusy("retention-exec");
+                            try {
+                              const res = await apiRequest<{ data: { anonymized_count: number; purged_files_count: number } }>(
+                                "/api/v1/org/retention/execute",
+                                {
+                                  method: "POST",
+                                  body: JSON.stringify({ reason: retentionReason.trim(), dry_run: false }),
+                                }
+                              );
+                              showNotice(
+                                `Archived ${res.data.anonymized_count} graduate profile(s) and purged ${res.data.purged_files_count} file record(s).`
+                              );
+                              loadAll();
+                            } catch (err) {
+                              showError(err, "Failed to execute retention archival.");
+                            } finally {
+                              setBusy(null);
+                            }
+                          }}
+                        >
+                          {busy === "retention-exec" ? "Archiving..." : "Run Archival"}
+                        </Button>
                       </div>
+                      {retention?.policy.last_executed_at && (
+                        <p className="text-xs text-slate-500">
+                          Last run: {formatDateTime(retention.policy.last_executed_at)} &bull; Archived records preserved:{" "}
+                          {retention.already_archived_students}
+                        </p>
+                      )}
                     </div>
-                    <Badge tone={j.status === "completed" ? "success" : j.status === "dead_letter" || j.status === "failed" ? "danger" : "info"}>
-                      {j.status}
-                    </Badge>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
-        </div>
+                  </Card>
+                )}
 
-        <MfaSecurityCard />
+                {tab === "security" && (
+                  <div className="space-y-6">
+                    <MfaSecurityCard />
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                      <Card className="p-5 sm:p-6 space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <FileCheck2 className="w-4 h-4 text-[#04786E]" />
+                            <h2 className="text-base font-semibold text-[#0A2E2B]">Uploaded File Security Scans</h2>
+                          </div>
+                          <Badge tone="neutral">{fileScans.length} recent</Badge>
+                        </div>
+                        {fileScans.length === 0 ? (
+                          <p className="text-xs text-slate-500">No uploaded resumes or photos scanned yet.</p>
+                        ) : (
+                          <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                            {fileScans.slice(0, 10).map((f) => (
+                              <div key={f.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                                <div className="min-w-0">
+                                  <div className="font-medium text-slate-900 truncate">{f.original_filename}</div>
+                                  <div className="text-slate-500 truncate">
+                                    {f.owner_name} &bull; {f.scan_summary ?? formatLabel(f.category)}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <Badge
+                                    tone={f.scan_status === "clean" ? "success" : f.scan_status === "flagged" ? "danger" : "warn"}
+                                  >
+                                    {formatLabel(f.scan_status)}
+                                  </Badge>
+                                  <button
+                                    type="button"
+                                    disabled={busy !== null}
+                                    onClick={async () => {
+                                      setBusy(`scan-${f.id}`);
+                                      try {
+                                        await apiRequest(`/api/v1/files/${f.id}/scan`, { method: "POST" });
+                                        showNotice(`Security scan refreshed for ${f.original_filename}.`);
+                                        loadAll();
+                                      } catch (err) {
+                                        showError(err, "Failed to scan file.");
+                                      } finally {
+                                        setBusy(null);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 text-[#04786E] hover:text-[#0A2E2B] font-medium hover:underline cursor-pointer"
+                                  >
+                                    <RefreshCw className="w-3 h-3" />
+                                    Scan
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </Card>
+
+                      <Card className="p-5 sm:p-6 space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <ListChecks className="w-4 h-4 text-[#04786E]" />
+                            <h2 className="text-base font-semibold text-[#0A2E2B]">Background Tasks</h2>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={busy !== null}
+                            onClick={async () => {
+                              setBusy("run-jobs");
+                              try {
+                                const res = await apiRequest<{ data: { processed: number; completed: number; failed: number } }>(
+                                  "/api/v1/org/jobs/run",
+                                  { method: "POST" }
+                                );
+                                showNotice(
+                                  `Processed ${res.data.processed} task(s): ${res.data.completed} completed, ${res.data.failed} failed.`
+                                );
+                                loadAll();
+                              } catch (err) {
+                                showError(err, "Failed to run background tasks.");
+                              } finally {
+                                setBusy(null);
+                              }
+                            }}
+                            className="px-3 py-1.5 sm:py-1.5 text-xs whitespace-nowrap"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            {busy === "run-jobs" ? "Running..." : "Process Queue"}
+                          </Button>
+                        </div>
+                        {jobs.length === 0 ? (
+                          <p className="text-xs text-slate-500">No background tasks queued yet.</p>
+                        ) : (
+                          <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                            {jobs.slice(0, 10).map((j) => (
+                              <div key={j.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                                <div className="min-w-0">
+                                  <div className="font-medium text-slate-900">{formatLabel(j.job_type)}</div>
+                                  <div className="text-slate-500 truncate">
+                                    Attempt {j.attempts}/{j.max_attempts}
+                                    {j.last_error ? ` • ${j.last_error}` : ""}
+                                  </div>
+                                </div>
+                                <Badge
+                                  tone={
+                                    j.status === "completed"
+                                      ? "success"
+                                      : j.status === "dead_letter" || j.status === "failed"
+                                        ? "danger"
+                                        : "info"
+                                  }
+                                >
+                                  {formatLabel(j.status)}
+                                </Badge>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </Card>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
       </div>
     </WorkspaceLayout>
   );

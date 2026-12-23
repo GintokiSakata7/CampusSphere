@@ -1,5 +1,5 @@
-import { ArrowLeft, BellRing, Check, ClipboardList, Eye, Pencil, Plus, Trash2, Users } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { ArrowLeft, BellRing, Check, ClipboardList, Eye, FileText, FileUp, Pencil, Plus, Trash2, Users } from "lucide-react";
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   Badge,
   Button,
@@ -16,7 +16,8 @@ import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { formatDateTime, formatLabel } from "../../lib/format.js";
-import { TPO_NAV } from "./TpoDashboard.js";
+import { extractTextFromPdfBytes, parseMockTestFromText } from "../../lib/pdf-questions.js";
+import { TPO_NAV } from "./tpo-nav.js";
 
 interface AnnouncementRow {
   id: string;
@@ -145,6 +146,9 @@ export function TpoEngagementPage() {
     },
   ]);
   const [editingQuestionIdx, setEditingQuestionIdx] = useState<number | null>(0);
+  const [showPasteImport, setShowPasteImport] = useState(false);
+  const [pasteImportText, setPasteImportText] = useState("");
+  const [pdfImportSummary, setPdfImportSummary] = useState<string | null>(null);
 
   const [annTitle, setAnnTitle] = useState("");
   const [annBody, setAnnBody] = useState("");
@@ -208,6 +212,55 @@ export function TpoEngagementPage() {
     );
   }
 
+  function applyStructuredText(rawText: string, sourceFilename?: string): boolean {
+    const parsed = parseMockTestFromText(rawText, sourceFilename);
+    if (parsed.questions.length === 0) {
+      setPasteImportText(rawText);
+      setShowPasteImport(true);
+      showError(
+        new Error("No structured MCQ questions detected."),
+        rawText.trim()
+          ? "Could not auto-detect MCQ options (A/B/C/D). Review the extracted text below or format as Q1, A) ... B) ... Answer: B."
+          : "No readable text found in this PDF (it may be a scanned image PDF). You can paste text or add questions manually below."
+      );
+      return false;
+    }
+
+    if (!testTitle.trim() && parsed.suggestedTitle) setTestTitle(parsed.suggestedTitle);
+    if (parsed.suggestedTopic) setTestTopic(parsed.suggestedTopic);
+    if (parsed.suggestedDurationMinutes) setTestDuration(String(parsed.suggestedDurationMinutes));
+    if (parsed.suggestedPassScorePct) setTestPassPct(String(parsed.suggestedPassScorePct));
+
+    const hasExistingDrafts = questions.some(
+      (q) => q.prompt.trim().length > 0 || q.options.some((opt) => opt.trim().length > 0)
+    );
+    const nextQuestions = hasExistingDrafts ? [...questions, ...parsed.questions] : parsed.questions;
+    setQuestions(nextQuestions);
+    setEditingQuestionIdx(null);
+    setShowPasteImport(false);
+    const summaryLabel = `${parsed.questions.length} ${parsed.questions.length === 1 ? "question" : "questions"} imported${sourceFilename ? ` from ${sourceFilename}` : ""}`;
+    setPdfImportSummary(summaryLabel);
+    showNotice(`${summaryLabel}. Review or edit any question below, then click Publish Mock Test.`);
+    return true;
+  }
+
+  async function handleQuestionPdfUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || busy) return;
+    clear();
+    setBusy("import-pdf");
+    try {
+      const buffer = await file.arrayBuffer();
+      const extractedText = await extractTextFromPdfBytes(new Uint8Array(buffer));
+      applyStructuredText(extractedText, file.name);
+    } catch (err) {
+      showError(err, "Failed to read uploaded PDF file.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function handleCreateMockTest(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
@@ -241,6 +294,9 @@ export function TpoEngagementPage() {
       setTestTitle("");
       setTestDesc("");
       setTestSchedule("");
+      setPdfImportSummary(null);
+      setPasteImportText("");
+      setShowPasteImport(false);
       setQuestions([{ prompt: "", options: ["", "", "", ""], correct_index: 0, explanation: "" }]);
       setEditingQuestionIdx(0);
       setActiveView("directory");
@@ -581,6 +637,83 @@ export function TpoEngagementPage() {
 
         <Card className="p-5 sm:p-6 max-w-3xl">
           <form onSubmit={handleCreateMockTest} className="space-y-4">
+            <div className="p-4 rounded-xl bg-[#F6FAF8] border border-emerald-950/15 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-white border border-teal-200 text-[#04786E] flex items-center justify-center shrink-0 mt-0.5">
+                    <FileUp className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-[#0A2E2B]">Upload Question PDF</span>
+                      {pdfImportSummary && <Badge tone="success">{pdfImportSummary}</Badge>}
+                    </div>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Upload a question paper PDF (Q1, A/B/C/D options, Answer / Answer Key) to auto-build the structured mock test ready to review and publish.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <label
+                    className={`inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-md text-xs font-medium transition ${
+                      busy !== null
+                        ? "bg-slate-200 text-slate-500 cursor-not-allowed"
+                        : "bg-[#0A2E2B] hover:bg-[#0F423E] text-white cursor-pointer shadow-2xs"
+                    }`}
+                  >
+                    <FileUp className="w-3.5 h-3.5" />
+                    {busy === "import-pdf" ? "Reading PDF..." : "Upload Question PDF"}
+                    <input
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      disabled={busy !== null}
+                      onChange={handleQuestionPdfUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                    onClick={() => setShowPasteImport((v) => !v)}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    {showPasteImport ? "Hide Paste" : "Paste Text"}
+                  </Button>
+                </div>
+              </div>
+
+              {showPasteImport && (
+                <div className="pt-3 border-t border-emerald-950/10 space-y-2.5">
+                  <textarea
+                    rows={5}
+                    value={pasteImportText}
+                    onChange={(e) => setPasteImportText(e.target.value)}
+                    placeholder={`Paste or adjust MCQ questions here:\n1. What is 25% of 200?\nA) 25  B) 50  C) 75  D) 100\nAnswer: B`}
+                    className="w-full p-3 border border-slate-300 rounded-lg text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-[#04786E]"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      className="h-8 px-3 py-0 sm:py-0 text-xs"
+                      disabled={!pasteImportText.trim()}
+                      onClick={() => applyStructuredText(pasteImportText)}
+                    >
+                      Convert Text to Questions
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="h-8 px-3 py-0 sm:py-0 text-xs"
+                      onClick={() => setShowPasteImport(false)}
+                    >
+                      Close
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div>
               <FieldLabel>Test Title</FieldLabel>
               <Input

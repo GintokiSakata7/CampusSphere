@@ -5,6 +5,7 @@ import {
   FolderSync,
   History,
   Link2,
+  MailPlus,
   RefreshCw,
   Upload,
 } from "lucide-react";
@@ -27,7 +28,7 @@ import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { downloadCsv, formatDateTime, formatLabel, parseCsvRecords } from "../../lib/format.js";
-import { TPO_NAV } from "./TpoDashboard.js";
+import { TPO_NAV } from "./tpo-nav.js";
 
 interface GoogleStatusData {
   oauth_configured: boolean;
@@ -144,12 +145,22 @@ export function IntegrationsPage() {
     }
   }, [load, params, showError, showNotice]);
 
-  async function handleConnectGoogle() {
+  async function handleConnectGoogle(mode: "reconnect" | "add" = "add") {
     if (busy) return;
-    setBusy("connect-google");
+    setBusy(mode === "add" ? "add-google" : "connect-google");
     try {
       const res = await apiRequest<{ data: { auth_url: string } }>("/api/v1/integrations/google/connect-url");
-      window.location.href = res.data.auth_url;
+      let targetUrl = res.data.auth_url;
+      if (mode === "add") {
+        try {
+          const parsed = new URL(res.data.auth_url);
+          parsed.searchParams.set("prompt", "select_account consent");
+          targetUrl = parsed.toString();
+        } catch {
+          // Keep original OAuth URL if relative/custom in tests
+        }
+      }
+      window.location.href = targetUrl;
     } catch (err) {
       showError(err, "Unable to start Google OAuth connection.");
       setBusy(null);
@@ -306,141 +317,118 @@ export function IntegrationsPage() {
         (loading && !statusData ? (
           <LoadingCard label="Loading Google Workspace..." rows={4} />
         ) : (
-          <div className="space-y-6">
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              <Card className="p-5 sm:p-6 flex flex-col justify-between gap-4">
-                <div className="space-y-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-semibold text-[#0A2E2B]">College Google Account</h2>
-                      <p className="text-xs text-slate-500 mt-1">
-                        Used to generate drive registration forms and sync student responses automatically.
-                      </p>
-                    </div>
-                    <Badge tone={isGoogleConnected ? "success" : "neutral"}>
-                      {isGoogleConnected ? "Connected" : "Not Connected"}
-                    </Badge>
+          <div className="space-y-4">
+            {/* Compact Full-Width Google Account Strip */}
+            <Card className="p-4 sm:px-5 sm:py-4 space-y-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                      isGoogleConnected
+                        ? "bg-emerald-50 border-emerald-200/80 text-[#04786E]"
+                        : "bg-slate-50 border-slate-200 text-slate-400"
+                    }`}
+                  >
+                    <CheckCircle2 className="w-5 h-5" />
                   </div>
-
-                  {statusData && !statusData.oauth_configured && (
-                    <Alert tone="info">
-                      Google OAuth keys are not configured yet. CSV sheet uploads and built-in drive forms still work normally.
-                    </Alert>
-                  )}
-
-                  {statusData?.connection ? (
-                    <div className="space-y-3">
-                      <div className="p-4 rounded-lg bg-[#F6FAF8] border border-emerald-950/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-9 h-9 rounded-full bg-emerald-100 text-[#04786E] flex items-center justify-center shrink-0">
-                            <CheckCircle2 className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-900 truncate">
-                              {statusData.connection.googleEmail}
-                            </div>
-                            <div className="text-xs text-slate-500">
-                              {formatLabel(statusData.connection.status)} &bull; Updated {formatDateTime(statusData.connection.updatedAt)}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <Button
-                            variant="secondary"
-                            disabled={busy !== null || !statusData.oauth_configured}
-                            onClick={handleConnectGoogle}
-                            className="px-3 py-1.5 sm:py-1.5 text-xs whitespace-nowrap"
-                          >
-                            Reconnect
-                          </Button>
-                          <Button
-                            variant="danger"
-                            disabled={busy !== null}
-                            onClick={handleDisconnectGoogle}
-                            className="px-3 py-1.5 sm:py-1.5 text-xs whitespace-nowrap"
-                          >
-                            Disconnect
-                          </Button>
-                        </div>
-                      </div>
-                      {statusData.can_generate_forms === false && (
-                        <Alert tone="info">
-                          Click <span className="font-semibold">Reconnect</span> to allow automatic Google Form creation for new drives.
-                        </Alert>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm sm:text-base font-semibold text-[#0A2E2B]">College Google Account</h2>
+                      <Badge tone={isGoogleConnected ? "success" : "neutral"}>
+                        {isGoogleConnected ? "Connected" : "Not Connected"}
+                      </Badge>
+                      {statusData?.connection && (
+                        <>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-[11px] font-medium text-slate-600">
+                            Google Forms
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-[11px] font-medium text-slate-600">
+                            Google Sheets
+                          </span>
+                        </>
                       )}
                     </div>
+                    {statusData?.connection ? (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
+                        <span className="font-semibold text-slate-900 break-all">
+                          {statusData.connection.googleEmail}
+                        </span>
+                        <span className="text-slate-300 hidden sm:inline">&bull;</span>
+                        <span className="text-slate-500">
+                          {formatLabel(statusData.connection.status)} &bull; Updated {formatDateTime(statusData.connection.updatedAt)}
+                        </span>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500">
+                        Generates drive registration forms and syncs student responses automatically.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0 lg:justify-end">
+                  {statusData?.connection ? (
+                    <>
+                      <Button
+                        variant="secondary"
+                        disabled={busy !== null || !statusData.oauth_configured}
+                        onClick={() => void handleConnectGoogle("add")}
+                        title="Connect another Google mail account"
+                        className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                      >
+                        <MailPlus className="w-3.5 h-3.5 text-[#04786E]" />
+                        {busy === "add-google" ? "Redirecting..." : "Add Mail"}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        disabled={busy !== null || !statusData.oauth_configured}
+                        onClick={() => void handleConnectGoogle("reconnect")}
+                        className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                      >
+                        {busy === "connect-google" ? "Redirecting..." : "Reconnect"}
+                      </Button>
+                      <Button
+                        variant="danger"
+                        disabled={busy !== null}
+                        onClick={handleDisconnectGoogle}
+                        className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                      >
+                        Disconnect
+                      </Button>
+                    </>
                   ) : (
-                    <Button disabled={busy !== null || !statusData?.oauth_configured} onClick={handleConnectGoogle}>
-                      {busy === "connect-google" ? "Redirecting to Google..." : "Connect TPO Google Account"}
+                    <Button
+                      disabled={busy !== null || !statusData?.oauth_configured}
+                      onClick={() => void handleConnectGoogle("add")}
+                      className="h-9 px-4 py-0 sm:py-0 text-xs whitespace-nowrap"
+                    >
+                      <MailPlus className="w-4 h-4" />
+                      {busy === "add-google" ? "Redirecting to Google..." : "Connect TPO Google Account"}
                     </Button>
                   )}
                 </div>
+              </div>
 
-                <p className="text-[11px] text-slate-400">
-                  Credentials are encrypted and strictly isolated to your college workspace.
-                </p>
-              </Card>
+              {statusData && !statusData.oauth_configured && (
+                <Alert tone="info">
+                  Google OAuth keys are not configured yet. CSV sheet uploads and built-in drive forms still work normally.
+                </Alert>
+              )}
 
-              <Card className="p-5 sm:p-6 space-y-4">
-                <div>
-                  <h2 className="text-base font-semibold text-[#0A2E2B]">Where Workflows Live Now</h2>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Jump straight to a drive or student roster to manage forms and spreadsheets in context.
-                  </p>
-                </div>
+              {statusData?.connection && statusData.can_generate_forms === false && (
+                <Alert tone="info">
+                  Click <span className="font-semibold">Reconnect</span> to allow automatic Google Form creation for new drives.
+                </Alert>
+              )}
 
-                <div className="space-y-3 text-xs">
-                  <div className="p-3.5 rounded-lg bg-[#F6FAF8] border border-emerald-950/10 space-y-2.5">
-                    <div className="font-semibold text-slate-900">Drive Forms &amp; HR Sheet Matching</div>
-                    <p className="text-slate-600">
-                      Link forms and match Company HR shortlists against applicants inside <span className="font-medium">Drives &amp; Offers</span>.
-                    </p>
-                    {drives.length > 0 ? (
-                      <div className="flex flex-col sm:flex-row gap-2 sm:items-center pt-0.5">
-                        <select
-                          value={jumpDriveId}
-                          onChange={(e) => setJumpDriveId(e.target.value)}
-                          className="flex-1 min-w-0 px-2.5 py-1.5 border border-slate-300 rounded-md bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-[#04786E]"
-                        >
-                          {drives.map((d) => (
-                            <option key={d.id} value={d.id}>
-                              {d.company_name} — {d.title}
-                            </option>
-                          ))}
-                        </select>
-                        <Link
-                          to={`/tpo/drives?driveId=${jumpDriveId}&tab=forms-sheets`}
-                          className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-md bg-[#0A2E2B] text-white font-medium hover:bg-[#0F423E] whitespace-nowrap shrink-0"
-                        >
-                          Open Drive Forms &amp; Sheets &rarr;
-                        </Link>
-                      </div>
-                    ) : (
-                      <Link to="/tpo/drives" className="text-[#04786E] hover:text-[#0A2E2B] font-medium underline inline-block">
-                        Go to Drives &amp; Offers &rarr;
-                      </Link>
-                    )}
-                  </div>
-
-                  <div className="p-3.5 rounded-lg bg-slate-50/80 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <div className="font-semibold text-slate-900">Student Directory Import</div>
-                      <p className="text-slate-600 mt-0.5">Import or validate student batches via CSV or Google Sheets.</p>
-                    </div>
-                    <Link
-                      to="/tpo/students"
-                      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-md border border-slate-300 bg-white font-medium text-[#0A2E2B] hover:bg-emerald-50/60 whitespace-nowrap shrink-0"
-                    >
-                      Open Students
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </Link>
-                  </div>
-                </div>
-              </Card>
-            </div>
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                <span>Generates drive registration forms and syncs student responses automatically.</span>
+                <span>Credentials are encrypted and strictly isolated to your college workspace.</span>
+              </div>
+            </Card>
 
             <Card className="overflow-hidden">
-              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200/80 bg-[#F6FAF8]/70 flex flex-wrap items-center justify-between gap-2">
+              <div className="px-4 sm:px-5 py-3 border-b border-slate-200/80 bg-[#F6FAF8]/70 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <FolderSync className="w-4 h-4 text-[#04786E]" />
                   <h3 className="text-sm font-semibold text-[#0A2E2B]">
@@ -473,10 +461,10 @@ export function IntegrationsPage() {
                     return (
                       <div
                         key={l.id}
-                        className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F6FAF8]/40 transition-colors"
+                        className="px-4 sm:px-5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[#F6FAF8]/40 transition-colors"
                       >
-                        <div className="flex items-start gap-3 min-w-0">
-                          <div className="w-8 h-8 rounded-lg bg-teal-50 border border-teal-200/80 text-[#04786E] flex items-center justify-center shrink-0 mt-0.5">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-teal-50 border border-teal-200/80 text-[#04786E] flex items-center justify-center shrink-0">
                             <Link2 className="w-4 h-4" />
                           </div>
                           <div className="min-w-0">
@@ -484,17 +472,17 @@ export function IntegrationsPage() {
                             {showFormSubtitle && (
                               <div className="text-xs text-slate-600 truncate mt-0.5">{l.formTitle}</div>
                             )}
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-1">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-0.5">
                               <span>Match by {formatLabel(l.matchKey)}</span>
                               <span>&bull;</span>
                               <span>{l.lastSyncedAt ? `Last synced ${formatDateTime(l.lastSyncedAt)}` : "Not synced yet"}</span>
                             </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0 justify-end">
+                        <div className="flex items-center gap-2 shrink-0 sm:justify-end">
                           <Link
                             to={`/tpo/drives?driveId=${l.driveId}&tab=forms-sheets`}
-                            className="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-[#0A2E2B] hover:bg-emerald-50/60 whitespace-nowrap"
+                            className="inline-flex items-center h-8 px-3 rounded-md border border-slate-300 bg-white text-xs font-medium text-[#0A2E2B] hover:bg-emerald-50/60 whitespace-nowrap"
                           >
                             Open in Drive
                           </Link>
@@ -502,7 +490,7 @@ export function IntegrationsPage() {
                             variant="secondary"
                             disabled={busy !== null || !isGoogleConnected}
                             onClick={() => handleSyncExistingLink(l.id)}
-                            className="px-3 py-1.5 sm:py-1.5 text-xs whitespace-nowrap"
+                            className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${busy === `sync-${l.id}` ? "animate-spin" : ""}`} />
                             {busy === `sync-${l.id}` ? "Syncing..." : "Sync Now"}
@@ -513,6 +501,66 @@ export function IntegrationsPage() {
                   })}
                 </div>
               )}
+            </Card>
+
+            {/* Quick Contextual Navigation Strip */}
+            <Card className="p-4 sm:p-5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <h2 className="text-sm font-semibold text-[#0A2E2B]">Where Workflows Live Now</h2>
+                <p className="text-xs text-slate-500">
+                  Manage forms and spreadsheets directly inside a drive or student roster.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+                <div className="p-3 rounded-lg bg-[#F6FAF8] border border-emerald-950/10 flex flex-col justify-between gap-2.5">
+                  <div>
+                    <div className="font-semibold text-slate-900">Drive Forms &amp; HR Sheet Matching</div>
+                    <p className="text-slate-600 mt-0.5">
+                      Reconcile shortlists and sync forms inside <span className="font-medium">Drives &amp; Offers</span>.
+                    </p>
+                  </div>
+                  {drives.length > 0 ? (
+                    <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                      <select
+                        value={jumpDriveId}
+                        onChange={(e) => setJumpDriveId(e.target.value)}
+                        className="flex-1 min-w-0 h-8 px-2.5 border border-slate-300 rounded-md bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-[#04786E]"
+                      >
+                        {drives.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.company_name} — {d.title}
+                          </option>
+                        ))}
+                      </select>
+                      <Link
+                        to={`/tpo/drives?driveId=${jumpDriveId}&tab=forms-sheets`}
+                        className="inline-flex items-center justify-center gap-1 h-8 px-3 rounded-md bg-[#0A2E2B] text-white font-medium hover:bg-[#0F423E] whitespace-nowrap shrink-0"
+                      >
+                        Open Drive Forms &amp; Sheets &rarr;
+                      </Link>
+                    </div>
+                  ) : (
+                    <Link to="/tpo/drives" className="text-[#04786E] hover:text-[#0A2E2B] font-medium underline inline-block">
+                      Go to Drives &amp; Offers &rarr;
+                    </Link>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50/80 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div>
+                    <div className="font-semibold text-slate-900">Student Directory Import</div>
+                    <p className="text-slate-600 mt-0.5">Import or validate student batches via CSV or Google Sheets.</p>
+                  </div>
+                  <Link
+                    to="/tpo/students"
+                    className="inline-flex items-center justify-center gap-1 h-8 px-3 rounded-md border border-slate-300 bg-white font-medium text-[#0A2E2B] hover:bg-emerald-50/60 whitespace-nowrap shrink-0"
+                  >
+                    Open Students
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+              </div>
             </Card>
           </div>
         ))}

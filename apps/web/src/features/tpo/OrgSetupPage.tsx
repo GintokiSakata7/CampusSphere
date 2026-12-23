@@ -27,7 +27,7 @@ import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { formatBatchStanding, formatDateTime, formatLabel } from "../../lib/format.js";
-import { TPO_NAV } from "./TpoDashboard.js";
+import { TPO_NAV } from "./tpo-nav.js";
 
 interface Department {
   id: string;

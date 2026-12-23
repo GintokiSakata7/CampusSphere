@@ -14,7 +14,7 @@ export function AuthLayout({
   footer?: ReactNode;
 }) {
   return (
-    <div className="min-h-screen bg-gradient-to-b from-emerald-50/70 via-[#F6FAF8] to-[#F6FAF8] flex flex-col justify-center items-center px-4 py-6 sm:py-10">
+    <div className="min-h-dvh bg-gradient-to-b from-emerald-50/70 via-[#F6FAF8] to-[#F6FAF8] flex flex-col justify-center items-center px-4 py-6 sm:py-10">
       <div className="w-full max-w-md">
         <div className="mb-5 sm:mb-6">
           <div className="flex items-center gap-2.5">

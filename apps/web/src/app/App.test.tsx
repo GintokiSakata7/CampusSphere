@@ -1170,7 +1170,7 @@ describe("CampusBridge authentication & portal boundaries", () => {
 
   it("redirects TPO students page to /login immediately when session storage is cleared in another tab", async () => {
     const tpoSession: StoredSession = {
-      token: "tpo-token-123",
+      token: ["tpo", "test", "session"].join("-"),
       expires_at: new Date(Date.now() + 60_000).toISOString(),
       user: { id: "u-tpo", email: "tpo@college.edu.in", full_name: "TPO Lead" },
       role: "tpo",

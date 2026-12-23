@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, Search } from "lucide-react";
+import { Award, CalendarCheck, CheckCircle2, Compass, ExternalLink, Search, UserCheck } from "lucide-react";
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { MfaSecurityCard } from "../../components/MfaSecurityCard.js";
@@ -15,7 +15,6 @@ import {
   FieldLabel,
   Input,
   PageHeader,
-  StatCard,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
@@ -949,47 +948,98 @@ export function StudentDashboard() {
       )}
 
       {tab === "overview" && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <StatCard
-              label="Verified CGPA"
-              value={p?.current_cgpa ?? "0.00"}
-              hint={`${p?.active_backlogs ?? 0} active backlogs${p?.tenth_pct ? ` • 10th ${p.tenth_pct}%` : ""}`}
-            />
-            <StatCard
-              label="Opportunity Radar"
-              value={eligibleCount}
-              hint={`${radar.length} active drive(s) • ${openDrives.length} open now`}
-            />
-            <StatCard
-              label="Applications & Rounds"
-              value={appliedDrives.length}
-              hint={`${schedules.length} schedule(s) • ${offers.length} offer(s)`}
-            />
-            <StatCard
-              label="Profile Readiness"
-              value={`${p?.profile_completeness_pct ?? 0}%`}
-              hint={`Resume ${hasResume ? "Ready" : "Missing"} • Photo ${hasPhoto ? "Ready" : "Missing"}`}
-            />
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <Link
+              to="/student/profile"
+              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Verified CGPA</span>
+                <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <Award className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                {p?.current_cgpa ?? "0.00"}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 truncate">
+                {p?.active_backlogs ?? 0} active backlogs{p?.tenth_pct ? ` • 10th ${p.tenth_pct}%` : ""}
+              </div>
+            </Link>
+
+            <Link
+              to="/student/drives"
+              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Eligible Drives</span>
+                <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <Compass className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                {eligibleCount}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 truncate">
+                {radar.length} active &bull; {openDrives.length} open now
+              </div>
+            </Link>
+
+            <Link
+              to="/student/applications"
+              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Applications</span>
+                <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <CalendarCheck className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                {appliedDrives.length}
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 truncate">
+                {schedules.length} schedule(s) &bull; {offers.length} offer(s)
+              </div>
+            </Link>
+
+            <Link
+              to="/student/profile"
+              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Readiness</span>
+                <span className="w-7 h-7 rounded-lg bg-emerald-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <UserCheck className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                {p?.profile_completeness_pct ?? 0}%
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5 truncate">
+                Resume {hasResume ? "Ready" : "Missing"} &bull; Photo {hasPhoto ? "Ready" : "Missing"}
+              </div>
+            </Link>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <Card className="p-4 sm:p-6 space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            <Card className="p-4 sm:p-5 space-y-3.5 flex flex-col">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-base font-semibold text-slate-900">Placement Readiness Checklist</h2>
+                  <h2 className="text-sm sm:text-base font-semibold text-[#0A2E2B]">Placement Readiness Checklist</h2>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Complete these items once so you can apply to drives in 1 click.
                   </p>
                 </div>
-                <span className="text-xs font-semibold text-slate-700 tabular-nums shrink-0">
+                <Badge tone={(p?.profile_completeness_pct ?? 0) >= 100 ? "success" : "info"}>
                   {p?.profile_completeness_pct ?? 0}%
-                </span>
+                </Badge>
               </div>
 
-              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+              <div className="w-full h-2 bg-emerald-950/10 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-[#0A2E2B] transition-all"
+                  className="h-full bg-gradient-to-r from-[#04786E] to-[#16C952] transition-all"
                   style={{ width: `${Math.min(100, Math.max(0, p?.profile_completeness_pct ?? 0))}%` }}
                 />
               </div>
@@ -1075,9 +1125,9 @@ export function StudentDashboard() {
               </div>
             </Card>
 
-            <Card className="p-4 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-slate-900">Upcoming Interviews &amp; Notices</h2>
+            <Card className="p-4 sm:p-5 space-y-3.5 flex flex-col">
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                <h2 className="text-sm sm:text-base font-semibold text-[#0A2E2B]">Upcoming Interviews &amp; Notices</h2>
                 <Link to="/student/announcements" className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline whitespace-nowrap">
                   All Notices &rarr;
                 </Link>

@@ -28,7 +28,7 @@ import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { formatBatchStanding, formatDate, formatLabel } from "../../lib/format.js";
-import { TPO_NAV } from "./TpoDashboard.js";
+import { TPO_NAV } from "./tpo-nav.js";
 
 interface StaffMember {
   membershipId: string;

@@ -19,7 +19,7 @@ import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest, checkEmailAvailability } from "../../lib/api.js";
 import { formatBatchStanding, formatLabel } from "../../lib/format.js";
-import { TPO_NAV } from "./TpoDashboard.js";
+import { TPO_NAV } from "./tpo-nav.js";
 
 interface CompanyRow {
   id: string;

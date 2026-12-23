@@ -20,7 +20,7 @@ import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest } from "../../lib/api.js";
 import { formatCtcRange, formatDateTime, formatInr, formatLabel } from "../../lib/format.js";
 import { openStudentAsset, uploadStudentAsset, uploadStudentDriveAttachment } from "../../lib/student-files.js";
-import { TPO_NAV } from "../tpo/TpoDashboard.js";
+import { TPO_NAV } from "../tpo/tpo-nav.js";
 import { buildStudentNavItems } from "./student-nav.js";
 
 interface RegistrationFormResponse {

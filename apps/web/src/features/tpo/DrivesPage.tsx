@@ -1,4 +1,4 @@
-import { ArrowLeft, MoreHorizontal, Pencil, XCircle } from "lucide-react";
+import { ArrowLeft, MoreHorizontal, Pencil, Search, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -35,7 +35,7 @@ import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
 import { apiRequest, checkEmailAvailability } from "../../lib/api.js";
 import { formatBatchStanding, formatDateTime, formatInr, formatLabel } from "../../lib/format.js";
-import { TPO_NAV } from "./TpoDashboard.js";
+import { TPO_NAV } from "./tpo-nav.js";
 
 interface DriveStageRow {
   id: string;
@@ -1420,11 +1420,13 @@ export function DrivesPage() {
                   </button>
                 ))}
               </div>
-              <div className="w-full lg:w-72">
+              <div className="relative w-full lg:w-72">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <Input
                   value={driveSearch}
                   onChange={(e) => setDriveSearch(e.target.value)}
                   placeholder="Search company, role, or location..."
+                  className="pl-9"
                 />
               </div>
             </div>
@@ -1453,11 +1455,11 @@ export function DrivesPage() {
                         void openDrivePanel(d, "students");
                       }
                     }}
-                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer"
+                    className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F6FAF8]/50 transition cursor-pointer"
                   >
-                    <div className="space-y-1">
+                    <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-slate-900">
+                        <span className="font-semibold text-sm text-[#0A2E2B]">
                           {d.company_name} &mdash; {d.title}
                         </span>
                         <Badge
@@ -1485,13 +1487,13 @@ export function DrivesPage() {
                         <span>{d.eligible_count} eligible</span>
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 pt-1 sm:pt-0" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex flex-wrap items-center gap-2 pt-1 sm:pt-0 shrink-0" onClick={(e) => e.stopPropagation()}>
                       {d.status === "draft" && (
-                        <Button className="flex-1 sm:flex-initial" disabled={busy !== null} onClick={() => handlePublish(d.id)}>
+                        <Button className="flex-1 sm:flex-initial h-8 px-3 py-0 sm:py-0 text-xs" disabled={busy !== null} onClick={() => handlePublish(d.id)}>
                           {busy === "publish" ? "Publishing..." : "Publish"}
                         </Button>
                       )}
-                      <Button className="flex-1 sm:flex-initial" variant="secondary" onClick={() => openDrivePanel(d, "students")}>
+                      <Button className="flex-1 sm:flex-initial h-8 px-3 py-0 sm:py-0 text-xs" variant="secondary" onClick={() => openDrivePanel(d, "students")}>
                         Open &rarr;
                       </Button>
                     </div>

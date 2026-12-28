@@ -158,29 +158,31 @@ export async function apiRequest<T>(path: string, init?: ApiRequestOptions): Pro
   const maxAttempts = method === "GET" ? 3 : 1;
   const retryDelaysMs = [350, 800];
 
+  const executeWithGetRetry = async (attempt: number): Promise<Response> => {
+    try {
+      const response = await fetch(`${apiBase}${path}`, { ...fetchInit, headers });
+      if (!RETRYABLE_GET_STATUSES.has(response.status) || attempt >= maxAttempts - 1) {
+        return response;
+      }
+      await waitMs(retryDelaysMs[attempt] ?? 500);
+      return executeWithGetRetry(attempt + 1);
+    } catch (err) {
+      if (attempt >= maxAttempts - 1) {
+        throw err;
+      }
+      await waitMs(retryDelaysMs[attempt] ?? 500);
+      return executeWithGetRetry(attempt + 1);
+    }
+  };
+
   let res: Response | null = null;
-  let lastFetchError: unknown = null;
 
   if (!silent) {
     activeApiRequests += 1;
     notifyRequestListeners();
   }
   try {
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      try {
-        res = await fetch(`${apiBase}${path}`, { ...fetchInit, headers });
-        lastFetchError = null;
-        if (!RETRYABLE_GET_STATUSES.has(res.status) || attempt === maxAttempts - 1) {
-          break;
-        }
-      } catch (err) {
-        lastFetchError = err;
-        if (attempt === maxAttempts - 1) {
-          throw err;
-        }
-      }
-      await waitMs(retryDelaysMs[attempt] ?? 500);
-    }
+    res = await executeWithGetRetry(0);
   } finally {
     if (!silent) {
       activeApiRequests = Math.max(0, activeApiRequests - 1);
@@ -189,7 +191,7 @@ export async function apiRequest<T>(path: string, init?: ApiRequestOptions): Pro
   }
 
   if (!res) {
-    throw lastFetchError instanceof Error ? lastFetchError : new Error("Network request failed.");
+    throw new Error("Network request failed.");
   }
   const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
   if (contentType.includes("text/html")) {

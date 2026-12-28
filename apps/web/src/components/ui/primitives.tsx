@@ -345,43 +345,35 @@ export function DataLoadingView({ label = "Loading..." }: { label?: string }) {
       aria-live="polite"
       aria-label={label}
       aria-busy="true"
-      className="flex flex-col items-center justify-center min-h-[260px] py-10 px-4 text-center select-none"
+      className="flex flex-col items-center justify-center min-h-[240px] py-10 px-4 text-center select-none"
     >
-      <div className="relative flex items-center justify-center w-[84px] h-[84px] mb-3.5">
-        {/* Clean crisp white circular medallion */}
-        <div
-          aria-hidden="true"
-          className="absolute inset-[5px] rounded-full bg-white shadow-[0_6px_20px_-4px_rgba(10,46,43,0.10)]"
-        />
-        {/* Precision SVG ring with smooth rounded stroke caps */}
-        <svg viewBox="0 0 84 84" className="absolute inset-0 w-[84px] h-[84px] animate-cb-arc-rotate" aria-hidden="true">
+      <div className="relative flex items-center justify-center w-14 h-14 mb-3">
+        <svg viewBox="0 0 56 56" className="absolute inset-0 w-14 h-14 animate-cb-arc-rotate" aria-hidden="true">
           <defs>
-            <linearGradient id={ringGradId} x1="8" y1="8" x2="76" y2="76" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#04786E" />
-              <stop offset="50%" stopColor="#00B87C" />
-              <stop offset="100%" stopColor="#1FE04D" />
+            <linearGradient id={ringGradId} x1="6" y1="6" x2="50" y2="50" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#0A2E2B" />
+              <stop offset="55%" stopColor="#04786E" />
+              <stop offset="100%" stopColor="#10B981" />
             </linearGradient>
           </defs>
-          <circle cx="42" cy="42" r="38" fill="none" stroke="#E6F2EE" strokeWidth="3.5" />
+          <circle cx="28" cy="28" r="25" fill="none" stroke="#E2E8F0" strokeWidth="2.25" />
           <circle
-            cx="42"
-            cy="42"
-            r="38"
+            cx="28"
+            cy="28"
+            r="25"
             fill="none"
             stroke={`url(#${ringGradId})`}
-            strokeWidth="3.5"
+            strokeWidth="2.5"
             strokeLinecap="round"
             className="animate-cb-arc-dash"
           />
         </svg>
-        {/* Optically centered CampusSphere logo */}
-        <div className="relative flex items-center justify-center">
-          <BrandLogo size="lg" />
+        <div className="relative flex items-center justify-center -translate-x-[1px]">
+          <BrandLogo size="sm" />
         </div>
       </div>
 
-      <BrandWordmark className="text-base" />
-      <div className="mt-1 text-[13px] font-medium text-slate-500">{label}</div>
+      <div className="text-xs font-medium text-slate-500 tracking-wide">{label}</div>
     </div>
   );
 }
@@ -524,14 +516,16 @@ export function SlideOverDrawer({
 
   return (
     <div
+      role="presentation"
       className="fixed inset-0 z-50 flex items-end sm:items-stretch sm:justify-end bg-[#0A2E2B]/35 backdrop-blur-[1px]"
-      onClick={onClose}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        onClick={(e) => e.stopPropagation()}
         className={`relative w-full ${maxWidthClass} h-[92dvh] sm:h-full rounded-t-2xl sm:rounded-none bg-white shadow-2xl border-t sm:border-t-0 sm:border-l border-emerald-950/15 flex flex-col`}
       >
         <div className="w-10 h-1 rounded-full bg-slate-300 mx-auto mt-2.5 mb-0.5 sm:hidden" />

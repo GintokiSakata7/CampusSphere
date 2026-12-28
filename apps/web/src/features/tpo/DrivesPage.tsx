@@ -1463,36 +1463,33 @@ export function DrivesPage() {
                   return (
                     <div
                       key={d.id}
-                      onClick={() => openDrivePanel(d, "students")}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          void openDrivePanel(d, "students");
-                        }
-                      }}
-                      className="p-4 sm:px-5 grid grid-cols-1 lg:grid-cols-12 items-start lg:items-center gap-3 hover:bg-slate-50/80 transition cursor-pointer group"
+                      className="p-4 sm:px-5 grid grid-cols-1 lg:grid-cols-12 items-start lg:items-center gap-3 hover:bg-slate-50/80 transition group"
                     >
-                      <div className="lg:col-span-5 flex items-center gap-3.5 min-w-0">
-                        <MonogramAvatar name={d.company_name} />
-                        <div className="min-w-0">
-                          <div className="font-semibold text-sm text-[#0A2E2B] group-hover:text-[#04786E] transition-colors truncate">
-                            {d.company_name} &mdash; {d.title}
-                          </div>
-                          <div className="text-xs text-slate-500 mt-0.5 truncate">
-                            {formatLabel(d.jobType)} &bull; {formatLabel(d.workMode)}
+                      <button
+                        type="button"
+                        onClick={() => openDrivePanel(d, "students")}
+                        className="lg:col-span-9 text-left grid grid-cols-1 lg:grid-cols-9 items-start lg:items-center gap-3 cursor-pointer min-w-0 w-full"
+                      >
+                        <div className="lg:col-span-5 flex items-center gap-3.5 min-w-0">
+                          <MonogramAvatar name={d.company_name} />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-sm text-[#0A2E2B] group-hover:text-[#04786E] transition-colors truncate">
+                              {d.company_name} &mdash; {d.title}
+                            </div>
+                            <div className="text-xs text-slate-500 mt-0.5 truncate">
+                              {formatLabel(d.jobType)} &bull; {formatLabel(d.workMode)}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                      <div className="lg:col-span-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 tabular-nums">
-                        <span className="font-medium text-slate-800">
-                          {d.ctcMax ? `CTC ${formatInr(d.ctcMax)}` : d.stipendMonthly ? `${formatInr(d.stipendMonthly)}/mo` : "Compensation TBD"}
-                        </span>
-                        {d.driveDate && <span className="text-slate-500">{formatDateTime(d.driveDate)}</span>}
-                        <StatusDot tone={statusTone}>{formatLabel(d.status)}</StatusDot>
-                      </div>
-                      <div className="lg:col-span-3 flex items-center lg:justify-end gap-2 pt-1 lg:pt-0 shrink-0 w-full lg:w-auto" onClick={(e) => e.stopPropagation()}>
+                        <div className="lg:col-span-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 tabular-nums">
+                          <span className="font-medium text-slate-800">
+                            {d.ctcMax ? `CTC ${formatInr(d.ctcMax)}` : d.stipendMonthly ? `${formatInr(d.stipendMonthly)}/mo` : "Compensation TBD"}
+                          </span>
+                          {d.driveDate && <span className="text-slate-500">{formatDateTime(d.driveDate)}</span>}
+                          <StatusDot tone={statusTone}>{formatLabel(d.status)}</StatusDot>
+                        </div>
+                      </button>
+                      <div className="lg:col-span-3 flex items-center lg:justify-end gap-2 pt-1 lg:pt-0 shrink-0 w-full lg:w-auto">
                         <div className="hidden xl:flex items-center gap-2 text-xs text-slate-500 tabular-nums mr-1">
                           <div className="w-14 h-1.5 bg-slate-100 rounded-full overflow-hidden">
                             <div className="h-full bg-[#04786E] rounded-full" style={{ width: `${pct}%` }} />

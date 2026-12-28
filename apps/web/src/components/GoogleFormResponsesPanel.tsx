@@ -320,8 +320,8 @@ export function GoogleFormResponsesPanel({
         );
         setOnboardDeptId(matchedDept?.id ?? depts[0]?.id ?? "");
         setOnboardBatchId(bts[0]?.id ?? "");
-      } catch {
-        // Leave org lists empty; backend falls back to tenant defaults if omitted
+      } catch (err) {
+        console.warn("Unable to preload departments and batches:", err);
       }
     } else {
       const matchedDept = departments.find(

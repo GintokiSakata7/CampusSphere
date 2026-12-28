@@ -73,23 +73,23 @@
 
 @keyframes cb-arc-dash {
   0% {
-    stroke-dasharray: 24 240;
+    stroke-dasharray: 18 158;
     stroke-dashoffset: 0;
   }
   50% {
-    stroke-dasharray: 165 240;
-    stroke-dashoffset: -45;
+    stroke-dasharray: 105 158;
+    stroke-dashoffset: -32;
   }
   100% {
-    stroke-dasharray: 24 240;
-    stroke-dashoffset: -238;
+    stroke-dasharray: 18 158;
+    stroke-dashoffset: -156;
   }
 }
 
 .animate-cb-arc-rotate {
-  animation: cb-arc-rotate 1.4s linear infinite;
+  animation: cb-arc-rotate 1.35s linear infinite;
 }
 
 .animate-cb-arc-dash {
-  animation: cb-arc-dash 1.4s ease-in-out infinite;
+  animation: cb-arc-dash 1.35s ease-in-out infinite;
 }

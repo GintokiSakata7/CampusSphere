@@ -137,12 +137,14 @@ export function WorkspaceLayout({
       {/* Mobile Right-Anchored Navigation Drawer (matches top-right menu button) */}
       {mobileOpen && (
         <div
+          role="presentation"
           className="fixed inset-0 z-50 md:hidden flex justify-end bg-[#0A2E2B]/40 backdrop-blur-[1px]"
-          onClick={() => setMobileOpen(false)}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileOpen(false);
+          }}
         >
           <aside
             aria-label="Mobile navigation"
-            onClick={(e) => e.stopPropagation()}
             className="w-72 max-w-[85vw] h-full bg-white shadow-2xl border-l border-emerald-950/15 flex flex-col justify-between"
           >
             <div className="px-4 py-3.5 bg-[#F6FAF8] flex items-center justify-between gap-2 border-b border-emerald-950/10">

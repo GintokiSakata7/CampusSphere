@@ -978,7 +978,7 @@ export function DriveRegisteredStudentsPanel({
                       !(drive.formSchema ?? []).some((f) => f.key === k)
                   )
                   .map((k) => (
-                    <div key={k}>
+                    <div key={`extra-answer-${k}`}>
                       <FieldLabel>{formatLabel(k)}</FieldLabel>
                       <Input
                         value={String(editAnswers[k] ?? "")}

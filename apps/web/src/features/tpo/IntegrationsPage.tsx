@@ -157,8 +157,8 @@ export function IntegrationsPage() {
           const parsed = new URL(res.data.auth_url);
           parsed.searchParams.set("prompt", "select_account consent");
           targetUrl = parsed.toString();
-        } catch {
-          // Keep original OAuth URL if relative/custom in tests
+        } catch (err) {
+          console.warn("Preserving non-absolute Google OAuth URL:", err);
         }
       }
       window.location.href = targetUrl;

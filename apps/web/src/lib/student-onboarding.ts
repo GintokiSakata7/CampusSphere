@@ -27,7 +27,8 @@ export function getStudentOnboardingPrefs(
         : undefined;
     const completedAt = typeof obj.completedAt === "string" ? obj.completedAt : undefined;
     return { gender, completedAt };
-  } catch {
+  } catch (err) {
+    console.warn("Unable to read student onboarding preferences:", err);
     return {};
   }
 }
@@ -45,8 +46,8 @@ export function saveStudentOnboardingPrefs(
   };
   try {
     window.localStorage.setItem(buildStorageKey(tenantId, userId), JSON.stringify(next));
-  } catch {
-    // Ignore storage quota / private mode failures gracefully
+  } catch (err) {
+    console.warn("Unable to save student onboarding preferences:", err);
   }
   return next;
 }

@@ -508,7 +508,7 @@ export function TpoEngagementPage() {
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           {savedQuestionDraft.options.map((opt, optIdx) => (
-                            <div key={optIdx} className="flex items-center gap-2">
+                            <div key={`${q.id ?? qIdx}-edit-opt-${optIdx}`} className="flex items-center gap-2">
                               <input
                                 type="radio"
                                 name={`edit-saved-correct-${qIdx}`}
@@ -560,7 +560,7 @@ export function TpoEngagementPage() {
                   }
 
                   return (
-                    <div key={q.id || qIdx} className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                    <div key={q.id || `${viewQuestionsTestId}-q-${qIdx}`} className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
                       <div className="flex items-start justify-between gap-3">
                         <div className="text-sm font-semibold text-[#0A2E2B] min-w-0">
                           Q{qIdx + 1}. <span className="font-medium text-slate-900">{q.prompt}</span>
@@ -580,7 +580,7 @@ export function TpoEngagementPage() {
                           const isCorrect = optIdx === q.correct_index;
                           return (
                             <div
-                              key={optIdx}
+                              key={`${q.id ?? qIdx}-opt-${optIdx}`}
                               className={`px-3 py-2 rounded-lg border flex items-center justify-between gap-2 ${
                                 isCorrect
                                   ? "bg-emerald-50 border-emerald-200 text-[#0A2E2B] font-medium"
@@ -880,7 +880,7 @@ export function TpoEngagementPage() {
                           const isCorrect = optIdx === q.correct_index;
                           return (
                             <div
-                              key={optIdx}
+                              key={`draft-${qIdx}-opt-${optIdx}-${opt.slice(0, 12)}`}
                               className={`px-2.5 py-1.5 rounded-md border flex items-center justify-between gap-2 ${
                                 isCorrect
                                   ? "bg-emerald-50 border-emerald-200 text-[#0A2E2B] font-medium"

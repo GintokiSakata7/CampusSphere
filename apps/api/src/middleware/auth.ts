@@ -28,27 +28,46 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   const tokenHash = await sha256Hex(bearer);
   const now = new Date();
 
-  const [sessionRow] = await db
+  const authRows = await db
     .select({
       userId: users.id,
       email: users.email,
       userStatus: users.status,
+      platformActive: platformUsers.isActive,
+      membershipId: tenantMemberships.id,
+      tenantId: tenantMemberships.tenantId,
+      role: tenantMemberships.role,
+      isPrimaryOwner: tenantMemberships.isPrimaryOwner,
+      membershipStatus: tenantMemberships.status,
+      tenantStatus: tenants.status,
     })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
-    .where(and(eq(sessions.tokenHash, tokenHash), isNull(sessions.revokedAt), gt(sessions.expiresAt, now)))
-    .limit(1);
+    .leftJoin(platformUsers, eq(platformUsers.userId, users.id))
+    .leftJoin(tenantMemberships, eq(tenantMemberships.userId, users.id))
+    .leftJoin(tenants, eq(tenantMemberships.tenantId, tenants.id))
+    .where(and(eq(sessions.tokenHash, tokenHash), isNull(sessions.revokedAt), gt(sessions.expiresAt, now)));
 
-  if (!sessionRow || sessionRow.userStatus !== "active") {
+  const firstRow = authRows[0];
+  if (!firstRow || firstRow.userStatus !== "active") {
     return jsonError(c, 401, ERROR_CODES.UNAUTHORIZED, "Invalid, expired, or suspended session.");
   }
 
-  // Check if user is an active Majin platform super_admin
-  const [platformRow] = await db
-    .select({ isActive: platformUsers.isActive })
-    .from(platformUsers)
-    .where(eq(platformUsers.userId, sessionRow.userId))
-    .limit(1);
+  const isPlatformActive = Boolean(firstRow.platformActive);
+  const memberships = authRows.flatMap((row) =>
+    row.membershipId && row.tenantId && row.role && row.membershipStatus && row.tenantStatus
+      ? [
+          {
+            membershipId: row.membershipId,
+            tenantId: row.tenantId,
+            role: row.role,
+            isPrimaryOwner: Boolean(row.isPrimaryOwner),
+            membershipStatus: row.membershipStatus,
+            tenantStatus: row.tenantStatus,
+          },
+        ]
+      : []
+  );
 
   const requestedTenantHeader = c.req.header("X-Tenant-ID");
   if (requestedTenantHeader && !isValidUuid(requestedTenantHeader)) {
@@ -60,12 +79,12 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   const isAuthSessionRoute = c.req.path === "/api/v1/auth/me" || c.req.path === "/api/v1/auth/logout";
 
   if (isPlatformRoute) {
-    if (!platformRow?.isActive) {
+    if (!isPlatformActive) {
       return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Missing required permission: platform:tenants:manage");
     }
     const actor: ActorContext = {
-      userId: sessionRow.userId,
-      email: sessionRow.email,
+      userId: firstRow.userId,
+      email: firstRow.email,
       role: "super_admin",
       tenantId: null,
       membershipId: null,
@@ -77,12 +96,12 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   }
 
   if (portalHeader === "platform") {
-    if (!platformRow?.isActive) {
+    if (!isPlatformActive) {
       return jsonError(c, 403, ERROR_CODES.FORBIDDEN, "Platform administrator access denied.");
     }
     const actor: ActorContext = {
-      userId: sessionRow.userId,
-      email: sessionRow.email,
+      userId: firstRow.userId,
+      email: firstRow.email,
       role: "super_admin",
       tenantId: null,
       membershipId: null,
@@ -93,25 +112,11 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
     return;
   }
 
-  // Resolve tenant membership strictly from database
-  const memberships = await db
-    .select({
-      membershipId: tenantMemberships.id,
-      tenantId: tenantMemberships.tenantId,
-      role: tenantMemberships.role,
-      isPrimaryOwner: tenantMemberships.isPrimaryOwner,
-      membershipStatus: tenantMemberships.status,
-      tenantStatus: tenants.status,
-    })
-    .from(tenantMemberships)
-    .innerJoin(tenants, eq(tenantMemberships.tenantId, tenants.id))
-    .where(eq(tenantMemberships.userId, sessionRow.userId));
-
   // Allow super_admin users calling /auth/me or /auth/logout without X-Portal when they have no tenant memberships
-  if (isAuthSessionRoute && !requestedTenantHeader && !portalHeader && platformRow?.isActive && memberships.length === 0) {
+  if (isAuthSessionRoute && !requestedTenantHeader && !portalHeader && isPlatformActive && memberships.length === 0) {
     const actor: ActorContext = {
-      userId: sessionRow.userId,
-      email: sessionRow.email,
+      userId: firstRow.userId,
+      email: firstRow.email,
       role: "super_admin",
       tenantId: null,
       membershipId: null,
@@ -158,8 +163,8 @@ export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   }
 
   const actor: ActorContext = {
-    userId: sessionRow.userId,
-    email: sessionRow.email,
+    userId: firstRow.userId,
+    email: firstRow.email,
     role: matched.role as SystemRole,
     tenantId: matched.tenantId,
     membershipId: matched.membershipId,

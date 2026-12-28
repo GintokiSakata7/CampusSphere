@@ -18,7 +18,7 @@ import {
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest } from "../../lib/api.js";
+import { apiRequest, apiRequestCached, peekCachedApiResponse } from "../../lib/api.js";
 import { downloadCsv, formatLabel } from "../../lib/format.js";
 
 interface AssignedDrive {
@@ -61,8 +61,9 @@ interface DriveApplicant {
 }
 
 export function RecruiterDashboard() {
-  const [data, setData] = useState<RecruiterData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cachedDash = peekCachedApiResponse<{ data: RecruiterData }>("/api/v1/dashboards/recruiter")?.data.data;
+  const [data, setData] = useState<RecruiterData | null>(() => cachedDash ?? null);
+  const [loading, setLoading] = useState(() => !cachedDash);
   const [selectedDriveId, setSelectedDriveId] = useState<string | null>(null);
   const [stages, setStages] = useState<DriveStage[]>([]);
   const [applicants, setApplicants] = useState<DriveApplicant[]>([]);
@@ -80,8 +81,9 @@ export function RecruiterDashboard() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const loadDashboard = useCallback(() => {
-    setLoading(true);
-    apiRequest<{ data: RecruiterData }>("/api/v1/dashboards/recruiter")
+    const hasCached = Boolean(peekCachedApiResponse("/api/v1/dashboards/recruiter"));
+    setLoading(!hasCached);
+    apiRequestCached<{ data: RecruiterData }>("/api/v1/dashboards/recruiter", undefined, { silent: hasCached })
       .then((res) => setData(res.data))
       .catch((err) => showError(err, "Failed to load assigned drives."))
       .finally(() => setLoading(false));

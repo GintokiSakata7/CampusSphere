@@ -28,7 +28,7 @@ import {
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest } from "../../lib/api.js";
+import { apiRequest, apiRequestCached, peekCachedApiResponse } from "../../lib/api.js";
 import { formatBatchStanding, formatDate, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./tpo-nav.js";
 
@@ -75,12 +75,24 @@ function getInitials(name: string): string {
 
 export function StaffPage() {
   const { session, setSession } = useAuth();
-  const [members, setMembers] = useState<StaffMember[]>([]);
-  const [pending, setPending] = useState<PendingInvite[]>([]);
-  const [pendingTransfer, setPendingTransfer] = useState<PendingTransfer | null>(null);
-  const [departments, setDepartments] = useState<OrgOption[]>([]);
-  const [batches, setBatches] = useState<OrgOption[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedStaff = peekCachedApiResponse<{
+    data: {
+      members: StaffMember[];
+      pending_invitations: PendingInvite[];
+      pending_ownership_transfer?: PendingTransfer | null;
+    };
+  }>("/api/v1/staff")?.data.data;
+  const cachedDepts = peekCachedApiResponse<{ data: OrgOption[] }>("/api/v1/org/departments")?.data.data;
+  const cachedBatches = peekCachedApiResponse<{ data: OrgOption[] }>("/api/v1/org/batches")?.data.data;
+
+  const [members, setMembers] = useState<StaffMember[]>(() => cachedStaff?.members ?? []);
+  const [pending, setPending] = useState<PendingInvite[]>(() => cachedStaff?.pending_invitations ?? []);
+  const [pendingTransfer, setPendingTransfer] = useState<PendingTransfer | null>(
+    () => cachedStaff?.pending_ownership_transfer ?? null
+  );
+  const [departments, setDepartments] = useState<OrgOption[]>(() => (Array.isArray(cachedDepts) ? cachedDepts : []));
+  const [batches, setBatches] = useState<OrgOption[]>(() => (Array.isArray(cachedBatches) ? cachedBatches : []));
+  const [loading, setLoading] = useState(() => !cachedStaff);
 
   const [activeView, setActiveView] = useState<"directory" | "invite" | "ownership">("directory");
   const [tab, setTab] = useState<"members" | "pending">("members");
@@ -105,17 +117,18 @@ export function StaffPage() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
-    setLoading(true);
+    const hasCached = Boolean(peekCachedApiResponse("/api/v1/staff"));
+    setLoading(!hasCached);
     Promise.all([
-      apiRequest<{
+      apiRequestCached<{
         data: {
           members: StaffMember[];
           pending_invitations: PendingInvite[];
           pending_ownership_transfer?: PendingTransfer | null;
         };
-      }>("/api/v1/staff"),
-      apiRequest<{ data: OrgOption[] }>("/api/v1/org/departments"),
-      apiRequest<{ data: OrgOption[] }>("/api/v1/org/batches"),
+      }>("/api/v1/staff", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: OrgOption[] }>("/api/v1/org/departments", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: OrgOption[] }>("/api/v1/org/batches", undefined, { silent: hasCached }),
     ])
       .then(([s, d, ba]) => {
         setMembers(s.data.members);

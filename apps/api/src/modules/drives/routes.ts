@@ -102,58 +102,55 @@ drivesRouter.get("/", async (c) => {
   }
 
   const rows = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const driveList = await tx
-      .select({
-        drive: drives,
-        companyName: companies.name,
-        rules: driveEligibilityRules,
-      })
-      .from(drives)
-      .innerJoin(companies, eq(drives.companyId, companies.id))
-      .leftJoin(driveEligibilityRules, eq(drives.id, driveEligibilityRules.driveId))
-      .where(eq(drives.tenantId, actor.tenantId!))
-      .orderBy(desc(drives.createdAt));
-
-    const appCounts = await tx
-      .select({ driveId: applications.driveId, value: count() })
-      .from(applications)
-      .where(eq(applications.tenantId, actor.tenantId!))
-      .groupBy(applications.driveId);
-
-    const eligCounts = await tx
-      .select({ driveId: driveStudentEligibility.driveId, value: count() })
-      .from(driveStudentEligibility)
-      .where(and(eq(driveStudentEligibility.tenantId, actor.tenantId!), eq(driveStudentEligibility.isEligible, true)))
-      .groupBy(driveStudentEligibility.driveId);
-
-    const stageList = await tx
-      .select()
-      .from(driveStages)
-      .where(eq(driveStages.tenantId, actor.tenantId!))
-      .orderBy(driveStages.sequenceOrder);
-
-    const assignments = await tx
-      .select({
-        driveId: recruiterDriveAssignments.driveId,
-        recruiterId: recruiters.id,
-        fullName: users.fullName,
-        email: users.email,
-      })
-      .from(recruiterDriveAssignments)
-      .innerJoin(recruiters, eq(recruiterDriveAssignments.recruiterId, recruiters.id))
-      .innerJoin(tenantMemberships, eq(recruiters.membershipId, tenantMemberships.id))
-      .innerJoin(users, eq(tenantMemberships.userId, users.id))
-      .where(eq(recruiterDriveAssignments.tenantId, actor.tenantId!));
-
-    const formLinks = await tx
-      .select({
-        driveId: driveGoogleFormLinks.driveId,
-        formId: driveGoogleFormLinks.formId,
-        responderUri: driveGoogleFormLinks.responderUri,
-      })
-      .from(driveGoogleFormLinks)
-      .where(and(eq(driveGoogleFormLinks.tenantId, actor.tenantId!), eq(driveGoogleFormLinks.syncStatus, "active")))
-      .orderBy(desc(driveGoogleFormLinks.updatedAt));
+    const [driveList, appCounts, eligCounts, stageList, assignments, formLinks] = await Promise.all([
+      tx
+        .select({
+          drive: drives,
+          companyName: companies.name,
+          rules: driveEligibilityRules,
+        })
+        .from(drives)
+        .innerJoin(companies, eq(drives.companyId, companies.id))
+        .leftJoin(driveEligibilityRules, eq(drives.id, driveEligibilityRules.driveId))
+        .where(eq(drives.tenantId, actor.tenantId!))
+        .orderBy(desc(drives.createdAt)),
+      tx
+        .select({ driveId: applications.driveId, value: count() })
+        .from(applications)
+        .where(eq(applications.tenantId, actor.tenantId!))
+        .groupBy(applications.driveId),
+      tx
+        .select({ driveId: driveStudentEligibility.driveId, value: count() })
+        .from(driveStudentEligibility)
+        .where(and(eq(driveStudentEligibility.tenantId, actor.tenantId!), eq(driveStudentEligibility.isEligible, true)))
+        .groupBy(driveStudentEligibility.driveId),
+      tx
+        .select()
+        .from(driveStages)
+        .where(eq(driveStages.tenantId, actor.tenantId!))
+        .orderBy(driveStages.sequenceOrder),
+      tx
+        .select({
+          driveId: recruiterDriveAssignments.driveId,
+          recruiterId: recruiters.id,
+          fullName: users.fullName,
+          email: users.email,
+        })
+        .from(recruiterDriveAssignments)
+        .innerJoin(recruiters, eq(recruiterDriveAssignments.recruiterId, recruiters.id))
+        .innerJoin(tenantMemberships, eq(recruiters.membershipId, tenantMemberships.id))
+        .innerJoin(users, eq(tenantMemberships.userId, users.id))
+        .where(eq(recruiterDriveAssignments.tenantId, actor.tenantId!)),
+      tx
+        .select({
+          driveId: driveGoogleFormLinks.driveId,
+          formId: driveGoogleFormLinks.formId,
+          responderUri: driveGoogleFormLinks.responderUri,
+        })
+        .from(driveGoogleFormLinks)
+        .where(and(eq(driveGoogleFormLinks.tenantId, actor.tenantId!), eq(driveGoogleFormLinks.syncStatus, "active")))
+        .orderBy(desc(driveGoogleFormLinks.updatedAt)),
+    ]);
 
     const appMap = new Map(appCounts.map((a) => [a.driveId, a.value]));
     const eligMap = new Map(eligCounts.map((e) => [e.driveId, e.value]));

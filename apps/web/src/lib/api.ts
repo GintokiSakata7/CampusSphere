@@ -105,7 +105,58 @@ export function loadStoredSession(): StoredSession | null {
   }
 }
 
+const API_GET_CACHE_MAX_ENTRIES = 120;
+const apiGetCache = new Map<string, { data: unknown; fetchedAt: number }>();
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+
+function buildApiCacheKey(path: string, session: StoredSession | null): string {
+  return `${session?.token ?? "anon"}::${session?.membership?.tenant_id ?? "platform"}::${session?.role ?? "public"}::${path}`;
+}
+
+export function clearApiCache(pathPrefix?: string): void {
+  if (!pathPrefix) {
+    apiGetCache.clear();
+    return;
+  }
+  const needle = `::${pathPrefix}`;
+  for (const key of apiGetCache.keys()) {
+    if (key.includes(needle)) {
+      apiGetCache.delete(key);
+    }
+  }
+}
+
+const DEFAULT_SWR_FRESH_MS = import.meta.env.MODE === "test" ? 0 : 20_000;
+const DEFAULT_SWR_MAX_AGE_MS = import.meta.env.MODE === "test" ? 0 : 120_000;
+
+export function peekCachedApiResponse<T>(
+  path: string,
+  maxAgeMs = DEFAULT_SWR_MAX_AGE_MS,
+  staleMs = DEFAULT_SWR_FRESH_MS
+): { data: T; isStale: boolean } | null {
+  if (maxAgeMs <= 0) return null;
+  const key = buildApiCacheKey(path, loadStoredSession());
+  const entry = apiGetCache.get(key);
+  if (!entry) return null;
+  const age = Date.now() - entry.fetchedAt;
+  if (age > maxAgeMs) {
+    apiGetCache.delete(key);
+    return null;
+  }
+  return { data: entry.data as T, isStale: age > staleMs };
+}
+
+function storeApiCacheEntry(key: string, data: unknown): void {
+  if (apiGetCache.size >= API_GET_CACHE_MAX_ENTRIES) {
+    const oldestKey = apiGetCache.keys().next().value;
+    if (oldestKey) apiGetCache.delete(oldestKey);
+  }
+  apiGetCache.set(key, { data, fetchedAt: Date.now() });
+}
+
 export function saveStoredSession(session: StoredSession | null) {
+  clearApiCache();
+  inFlightGetRequests.clear();
   if (!session) {
     localStorage.removeItem(SESSION_KEY);
     return;
@@ -131,10 +182,12 @@ function isPublicAuthAttempt(path: string): boolean {
 
 export interface ApiRequestOptions extends RequestInit {
   silent?: boolean;
+  /** Skip returning or populating cached GET entries when true. */
+  bypassCache?: boolean;
 }
 
 export async function apiRequest<T>(path: string, init?: ApiRequestOptions): Promise<T> {
-  const { silent = false, ...fetchInit } = init ?? {};
+  const { silent = false, bypassCache = false, ...fetchInit } = init ?? {};
   const apiBase = resolveApiBaseUrl(
     import.meta.env.VITE_API_URL,
     typeof window !== "undefined" ? window.location.hostname : undefined
@@ -155,66 +208,114 @@ export async function apiRequest<T>(path: string, init?: ApiRequestOptions): Pro
   }
 
   const method = (fetchInit.method ?? "GET").toUpperCase();
+  const cacheKey = method === "GET" && !bypassCache ? buildApiCacheKey(path, session) : null;
+
+  if (cacheKey) {
+    const existingFlight = inFlightGetRequests.get(cacheKey);
+    if (existingFlight) {
+      return existingFlight as Promise<T>;
+    }
+  }
+
   const maxAttempts = method === "GET" ? 3 : 1;
   const retryDelaysMs = [350, 800];
 
-  let res: Response | null = null;
-  let lastFetchError: unknown = null;
+  const execute = async (): Promise<T> => {
+    let res: Response | null = null;
+    let lastFetchError: unknown = null;
 
-  if (!silent) {
-    activeApiRequests += 1;
-    notifyRequestListeners();
-  }
-  try {
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      try {
-        res = await fetch(`${apiBase}${path}`, { ...fetchInit, headers });
-        lastFetchError = null;
-        if (!RETRYABLE_GET_STATUSES.has(res.status) || attempt === maxAttempts - 1) {
-          break;
-        }
-      } catch (err) {
-        lastFetchError = err;
-        if (attempt === maxAttempts - 1) {
-          throw err;
-        }
-      }
-      await waitMs(retryDelaysMs[attempt] ?? 500);
-    }
-  } finally {
     if (!silent) {
-      activeApiRequests = Math.max(0, activeApiRequests - 1);
+      activeApiRequests += 1;
       notifyRequestListeners();
     }
-  }
-
-  if (!res) {
-    throw lastFetchError instanceof Error ? lastFetchError : new Error("Network request failed.");
-  }
-  const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
-  if (contentType.includes("text/html")) {
-    throw new ApiError("Received an HTML page instead of an API JSON response. Check API URL routing.", res.status);
-  }
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    if (res.status === 401 && !isPublicAuthAttempt(path) && typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("cb:unauthorized"));
-    }
-
-    const baseMsg: string = payload?.error?.message ?? `Request failed (${res.status})`;
-    const errorCode: string | undefined = payload?.error?.code;
-    const fieldErrors = payload?.error?.details?.fieldErrors as Record<string, string[] | undefined> | undefined;
-    if (fieldErrors) {
-      const details = Object.entries(fieldErrors)
-        .flatMap(([field, msgs]) => (msgs ?? []).map((m) => `${field}: ${m}`))
-        .join("; ");
-      if (details) {
-        throw new ApiError(`${baseMsg} (${details})`, res.status, errorCode);
+    try {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          res = await fetch(`${apiBase}${path}`, { ...fetchInit, headers });
+          lastFetchError = null;
+          if (!RETRYABLE_GET_STATUSES.has(res.status) || attempt === maxAttempts - 1) {
+            break;
+          }
+        } catch (err) {
+          lastFetchError = err;
+          if (attempt === maxAttempts - 1) {
+            throw err;
+          }
+        }
+        await waitMs(retryDelaysMs[attempt] ?? 500);
+      }
+    } finally {
+      if (!silent) {
+        activeApiRequests = Math.max(0, activeApiRequests - 1);
+        notifyRequestListeners();
       }
     }
-    throw new ApiError(baseMsg, res.status, errorCode);
+
+    if (!res) {
+      throw lastFetchError instanceof Error ? lastFetchError : new Error("Network request failed.");
+    }
+    const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+    if (contentType.includes("text/html")) {
+      throw new ApiError("Received an HTML page instead of an API JSON response. Check API URL routing.", res.status);
+    }
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 401 && !isPublicAuthAttempt(path) && typeof window !== "undefined") {
+        clearApiCache();
+        window.dispatchEvent(new CustomEvent("cb:unauthorized"));
+      }
+
+      const baseMsg: string = payload?.error?.message ?? `Request failed (${res.status})`;
+      const errorCode: string | undefined = payload?.error?.code;
+      const fieldErrors = payload?.error?.details?.fieldErrors as Record<string, string[] | undefined> | undefined;
+      if (fieldErrors) {
+        const details = Object.entries(fieldErrors)
+          .flatMap(([field, msgs]) => (msgs ?? []).map((m) => `${field}: ${m}`))
+          .join("; ");
+        if (details) {
+          throw new ApiError(`${baseMsg} (${details})`, res.status, errorCode);
+        }
+      }
+      throw new ApiError(baseMsg, res.status, errorCode);
+    }
+
+    if (cacheKey) {
+      storeApiCacheEntry(cacheKey, payload);
+    } else if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+      clearApiCache();
+    }
+
+    return payload as T;
+  };
+
+  if (!cacheKey) {
+    return execute();
   }
-  return payload as T;
+
+  const pending = execute().finally(() => {
+    inFlightGetRequests.delete(cacheKey);
+  });
+  inFlightGetRequests.set(cacheKey, pending);
+  return pending;
+}
+
+export async function apiRequestCached<T>(
+  path: string,
+  maxAgeMs = DEFAULT_SWR_FRESH_MS,
+  options?: { silent?: boolean }
+): Promise<T> {
+  const cached = peekCachedApiResponse<T>(path, maxAgeMs, maxAgeMs);
+  if (cached) {
+    return cached.data;
+  }
+  return apiRequest<T>(path, { silent: options?.silent });
+}
+
+export function prefetchApi(path: string, maxAgeMs = 20_000): void {
+  if (typeof window === "undefined") return;
+  const cached = peekCachedApiResponse(path, maxAgeMs, maxAgeMs);
+  if (cached) return;
+  void apiRequest(path, { silent: true }).catch(() => undefined);
 }
 
 export function fetchCurrentSession() {

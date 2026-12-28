@@ -34,17 +34,18 @@ companiesRouter.get("/", async (c) => {
   }
   const db = c.get("db");
   const rows = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const companyList = await tx
-      .select()
-      .from(companies)
-      .where(eq(companies.tenantId, actor.tenantId!))
-      .orderBy(desc(companies.createdAt));
-
-    const driveCounts = await tx
-      .select({ companyId: drives.companyId, value: count() })
-      .from(drives)
-      .where(eq(drives.tenantId, actor.tenantId!))
-      .groupBy(drives.companyId);
+    const [companyList, driveCounts] = await Promise.all([
+      tx
+        .select()
+        .from(companies)
+        .where(eq(companies.tenantId, actor.tenantId!))
+        .orderBy(desc(companies.createdAt)),
+      tx
+        .select({ companyId: drives.companyId, value: count() })
+        .from(drives)
+        .where(eq(drives.tenantId, actor.tenantId!))
+        .groupBy(drives.companyId),
+    ]);
 
     const countMap = new Map(driveCounts.map((d) => [d.companyId, d.value]));
     return companyList.map((comp) => ({

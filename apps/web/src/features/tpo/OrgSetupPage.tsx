@@ -25,7 +25,7 @@ import {
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest } from "../../lib/api.js";
+import { apiRequest, apiRequestCached, peekCachedApiResponse } from "../../lib/api.js";
 import { formatBatchStanding, formatDateTime, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./tpo-nav.js";
 
@@ -99,15 +99,23 @@ type OrgTabId = "batches" | "departments" | "retention" | "security";
 export function OrgSetupPage() {
   const [activeView, setActiveView] = useState<"main" | "add-batch" | "add-department">("main");
   const [tab, setTab] = useState<OrgTabId>("batches");
-  const [departments, setDepartments] = useState<Department[]>([]);
-  const [batches, setBatches] = useState<Batch[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [retention, setRetention] = useState<RetentionSummary | null>(null);
-  const [retentionYears, setRetentionYears] = useState<3 | 5>(5);
-  const [autoAnonymize, setAutoAnonymize] = useState(false);
+  const cachedDepts = peekCachedApiResponse<{ data: Department[] }>("/api/v1/org/departments")?.data.data;
+  const cachedBatches = peekCachedApiResponse<{ data: Batch[] }>("/api/v1/org/batches")?.data.data;
+  const cachedRetention = peekCachedApiResponse<{ data: RetentionSummary }>("/api/v1/org/retention")?.data.data;
+  const cachedScans = peekCachedApiResponse<{ data: FileScanRow[] }>("/api/v1/files/scans")?.data.data;
+  const cachedJobs = peekCachedApiResponse<{ data: BackgroundJobRow[] }>("/api/v1/org/jobs")?.data.data;
+
+  const [departments, setDepartments] = useState<Department[]>(() => (Array.isArray(cachedDepts) ? cachedDepts : []));
+  const [batches, setBatches] = useState<Batch[]>(() => (Array.isArray(cachedBatches) ? cachedBatches : []));
+  const [loading, setLoading] = useState(() => !cachedDepts && !cachedBatches);
+  const [retention, setRetention] = useState<RetentionSummary | null>(() => cachedRetention ?? null);
+  const [retentionYears, setRetentionYears] = useState<3 | 5>(
+    () => cachedRetention?.policy.graduate_retention_years ?? 5
+  );
+  const [autoAnonymize, setAutoAnonymize] = useState(() => cachedRetention?.policy.auto_anonymize ?? false);
   const [retentionReason, setRetentionReason] = useState("Annual graduate data retention archival");
-  const [fileScans, setFileScans] = useState<FileScanRow[]>([]);
-  const [jobs, setJobs] = useState<BackgroundJobRow[]>([]);
+  const [fileScans, setFileScans] = useState<FileScanRow[]>(() => (Array.isArray(cachedScans) ? cachedScans : []));
+  const [jobs, setJobs] = useState<BackgroundJobRow[]>(() => (Array.isArray(cachedJobs) ? cachedJobs : []));
 
   const presets = defaultGradYearRange();
   const [startYear, setStartYear] = useState(String(presets[0]!.startYear));
@@ -121,10 +129,11 @@ export function OrgSetupPage() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const loadAll = useCallback(() => {
-    setLoading(true);
+    const hasCached = Boolean(peekCachedApiResponse("/api/v1/org/batches"));
+    setLoading(!hasCached);
     Promise.all([
-      apiRequest<{ data: Department[] }>("/api/v1/org/departments"),
-      apiRequest<{ data: Batch[] }>("/api/v1/org/batches"),
+      apiRequestCached<{ data: Department[] }>("/api/v1/org/departments", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: Batch[] }>("/api/v1/org/batches", undefined, { silent: hasCached }),
     ])
       .then(([d, ba]) => {
         setDepartments(d.data);
@@ -133,7 +142,7 @@ export function OrgSetupPage() {
       .catch((err) => showError(err, "Failed to load organization setup."))
       .finally(() => setLoading(false));
 
-    apiRequest<{ data: RetentionSummary }>("/api/v1/org/retention")
+    apiRequestCached<{ data: RetentionSummary }>("/api/v1/org/retention", undefined, { silent: true })
       .then((res) => {
         setRetention(res.data);
         setRetentionYears(res.data.policy.graduate_retention_years);
@@ -141,11 +150,11 @@ export function OrgSetupPage() {
       })
       .catch(() => undefined);
 
-    apiRequest<{ data: FileScanRow[] }>("/api/v1/files/scans")
+    apiRequestCached<{ data: FileScanRow[] }>("/api/v1/files/scans", undefined, { silent: true })
       .then((res) => setFileScans(res.data))
       .catch(() => undefined);
 
-    apiRequest<{ data: BackgroundJobRow[] }>("/api/v1/org/jobs")
+    apiRequestCached<{ data: BackgroundJobRow[] }>("/api/v1/org/jobs", undefined, { silent: true })
       .then((res) => setJobs(res.data))
       .catch(() => undefined);
   }, [showError]);

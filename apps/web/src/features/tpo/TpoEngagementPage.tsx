@@ -14,7 +14,7 @@ import {
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest } from "../../lib/api.js";
+import { apiRequest, apiRequestCached, peekCachedApiResponse } from "../../lib/api.js";
 import { formatDateTime, formatLabel } from "../../lib/format.js";
 import { extractTextFromPdfBytes, parseMockTestFromText } from "../../lib/pdf-questions.js";
 import { TPO_NAV } from "./tpo-nav.js";
@@ -108,14 +108,20 @@ interface QuestionDraft {
 }
 
 export function TpoEngagementPage() {
+  const cachedTests = peekCachedApiResponse<{ data: MockTestRow[] }>("/api/v1/mock-tests")?.data.data;
+  const cachedAnns = peekCachedApiResponse<{ data: AnnouncementRow[] }>("/api/v1/announcements")?.data.data;
+  const cachedDepts = peekCachedApiResponse<{ data: OrgOpt[] }>("/api/v1/org/departments")?.data.data;
+  const cachedBatches = peekCachedApiResponse<{ data: OrgOpt[] }>("/api/v1/org/batches")?.data.data;
+  const cachedDrives = peekCachedApiResponse<{ data: OrgOpt[] }>("/api/v1/drives")?.data.data;
+
   const [tab, setTab] = useState<"mock-tests" | "announcements">("mock-tests");
   const [activeView, setActiveView] = useState<"directory" | "create-test" | "create-announcement" | "view-questions">("directory");
-  const [mockTests, setMockTests] = useState<MockTestRow[]>([]);
-  const [announcements, setAnnouncements] = useState<AnnouncementRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [departments, setDepartments] = useState<OrgOpt[]>([]);
-  const [batches, setBatches] = useState<OrgOpt[]>([]);
-  const [drives, setDrives] = useState<OrgOpt[]>([]);
+  const [mockTests, setMockTests] = useState<MockTestRow[]>(() => (Array.isArray(cachedTests) ? cachedTests : []));
+  const [announcements, setAnnouncements] = useState<AnnouncementRow[]>(() => (Array.isArray(cachedAnns) ? cachedAnns : []));
+  const [loading, setLoading] = useState(() => !cachedTests && !cachedAnns);
+  const [departments, setDepartments] = useState<OrgOpt[]>(() => (Array.isArray(cachedDepts) ? cachedDepts : []));
+  const [batches, setBatches] = useState<OrgOpt[]>(() => (Array.isArray(cachedBatches) ? cachedBatches : []));
+  const [drives, setDrives] = useState<OrgOpt[]>(() => (Array.isArray(cachedDrives) ? cachedDrives : []));
 
   const [inspectTestId, setInspectTestId] = useState<string | null>(null);
   const [viewQuestionsTestId, setViewQuestionsTestId] = useState<string | null>(null);
@@ -162,13 +168,14 @@ export function TpoEngagementPage() {
   const { error, notice, busy, setBusy, showError, showNotice, clear } = useActionFeedback();
 
   const load = useCallback(() => {
-    setLoading(true);
+    const hasCached = Boolean(peekCachedApiResponse("/api/v1/mock-tests"));
+    setLoading(!hasCached);
     Promise.all([
-      apiRequest<{ data: MockTestRow[] }>("/api/v1/mock-tests"),
-      apiRequest<{ data: AnnouncementRow[] }>("/api/v1/announcements"),
-      apiRequest<{ data: OrgOpt[] }>("/api/v1/org/departments"),
-      apiRequest<{ data: OrgOpt[] }>("/api/v1/org/batches"),
-      apiRequest<{ data: OrgOpt[] }>("/api/v1/drives"),
+      apiRequestCached<{ data: MockTestRow[] }>("/api/v1/mock-tests", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: AnnouncementRow[] }>("/api/v1/announcements", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: OrgOpt[] }>("/api/v1/org/departments", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: OrgOpt[] }>("/api/v1/org/batches", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: OrgOpt[] }>("/api/v1/drives", undefined, { silent: hasCached }),
     ])
       .then(([mt, ann, d, b, dr]) => {
         setMockTests(mt.data);

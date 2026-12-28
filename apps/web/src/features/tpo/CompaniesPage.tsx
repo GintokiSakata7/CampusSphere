@@ -19,7 +19,7 @@ import {
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest, checkEmailAvailability } from "../../lib/api.js";
+import { apiRequest, apiRequestCached, checkEmailAvailability, peekCachedApiResponse } from "../../lib/api.js";
 import { formatBatchStanding, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./tpo-nav.js";
 
@@ -254,11 +254,16 @@ function InitialDriveFieldsSection({
 }
 
 export function CompaniesPage() {
-  const [companies, setCompanies] = useState<CompanyRow[]>([]);
-  const [recruiters, setRecruiters] = useState<RecruiterRow[]>([]);
-  const [batches, setBatches] = useState<BatchOpt[]>([]);
-  const [drives, setDrives] = useState<DriveOpt[]>([]);
-  const [loading, setLoading] = useState(true);
+  const cachedCompanies = peekCachedApiResponse<{ data: CompanyRow[] }>("/api/v1/companies")?.data.data;
+  const cachedRecruiters = peekCachedApiResponse<{ data: RecruiterRow[] }>("/api/v1/companies/recruiters")?.data.data;
+  const cachedDrives = peekCachedApiResponse<{ data: DriveOpt[] }>("/api/v1/drives")?.data.data;
+  const cachedBatches = peekCachedApiResponse<{ data: BatchOpt[] }>("/api/v1/org/batches")?.data.data;
+
+  const [companies, setCompanies] = useState<CompanyRow[]>(() => (Array.isArray(cachedCompanies) ? cachedCompanies : []));
+  const [recruiters, setRecruiters] = useState<RecruiterRow[]>(() => (Array.isArray(cachedRecruiters) ? cachedRecruiters : []));
+  const [batches, setBatches] = useState<BatchOpt[]>(() => (Array.isArray(cachedBatches) ? cachedBatches : []));
+  const [drives, setDrives] = useState<DriveOpt[]>(() => (Array.isArray(cachedDrives) ? cachedDrives : []));
+  const [loading, setLoading] = useState(() => !cachedCompanies);
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>("");
   const [tab, setTab] = useState<"companies" | "recruiters">("companies");
   const [companyDetailTab, setCompanyDetailTab] = useState<"drives" | "hr">("drives");
@@ -296,12 +301,15 @@ export function CompaniesPage() {
   const [editCompNotes, setEditCompNotes] = useState("");
 
   const load = useCallback(() => {
-    setLoading(true);
+    const hasCached = Boolean(peekCachedApiResponse("/api/v1/companies"));
+    setLoading(!hasCached);
     Promise.all([
-      apiRequest<{ data: CompanyRow[] }>("/api/v1/companies"),
-      apiRequest<{ data: RecruiterRow[] }>("/api/v1/companies/recruiters"),
-      apiRequest<{ data: DriveOpt[] }>("/api/v1/drives"),
-      apiRequest<{ data: BatchOpt[] }>("/api/v1/org/batches").catch(() => ({ data: [] as BatchOpt[] })),
+      apiRequestCached<{ data: CompanyRow[] }>("/api/v1/companies", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: RecruiterRow[] }>("/api/v1/companies/recruiters", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: DriveOpt[] }>("/api/v1/drives", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: BatchOpt[] }>("/api/v1/org/batches", undefined, { silent: hasCached }).catch(() => ({
+        data: [] as BatchOpt[],
+      })),
     ])
       .then(([c, r, d, b]) => {
         const companyList = Array.isArray(c.data) ? c.data : [];

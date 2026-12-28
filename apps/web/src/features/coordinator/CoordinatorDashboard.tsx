@@ -19,7 +19,7 @@ import {
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest } from "../../lib/api.js";
+import { apiRequest, apiRequestCached, peekCachedApiResponse } from "../../lib/api.js";
 import { downloadCsv, formatBatchStanding, formatDateTime, formatLabel } from "../../lib/format.js";
 
 interface CoordinatorData {
@@ -126,9 +126,16 @@ interface OrgOpt {
 }
 
 export function CoordinatorDashboard() {
-  const [data, setData] = useState<CoordinatorData | null>(null);
-  const [departments, setDepartments] = useState<OrgOpt[]>([]);
-  const [batches, setBatches] = useState<OrgOpt[]>([]);
+  const cachedCoord = peekCachedApiResponse<{ data: CoordinatorData }>("/api/v1/dashboards/coordinator")?.data.data;
+  const cachedDepts = peekCachedApiResponse<{ data: OrgOpt[] }>("/api/v1/org/departments")?.data.data;
+  const cachedBatches = peekCachedApiResponse<{ data: OrgOpt[] }>("/api/v1/org/batches")?.data.data;
+  const cachedAnns = peekCachedApiResponse<{ data: AnnouncementItem[] }>("/api/v1/announcements")?.data.data;
+  const cachedTests = peekCachedApiResponse<{ data: CoordinatorMockTestItem[] }>("/api/v1/mock-tests")?.data.data;
+
+  const [data, setData] = useState<CoordinatorData | null>(() => cachedCoord ?? null);
+  const [loading, setLoading] = useState(() => !cachedCoord);
+  const [departments, setDepartments] = useState<OrgOpt[]>(() => (Array.isArray(cachedDepts) ? cachedDepts : []));
+  const [batches, setBatches] = useState<OrgOpt[]>(() => (Array.isArray(cachedBatches) ? cachedBatches : []));
   const [tab, setTab] = useState<"students" | "add" | "drives" | "engagement">("students");
   const [search, setSearch] = useState("");
   const [deptId, setDeptId] = useState("");
@@ -144,7 +151,6 @@ export function CoordinatorDashboard() {
   const studentEmailCheck = useEmailAvailability(studentEmail, tab === "add");
 
   const [editStudent, setEditStudent] = useState<{ id: string; name: string; cgpa: string; backlogs: string } | null>(null);
-  const [loading, setLoading] = useState(true);
   const [inspectDriveId, setInspectDriveId] = useState<string | null>(null);
   const [driveApplicants, setDriveApplicants] = useState<ScopedApplicant[]>([]);
   const [driveNotRegistered, setDriveNotRegistered] = useState<ScopedNotRegistered[]>([]);
@@ -152,8 +158,12 @@ export function CoordinatorDashboard() {
   const [driveFormFields, setDriveFormFields] = useState<Array<{ key: string; label: string }>>([]);
   const [driveCohortTab, setDriveCohortTab] = useState<"registered" | "not_registered" | "ineligible">("registered");
 
-  const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
-  const [mockTests, setMockTests] = useState<CoordinatorMockTestItem[]>([]);
+  const [announcements, setAnnouncements] = useState<AnnouncementItem[]>(() =>
+    Array.isArray(cachedAnns) ? cachedAnns : []
+  );
+  const [mockTests, setMockTests] = useState<CoordinatorMockTestItem[]>(() =>
+    Array.isArray(cachedTests) ? cachedTests : []
+  );
   const [annTitle, setAnnTitle] = useState("");
   const [annBody, setAnnBody] = useState("");
   const [annScopeTargetId, setAnnScopeTargetId] = useState("");
@@ -161,13 +171,14 @@ export function CoordinatorDashboard() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
-    setLoading(true);
+    const hasCached = Boolean(peekCachedApiResponse("/api/v1/dashboards/coordinator"));
+    setLoading(!hasCached);
     Promise.all([
-      apiRequest<{ data: CoordinatorData }>("/api/v1/dashboards/coordinator"),
-      apiRequest<{ data: OrgOpt[] }>("/api/v1/org/departments"),
-      apiRequest<{ data: OrgOpt[] }>("/api/v1/org/batches"),
-      apiRequest<{ data: AnnouncementItem[] }>("/api/v1/announcements"),
-      apiRequest<{ data: CoordinatorMockTestItem[] }>("/api/v1/mock-tests"),
+      apiRequestCached<{ data: CoordinatorData }>("/api/v1/dashboards/coordinator", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: OrgOpt[] }>("/api/v1/org/departments", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: OrgOpt[] }>("/api/v1/org/batches", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: AnnouncementItem[] }>("/api/v1/announcements", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: CoordinatorMockTestItem[] }>("/api/v1/mock-tests", undefined, { silent: hasCached }),
     ])
       .then(([dash, d, ba, ann, mt]) => {
         setData(dash.data);

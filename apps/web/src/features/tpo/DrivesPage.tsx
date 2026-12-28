@@ -35,7 +35,7 @@ import {
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { useEmailAvailability } from "../../hooks/useEmailAvailability.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest, checkEmailAvailability } from "../../lib/api.js";
+import { apiRequest, apiRequestCached, checkEmailAvailability, peekCachedApiResponse } from "../../lib/api.js";
 import { formatBatchStanding, formatDateTime, formatInr, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./tpo-nav.js";
 
@@ -120,14 +120,20 @@ interface SimpleOpt {
 
 export function DrivesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [drives, setDrives] = useState<DriveRow[]>([]);
-  const [companies, setCompanies] = useState<SimpleOpt[]>([]);
-  const [batches, setBatches] = useState<SimpleOpt[]>([]);
-  const [branches, setBranches] = useState<SimpleOpt[]>([]);
-  const [recruiters, setRecruiters] = useState<SimpleOpt[]>([]);
+  const cachedDrives = peekCachedApiResponse<{ data: DriveRow[] }>("/api/v1/drives")?.data.data;
+  const cachedCompanies = peekCachedApiResponse<{ data: SimpleOpt[] }>("/api/v1/companies")?.data.data;
+  const cachedBatches = peekCachedApiResponse<{ data: SimpleOpt[] }>("/api/v1/org/batches")?.data.data;
+  const cachedBranches = peekCachedApiResponse<{ data: SimpleOpt[] }>("/api/v1/org/branches")?.data.data;
+  const cachedRecruiters = peekCachedApiResponse<{ data: SimpleOpt[] }>("/api/v1/companies/recruiters")?.data.data;
+
+  const [drives, setDrives] = useState<DriveRow[]>(() => (Array.isArray(cachedDrives) ? cachedDrives : []));
+  const [companies, setCompanies] = useState<SimpleOpt[]>(() => (Array.isArray(cachedCompanies) ? cachedCompanies : []));
+  const [batches, setBatches] = useState<SimpleOpt[]>(() => (Array.isArray(cachedBatches) ? cachedBatches : []));
+  const [branches, setBranches] = useState<SimpleOpt[]>(() => (Array.isArray(cachedBranches) ? cachedBranches : []));
+  const [recruiters, setRecruiters] = useState<SimpleOpt[]>(() => (Array.isArray(cachedRecruiters) ? cachedRecruiters : []));
 
   const [tab, setTab] = useState<"list" | "create">("list");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !cachedDrives);
   const [loadingDrive, setLoadingDrive] = useState(false);
   const [driveTab, setDriveTab] = useState<"students" | "overview" | "forms-sheets" | "schedule">("students");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -219,13 +225,14 @@ export function DrivesPage() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(async () => {
+    const hasCached = Boolean(peekCachedApiResponse("/api/v1/drives"));
     try {
       const [d, c, b, br, r] = await Promise.all([
-        apiRequest<{ data: DriveRow[] }>("/api/v1/drives"),
-        apiRequest<{ data: SimpleOpt[] }>("/api/v1/companies"),
-        apiRequest<{ data: SimpleOpt[] }>("/api/v1/org/batches"),
-        apiRequest<{ data: SimpleOpt[] }>("/api/v1/org/branches"),
-        apiRequest<{ data: SimpleOpt[] }>("/api/v1/companies/recruiters"),
+        apiRequestCached<{ data: DriveRow[] }>("/api/v1/drives", undefined, { silent: hasCached }),
+        apiRequestCached<{ data: SimpleOpt[] }>("/api/v1/companies", undefined, { silent: hasCached }),
+        apiRequestCached<{ data: SimpleOpt[] }>("/api/v1/org/batches", undefined, { silent: hasCached }),
+        apiRequestCached<{ data: SimpleOpt[] }>("/api/v1/org/branches", undefined, { silent: hasCached }),
+        apiRequestCached<{ data: SimpleOpt[] }>("/api/v1/companies/recruiters", undefined, { silent: hasCached }),
       ]);
       const driveList = Array.isArray(d.data) ? d.data : [];
       const companyList = Array.isArray(c.data) ? c.data : [];

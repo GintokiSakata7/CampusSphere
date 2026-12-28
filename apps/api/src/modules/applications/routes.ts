@@ -406,69 +406,97 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
       if (!assign) return { error: "forbidden" as const };
     }
 
-    const [driveRow] = await tx
-      .select({
-        id: drives.id,
-        title: drives.title,
-        formSchema: drives.formSchema,
-        externalFormUrl: drives.externalFormUrl,
-        requiresExternalConfirmation: drives.requiresExternalConfirmation,
-      })
-      .from(drives)
-      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
-      .limit(1);
+    const isStaffViewer = actor.role === "tpo" || actor.role === "coordinator";
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-    const stages = await tx
-      .select()
-      .from(driveStages)
-      .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId)))
-      .orderBy(asc(driveStages.sequenceOrder));
+    const [
+      [driveRow],
+      stages,
+      rows,
+      formReceipts,
+      staffExtra,
+    ] = await Promise.all([
+      tx
+        .select({
+          id: drives.id,
+          title: drives.title,
+          formSchema: drives.formSchema,
+          externalFormUrl: drives.externalFormUrl,
+          requiresExternalConfirmation: drives.requiresExternalConfirmation,
+        })
+        .from(drives)
+        .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.id, driveId)))
+        .limit(1),
+      tx
+        .select()
+        .from(driveStages)
+        .where(and(eq(driveStages.tenantId, actor.tenantId!), eq(driveStages.driveId, driveId)))
+        .orderBy(asc(driveStages.sequenceOrder)),
+      tx
+        .select({
+          applicationId: applications.id,
+          status: applications.status,
+          currentStageId: applications.currentStageId,
+          resumeFileId: applications.resumeFileId,
+          appliedAt: applications.appliedAt,
+          eligibilitySnapshot: applications.eligibilitySnapshot,
+          customAnswers: applications.customAnswers,
+          externalConfirmedAt: applications.externalConfirmedAt,
+          externalConfirmationRef: applications.externalConfirmationRef,
+          studentId: studentProfiles.id,
+          rollNumber: studentProfiles.rollNumber,
+          departmentId: studentProfiles.departmentId,
+          departmentCode: departments.code,
+          departmentName: departments.name,
+          branchId: studentProfiles.branchId,
+          branchCode: branches.code,
+          batchId: studentProfiles.batchId,
+          batchLabel: batches.label,
+          classSection: studentProfiles.classSection,
+          fullName: users.fullName,
+          email: users.email,
+          phone: users.phone,
+          studentCustomAttributes: studentProfiles.customAttributes,
+          currentCgpa: studentAcademicRecords.currentCgpa,
+          activeBacklogs: studentAcademicRecords.activeBacklogs,
+        })
+        .from(applications)
+        .innerJoin(studentProfiles, eq(applications.studentId, studentProfiles.id))
+        .innerJoin(users, eq(studentProfiles.userId, users.id))
+        .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+        .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
+        .leftJoin(branches, eq(studentProfiles.branchId, branches.id))
+        .leftJoin(batches, eq(studentProfiles.batchId, batches.id))
+        .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.driveId, driveId)))
+        .orderBy(desc(applications.appliedAt)),
+      tx
+        .select({ applicationId: googleFormResponseReceipts.applicationId })
+        .from(googleFormResponseReceipts)
+        .innerJoin(driveGoogleFormLinks, eq(googleFormResponseReceipts.formLinkId, driveGoogleFormLinks.id))
+        .where(and(eq(googleFormResponseReceipts.tenantId, actor.tenantId!), eq(driveGoogleFormLinks.driveId, driveId))),
+      isStaffViewer
+        ? Promise.all([
+            tx
+              .select({ reminderPolicy: tenantSettings.reminderPolicy })
+              .from(tenantSettings)
+              .where(eq(tenantSettings.tenantId, actor.tenantId!))
+              .limit(1),
+            tx
+              .select({
+                studentId: driveNudges.studentId,
+                recipientUserId: driveNudges.recipientUserId,
+                driveId: driveNudges.driveId,
+                createdAt: driveNudges.createdAt,
+              })
+              .from(driveNudges)
+              .where(and(eq(driveNudges.tenantId, actor.tenantId!), gte(driveNudges.createdAt, since24h)))
+              .orderBy(desc(driveNudges.createdAt)),
+            evaluateDriveCohort(tx, actor.tenantId!, driveId),
+          ])
+        : Promise.resolve(null),
+    ]);
 
     const stageMap = new Map(stages.map((s) => [s.id, s]));
-
-    const rows = await tx
-      .select({
-        applicationId: applications.id,
-        status: applications.status,
-        currentStageId: applications.currentStageId,
-        resumeFileId: applications.resumeFileId,
-        appliedAt: applications.appliedAt,
-        eligibilitySnapshot: applications.eligibilitySnapshot,
-        customAnswers: applications.customAnswers,
-        externalConfirmedAt: applications.externalConfirmedAt,
-        externalConfirmationRef: applications.externalConfirmationRef,
-        studentId: studentProfiles.id,
-        rollNumber: studentProfiles.rollNumber,
-        departmentId: studentProfiles.departmentId,
-        departmentCode: departments.code,
-        departmentName: departments.name,
-        branchId: studentProfiles.branchId,
-        branchCode: branches.code,
-        batchId: studentProfiles.batchId,
-        batchLabel: batches.label,
-        classSection: studentProfiles.classSection,
-        fullName: users.fullName,
-        email: users.email,
-        phone: users.phone,
-        studentCustomAttributes: studentProfiles.customAttributes,
-        currentCgpa: studentAcademicRecords.currentCgpa,
-        activeBacklogs: studentAcademicRecords.activeBacklogs,
-      })
-      .from(applications)
-      .innerJoin(studentProfiles, eq(applications.studentId, studentProfiles.id))
-      .innerJoin(users, eq(studentProfiles.userId, users.id))
-      .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
-      .leftJoin(departments, eq(studentProfiles.departmentId, departments.id))
-      .leftJoin(branches, eq(studentProfiles.branchId, branches.id))
-      .leftJoin(batches, eq(studentProfiles.batchId, batches.id))
-      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.driveId, driveId)))
-      .orderBy(desc(applications.appliedAt));
-
-    const formReceipts = await tx
-      .select({ applicationId: googleFormResponseReceipts.applicationId })
-      .from(googleFormResponseReceipts)
-      .innerJoin(driveGoogleFormLinks, eq(googleFormResponseReceipts.formLinkId, driveGoogleFormLinks.id))
-      .where(and(eq(googleFormResponseReceipts.tenantId, actor.tenantId!), eq(driveGoogleFormLinks.driveId, driveId)));
     const formImportedAppIds = new Set(
       formReceipts.map((fr) => fr.applicationId).filter((id): id is string => Boolean(id))
     );
@@ -520,26 +548,10 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
       unmetReasons: string[];
     }> = [];
 
-    if (actor.role === "tpo" || actor.role === "coordinator") {
-      const [settingsRow] = await tx
-        .select({ reminderPolicy: tenantSettings.reminderPolicy })
-        .from(tenantSettings)
-        .where(eq(tenantSettings.tenantId, actor.tenantId!))
-        .limit(1);
+    if (staffExtra) {
+      const [[settingsRow], driveNudgeRows, evaluated] = staffExtra;
       const remPolicy = (settingsRow?.reminderPolicy ?? {}) as { max_daily_nudges_per_user?: unknown };
       nudgeDailyCap = Math.min(10, Math.max(1, Number(remPolicy.max_daily_nudges_per_user ?? 3) || 3));
-
-      const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
-      const driveNudgeRows = await tx
-        .select({
-          studentId: driveNudges.studentId,
-          recipientUserId: driveNudges.recipientUserId,
-          driveId: driveNudges.driveId,
-          createdAt: driveNudges.createdAt,
-        })
-        .from(driveNudges)
-        .where(and(eq(driveNudges.tenantId, actor.tenantId!), gte(driveNudges.createdAt, since24h)))
-        .orderBy(desc(driveNudges.createdAt));
 
       const count24hByUser = new Map<string, number>();
       const lastNudgedForDriveByStudent = new Map<string, string>();
@@ -550,7 +562,6 @@ applicationsRouter.get("/drives/:driveId", async (c) => {
         }
       }
 
-      const evaluated = await evaluateDriveCohort(tx, actor.tenantId!, driveId);
       const cohort =
         actor.role === "coordinator" ? evaluated.filter((s) => isStudentInCoordinatorScopes(s, scopes)) : evaluated;
       const appliedIds = new Set(rows.filter((a) => a.status !== "withdrawn").map((a) => a.studentId));

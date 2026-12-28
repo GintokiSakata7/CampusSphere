@@ -27,7 +27,7 @@ import {
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest } from "../../lib/api.js";
+import { apiRequest, apiRequestCached, peekCachedApiResponse } from "../../lib/api.js";
 import { downloadCsv, formatDateTime, formatLabel, parseCsvRecords } from "../../lib/format.js";
 import { TPO_NAV } from "./tpo-nav.js";
 
@@ -94,12 +94,16 @@ function looksLikeGoogleId(value: string | null): boolean {
 
 export function IntegrationsPage() {
   const [params] = useSearchParams();
+  const cachedStatus = peekCachedApiResponse<{ data: GoogleStatusData }>("/api/v1/integrations/google/status")?.data.data;
+  const cachedDrives = peekCachedApiResponse<{ data: DriveOption[] }>("/api/v1/drives")?.data.data;
+  const initialDrives = Array.isArray(cachedDrives) ? cachedDrives : [];
+
   const [tab, setTab] = useState<"hub" | "activity" | "utility-combine">("hub");
   const [activityFilter, setActivityFilter] = useState<string>("all");
-  const [statusData, setStatusData] = useState<GoogleStatusData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [drives, setDrives] = useState<DriveOption[]>([]);
-  const [jumpDriveId, setJumpDriveId] = useState("");
+  const [statusData, setStatusData] = useState<GoogleStatusData | null>(() => cachedStatus ?? null);
+  const [loading, setLoading] = useState(() => !cachedStatus);
+  const [drives, setDrives] = useState<DriveOption[]>(() => initialDrives);
+  const [jumpDriveId, setJumpDriveId] = useState(() => initialDrives[0]?.id ?? "");
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   // Standalone 2-sheet ad-hoc merge state
@@ -120,10 +124,11 @@ export function IntegrationsPage() {
   const [combineResult, setCombineResult] = useState<CombineResult | null>(null);
 
   const load = useCallback(() => {
-    setLoading(true);
+    const hasCached = Boolean(peekCachedApiResponse("/api/v1/integrations/google/status"));
+    setLoading(!hasCached);
     Promise.all([
-      apiRequest<{ data: GoogleStatusData }>("/api/v1/integrations/google/status"),
-      apiRequest<{ data: DriveOption[] }>("/api/v1/drives"),
+      apiRequestCached<{ data: GoogleStatusData }>("/api/v1/integrations/google/status", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: DriveOption[] }>("/api/v1/drives", undefined, { silent: hasCached }),
     ])
       .then(([st, dr]) => {
         const driveList = Array.isArray(dr?.data) ? dr.data : [];

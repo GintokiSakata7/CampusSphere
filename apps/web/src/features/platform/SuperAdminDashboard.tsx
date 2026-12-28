@@ -17,7 +17,7 @@ import {
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest } from "../../lib/api.js";
+import { apiRequest, apiRequestCached, peekCachedApiResponse } from "../../lib/api.js";
 import { formatDateTime, formatLabel } from "../../lib/format.js";
 
 interface CollegeRequestRow {
@@ -73,21 +73,24 @@ interface OperationsData {
 }
 
 export function SuperAdminDashboard() {
-  const [overview, setOverview] = useState<OverviewResponse["data"] | null>(null);
-  const [operations, setOperations] = useState<OperationsData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cachedOverview = peekCachedApiResponse<OverviewResponse>("/api/v1/platform/overview")?.data.data;
+  const cachedOps = peekCachedApiResponse<{ data: OperationsData }>("/api/v1/platform/operations")?.data.data;
+  const [overview, setOverview] = useState<OverviewResponse["data"] | null>(() => cachedOverview ?? null);
+  const [operations, setOperations] = useState<OperationsData | null>(() => cachedOps ?? null);
+  const [loading, setLoading] = useState(() => !cachedOverview);
   const [tab, setTab] = useState<"requests" | "tenants" | "operations" | "audit">("requests");
   const [rejectTarget, setRejectTarget] = useState<{ id: string; name: string } | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
-    setLoading(true);
-    apiRequest<OverviewResponse>("/api/v1/platform/overview")
+    const hasCached = Boolean(peekCachedApiResponse("/api/v1/platform/overview"));
+    setLoading(!hasCached);
+    apiRequestCached<OverviewResponse>("/api/v1/platform/overview", undefined, { silent: hasCached })
       .then((res) => setOverview(res.data))
       .catch((err) => showError(err, "Failed to load platform overview."))
       .finally(() => setLoading(false));
-    apiRequest<{ data: OperationsData }>("/api/v1/platform/operations")
+    apiRequestCached<{ data: OperationsData }>("/api/v1/platform/operations", undefined, { silent: true })
       .then((res) => setOperations(res.data))
       .catch(() => undefined);
   }, [showError]);

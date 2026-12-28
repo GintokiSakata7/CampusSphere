@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../app/AuthContext.js";
 import { BrandLogo, BrandWordmark } from "../components/ui/primitives.js";
+import { prefetchRouteAndData } from "../lib/route-prefetch.js";
 
 export interface NavItem {
   label: string;
@@ -82,6 +83,8 @@ export function WorkspaceLayout({
             )}
             <Link
               to={item.to}
+              onMouseEnter={() => prefetchRouteAndData(item.to)}
+              onFocus={() => prefetchRouteAndData(item.to)}
               onClick={() => setMobileOpen(false)}
               className={`flex items-center gap-2.5 px-3 py-2 md:py-1.5 rounded-lg md:rounded-md text-sm font-medium transition ${
                 active

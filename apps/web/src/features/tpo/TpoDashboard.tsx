@@ -22,7 +22,7 @@ import {
   PageHeader,
 } from "../../components/ui/primitives.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest, downloadAuthenticatedBinary } from "../../lib/api.js";
+import { apiRequestCached, downloadAuthenticatedBinary, peekCachedApiResponse } from "../../lib/api.js";
 import { downloadCsv, formatDateTime, formatLabel } from "../../lib/format.js";
 import { TPO_NAV } from "./tpo-nav.js";
 
@@ -74,15 +74,24 @@ function formatAuditSummary(action: string): string {
 }
 
 export function TpoDashboard() {
-  const [data, setData] = useState<TpoDashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const cachedDash = peekCachedApiResponse<{ data: TpoDashboardData }>("/api/v1/dashboards/tpo");
+  const [data, setData] = useState<TpoDashboardData | null>(() => cachedDash?.data.data ?? null);
+  const [loading, setLoading] = useState(() => !cachedDash);
   const [error, setError] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [showAllActivity, setShowAllActivity] = useState(false);
 
   useEffect(() => {
-    setLoading(true);
-    apiRequest<{ data: TpoDashboardData }>("/api/v1/dashboards/tpo")
+    const cached = peekCachedApiResponse<{ data: TpoDashboardData }>("/api/v1/dashboards/tpo");
+    if (cached && !cached.isStale) {
+      setData(cached.data.data);
+      setLoading(false);
+      return;
+    }
+    setLoading(!cached);
+    apiRequestCached<{ data: TpoDashboardData }>("/api/v1/dashboards/tpo", undefined, {
+      silent: Boolean(cached),
+    })
       .then((res) => setData(res.data))
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load dashboard."))
       .finally(() => setLoading(false));

@@ -44,87 +44,78 @@ dashboardsRouter.get("/tpo", requirePermission("students:read_all"), async (c) =
   const db = c.get("db");
 
   const data = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1);
-    const [studentCount] = await tx
-      .select({ value: count() })
-      .from(studentProfiles)
-      .where(eq(studentProfiles.tenantId, actor.tenantId!));
-    const [deptCount] = await tx
-      .select({ value: count() })
-      .from(departments)
-      .where(eq(departments.tenantId, actor.tenantId!));
-    const [branchCount] = await tx
-      .select({ value: count() })
-      .from(branches)
-      .where(eq(branches.tenantId, actor.tenantId!));
-    const [batchCount] = await tx
-      .select({ value: count() })
-      .from(batches)
-      .where(eq(batches.tenantId, actor.tenantId!));
-    const [staffCount] = await tx
-      .select({ value: count() })
-      .from(tenantMemberships)
-      .where(
-        and(
-          eq(tenantMemberships.tenantId, actor.tenantId!),
-          inArray(tenantMemberships.role, ["tpo", "coordinator"])
-        )
-      );
-    const [pendingInvites] = await tx
-      .select({ value: count() })
-      .from(invitations)
-      .where(
-        and(
-          eq(invitations.tenantId, actor.tenantId!),
-          inArray(invitations.role, ["tpo", "coordinator", "student", "recruiter"]),
-          isNull(invitations.acceptedAt)
-        )
-      );
-    const [companyCount] = await tx
-      .select({ value: count() })
-      .from(companies)
-      .where(eq(companies.tenantId, actor.tenantId!));
-    const [driveCount] = await tx
-      .select({ value: count() })
-      .from(drives)
-      .where(eq(drives.tenantId, actor.tenantId!));
-    const [acadYearCount] = await tx
-      .select({ value: count() })
-      .from(academicYears)
-      .where(eq(academicYears.tenantId, actor.tenantId!));
-    const [offersAccepted] = await tx
-      .select({ value: count() })
-      .from(offers)
-      .where(and(eq(offers.tenantId, actor.tenantId!), eq(offers.status, "accepted")));
-    const [offersTotal] = await tx
-      .select({ value: count() })
-      .from(offers)
-      .where(eq(offers.tenantId, actor.tenantId!));
-    const [applicationsTotal] = await tx
-      .select({ value: count() })
-      .from(applications)
-      .where(eq(applications.tenantId, actor.tenantId!));
-    const [openDrives] = await tx
-      .select({ value: count() })
-      .from(drives)
-      .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.status, "registration_open")));
-    const [placedStudents] = await tx
-      .select({ value: count() })
-      .from(studentProfiles)
-      .where(and(eq(studentProfiles.tenantId, actor.tenantId!), ne(studentProfiles.placementStatus, "unplaced")));
-
-    const recentAudit = await tx
-      .select({
-        id: auditLogs.id,
-        action: auditLogs.action,
-        actorRole: auditLogs.actorRole,
-        resourceType: auditLogs.resourceType,
-        createdAt: auditLogs.createdAt,
-      })
-      .from(auditLogs)
-      .where(eq(auditLogs.tenantId, actor.tenantId!))
-      .orderBy(desc(auditLogs.createdAt))
-      .limit(8);
+    const [
+      [tenant],
+      [studentCount],
+      [deptCount],
+      [branchCount],
+      [batchCount],
+      [staffCount],
+      [pendingInvites],
+      [companyCount],
+      [driveCount],
+      [acadYearCount],
+      [offersAccepted],
+      [offersTotal],
+      [applicationsTotal],
+      [openDrives],
+      [placedStudents],
+      recentAudit,
+    ] = await Promise.all([
+      tx.select().from(tenants).where(eq(tenants.id, actor.tenantId!)).limit(1),
+      tx.select({ value: count() }).from(studentProfiles).where(eq(studentProfiles.tenantId, actor.tenantId!)),
+      tx.select({ value: count() }).from(departments).where(eq(departments.tenantId, actor.tenantId!)),
+      tx.select({ value: count() }).from(branches).where(eq(branches.tenantId, actor.tenantId!)),
+      tx.select({ value: count() }).from(batches).where(eq(batches.tenantId, actor.tenantId!)),
+      tx
+        .select({ value: count() })
+        .from(tenantMemberships)
+        .where(
+          and(
+            eq(tenantMemberships.tenantId, actor.tenantId!),
+            inArray(tenantMemberships.role, ["tpo", "coordinator"])
+          )
+        ),
+      tx
+        .select({ value: count() })
+        .from(invitations)
+        .where(
+          and(
+            eq(invitations.tenantId, actor.tenantId!),
+            inArray(invitations.role, ["tpo", "coordinator", "student", "recruiter"]),
+            isNull(invitations.acceptedAt)
+          )
+        ),
+      tx.select({ value: count() }).from(companies).where(eq(companies.tenantId, actor.tenantId!)),
+      tx.select({ value: count() }).from(drives).where(eq(drives.tenantId, actor.tenantId!)),
+      tx.select({ value: count() }).from(academicYears).where(eq(academicYears.tenantId, actor.tenantId!)),
+      tx
+        .select({ value: count() })
+        .from(offers)
+        .where(and(eq(offers.tenantId, actor.tenantId!), eq(offers.status, "accepted"))),
+      tx.select({ value: count() }).from(offers).where(eq(offers.tenantId, actor.tenantId!)),
+      tx.select({ value: count() }).from(applications).where(eq(applications.tenantId, actor.tenantId!)),
+      tx
+        .select({ value: count() })
+        .from(drives)
+        .where(and(eq(drives.tenantId, actor.tenantId!), eq(drives.status, "registration_open"))),
+      tx
+        .select({ value: count() })
+        .from(studentProfiles)
+        .where(and(eq(studentProfiles.tenantId, actor.tenantId!), ne(studentProfiles.placementStatus, "unplaced"))),
+      tx
+        .select({
+          id: auditLogs.id,
+          action: auditLogs.action,
+          actorRole: auditLogs.actorRole,
+          resourceType: auditLogs.resourceType,
+          createdAt: auditLogs.createdAt,
+        })
+        .from(auditLogs)
+        .where(eq(auditLogs.tenantId, actor.tenantId!))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(8),
+    ]);
 
     return {
       tenant,
@@ -277,44 +268,45 @@ dashboardsRouter.get("/coordinator", requirePermission("students:read_scoped"), 
   const scopes = c.get("coordinatorScopes") ?? [];
 
   const data = await withTenantTx(db, actor.tenantId!, async (tx) => {
-    const rows = await tx
-      .select({
-        id: studentProfiles.id,
-        rollNumber: studentProfiles.rollNumber,
-        departmentId: studentProfiles.departmentId,
-        branchId: studentProfiles.branchId,
-        batchId: studentProfiles.batchId,
-        classSection: studentProfiles.classSection,
-        placementStatus: studentProfiles.placementStatus,
-        profileCompletenessPct: studentProfiles.profileCompletenessPct,
-        primaryResumeFileId: studentProfiles.primaryResumeFileId,
-        fullName: users.fullName,
-        email: users.email,
-        currentCgpa: studentAcademicRecords.currentCgpa,
-        activeBacklogs: studentAcademicRecords.activeBacklogs,
-      })
-      .from(studentProfiles)
-      .innerJoin(users, eq(studentProfiles.userId, users.id))
-      .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
-      .where(eq(studentProfiles.tenantId, actor.tenantId!));
+    const [rows, openDrives] = await Promise.all([
+      tx
+        .select({
+          id: studentProfiles.id,
+          rollNumber: studentProfiles.rollNumber,
+          departmentId: studentProfiles.departmentId,
+          branchId: studentProfiles.branchId,
+          batchId: studentProfiles.batchId,
+          classSection: studentProfiles.classSection,
+          placementStatus: studentProfiles.placementStatus,
+          profileCompletenessPct: studentProfiles.profileCompletenessPct,
+          primaryResumeFileId: studentProfiles.primaryResumeFileId,
+          fullName: users.fullName,
+          email: users.email,
+          currentCgpa: studentAcademicRecords.currentCgpa,
+          activeBacklogs: studentAcademicRecords.activeBacklogs,
+        })
+        .from(studentProfiles)
+        .innerJoin(users, eq(studentProfiles.userId, users.id))
+        .leftJoin(studentAcademicRecords, eq(studentProfiles.id, studentAcademicRecords.studentId))
+        .where(eq(studentProfiles.tenantId, actor.tenantId!)),
+      tx
+        .select({
+          id: drives.id,
+          title: drives.title,
+          status: drives.status,
+          registrationEndAt: drives.registrationEndAt,
+          companyName: companies.name,
+        })
+        .from(drives)
+        .innerJoin(companies, eq(drives.companyId, companies.id))
+        .where(and(eq(drives.tenantId, actor.tenantId!), inArray(drives.status, ["published", "registration_open"])))
+        .orderBy(drives.registrationEndAt)
+        .limit(10),
+    ]);
 
     const scopedStudents = rows.filter((r) => isStudentInCoordinatorScopes(r, scopes));
     const missingResume = scopedStudents.filter((s) => !s.primaryResumeFileId).length;
     const placedCount = scopedStudents.filter((s) => s.placementStatus !== "unplaced").length;
-
-    const openDrives = await tx
-      .select({
-        id: drives.id,
-        title: drives.title,
-        status: drives.status,
-        registrationEndAt: drives.registrationEndAt,
-        companyName: companies.name,
-      })
-      .from(drives)
-      .innerJoin(companies, eq(drives.companyId, companies.id))
-      .where(and(eq(drives.tenantId, actor.tenantId!), inArray(drives.status, ["published", "registration_open"])))
-      .orderBy(drives.registrationEndAt)
-      .limit(10);
 
     return {
       scopes,
@@ -368,91 +360,154 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       };
     }
 
-    const activeDrives = await tx
-      .select({
-        drive: drives,
-        companyName: companies.name,
-        companySector: companies.sector,
-        companyTier: companies.tier,
-        companyWebsite: companies.website,
-        rules: driveEligibilityRules,
-      })
-      .from(drives)
-      .innerJoin(companies, eq(drives.companyId, companies.id))
-      .leftJoin(driveEligibilityRules, eq(drives.id, driveEligibilityRules.driveId))
-      .where(
-        and(
-          eq(drives.tenantId, actor.tenantId!),
-          inArray(drives.status, ["published", "registration_open", "in_progress", "completed"])
+    const since7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const [
+      activeDrives,
+      myOverrides,
+      myApps,
+      stages,
+      myOffers,
+      formLinks,
+      tenantDepartments,
+      tenantBatches,
+      recentNudges,
+    ] = await Promise.all([
+      tx
+        .select({
+          drive: drives,
+          companyName: companies.name,
+          companySector: companies.sector,
+          companyTier: companies.tier,
+          companyWebsite: companies.website,
+          rules: driveEligibilityRules,
+        })
+        .from(drives)
+        .innerJoin(companies, eq(drives.companyId, companies.id))
+        .leftJoin(driveEligibilityRules, eq(drives.id, driveEligibilityRules.driveId))
+        .where(
+          and(
+            eq(drives.tenantId, actor.tenantId!),
+            inArray(drives.status, ["published", "registration_open", "in_progress", "completed"])
+          )
         )
-      )
-      .orderBy(desc(drives.createdAt));
+        .orderBy(desc(drives.createdAt)),
+      tx
+        .select()
+        .from(eligibilityOverrides)
+        .where(and(eq(eligibilityOverrides.tenantId, actor.tenantId!), eq(eligibilityOverrides.studentId, profile.student.id))),
+      tx
+        .select()
+        .from(applications)
+        .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.studentId, profile.student.id))),
+      tx
+        .select()
+        .from(driveStages)
+        .where(eq(driveStages.tenantId, actor.tenantId!))
+        .orderBy(asc(driveStages.sequenceOrder)),
+      tx
+        .select({
+          offer: offers,
+          companyName: companies.name,
+          driveTitle: drives.title,
+        })
+        .from(offers)
+        .innerJoin(companies, eq(offers.companyId, companies.id))
+        .innerJoin(drives, eq(offers.driveId, drives.id))
+        .where(and(eq(offers.tenantId, actor.tenantId!), eq(offers.studentId, profile.student.id)))
+        .orderBy(desc(offers.createdAt)),
+      tx
+        .select({
+          driveId: driveGoogleFormLinks.driveId,
+          responderUri: driveGoogleFormLinks.responderUri,
+        })
+        .from(driveGoogleFormLinks)
+        .where(and(eq(driveGoogleFormLinks.tenantId, actor.tenantId!), eq(driveGoogleFormLinks.syncStatus, "active")))
+        .orderBy(desc(driveGoogleFormLinks.updatedAt)),
+      tx
+        .select({ id: departments.id, code: departments.code, name: departments.name })
+        .from(departments)
+        .where(eq(departments.tenantId, actor.tenantId!))
+        .orderBy(asc(departments.code)),
+      tx
+        .select({ id: batches.id, label: batches.label, graduationYear: batches.graduationYear })
+        .from(batches)
+        .where(eq(batches.tenantId, actor.tenantId!))
+        .orderBy(desc(batches.graduationYear)),
+      tx
+        .select({
+          id: driveNudges.id,
+          driveId: driveNudges.driveId,
+          nudgeKind: driveNudges.nudgeKind,
+          customMessage: driveNudges.customMessage,
+          createdAt: driveNudges.createdAt,
+          driveTitle: drives.title,
+          companyName: companies.name,
+          registrationEndAt: drives.registrationEndAt,
+        })
+        .from(driveNudges)
+        .innerJoin(drives, eq(driveNudges.driveId, drives.id))
+        .innerJoin(companies, eq(drives.companyId, companies.id))
+        .where(
+          and(
+            eq(driveNudges.tenantId, actor.tenantId!),
+            eq(driveNudges.studentId, profile.student.id),
+            eq(drives.status, "registration_open"),
+            gte(driveNudges.createdAt, since7d)
+          )
+        )
+        .orderBy(desc(driveNudges.createdAt))
+        .limit(15),
+    ]);
 
-    const myOverrides = await tx
-      .select()
-      .from(eligibilityOverrides)
-      .where(and(eq(eligibilityOverrides.tenantId, actor.tenantId!), eq(eligibilityOverrides.studentId, profile.student.id)));
     const overrideMap = new Map(myOverrides.map((o) => [o.driveId, o]));
-
-    const myApps = await tx
-      .select()
-      .from(applications)
-      .where(and(eq(applications.tenantId, actor.tenantId!), eq(applications.studentId, profile.student.id)));
     const appByDrive = new Map(myApps.map((a) => [a.driveId, a]));
 
-    const stageHistoryRows =
+    const [stageHistoryRows, mySchedules] =
       myApps.length > 0
-        ? await tx
-            .select({
-              id: applicationStageHistory.id,
-              applicationId: applicationStageHistory.applicationId,
-              stageName: driveStages.stageName,
-              outcome: applicationStageHistory.outcome,
-              remarks: applicationStageHistory.remarks,
-              createdAt: applicationStageHistory.createdAt,
-            })
-            .from(applicationStageHistory)
-            .innerJoin(driveStages, eq(applicationStageHistory.driveStageId, driveStages.id))
-            .where(
-              and(
-                eq(applicationStageHistory.tenantId, actor.tenantId!),
-                inArray(
-                  applicationStageHistory.applicationId,
-                  myApps.map((a) => a.id)
+        ? await Promise.all([
+            tx
+              .select({
+                id: applicationStageHistory.id,
+                applicationId: applicationStageHistory.applicationId,
+                stageName: driveStages.stageName,
+                outcome: applicationStageHistory.outcome,
+                remarks: applicationStageHistory.remarks,
+                createdAt: applicationStageHistory.createdAt,
+              })
+              .from(applicationStageHistory)
+              .innerJoin(driveStages, eq(applicationStageHistory.driveStageId, driveStages.id))
+              .where(
+                and(
+                  eq(applicationStageHistory.tenantId, actor.tenantId!),
+                  inArray(
+                    applicationStageHistory.applicationId,
+                    myApps.map((a) => a.id)
+                  )
                 )
               )
-            )
-            .orderBy(desc(applicationStageHistory.createdAt))
-        : [];
-
-    const mySchedules =
-      myApps.length > 0
-        ? await tx
-            .select({
-              schedule: driveSchedules,
-              driveTitle: drives.title,
-              companyName: companies.name,
-            })
-            .from(driveSchedules)
-            .innerJoin(drives, eq(driveSchedules.driveId, drives.id))
-            .innerJoin(companies, eq(drives.companyId, companies.id))
-            .where(
-              and(
-                eq(driveSchedules.tenantId, actor.tenantId!),
-                inArray(
-                  driveSchedules.applicationId,
-                  myApps.map((a) => a.id)
+              .orderBy(desc(applicationStageHistory.createdAt)),
+            tx
+              .select({
+                schedule: driveSchedules,
+                driveTitle: drives.title,
+                companyName: companies.name,
+              })
+              .from(driveSchedules)
+              .innerJoin(drives, eq(driveSchedules.driveId, drives.id))
+              .innerJoin(companies, eq(drives.companyId, companies.id))
+              .where(
+                and(
+                  eq(driveSchedules.tenantId, actor.tenantId!),
+                  inArray(
+                    driveSchedules.applicationId,
+                    myApps.map((a) => a.id)
+                  )
                 )
               )
-            )
-            .orderBy(asc(driveSchedules.scheduledStart))
-        : [];
+              .orderBy(asc(driveSchedules.scheduledStart)),
+          ])
+        : [[], []];
 
-    const stages = await tx
-      .select()
-      .from(driveStages)
-      .where(eq(driveStages.tenantId, actor.tenantId!))
-      .orderBy(asc(driveStages.sequenceOrder));
     const stageMap = new Map(stages.map((s) => [s.id, s]));
     const stagesByDrive = new Map<string, Array<{ id: string; stage_name: string; sequence_order: number }>>();
     for (const s of stages) {
@@ -461,26 +516,6 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
       stagesByDrive.set(s.driveId, list);
     }
 
-    const myOffers = await tx
-      .select({
-        offer: offers,
-        companyName: companies.name,
-        driveTitle: drives.title,
-      })
-      .from(offers)
-      .innerJoin(companies, eq(offers.companyId, companies.id))
-      .innerJoin(drives, eq(offers.driveId, drives.id))
-      .where(and(eq(offers.tenantId, actor.tenantId!), eq(offers.studentId, profile.student.id)))
-      .orderBy(desc(offers.createdAt));
-
-    const formLinks = await tx
-      .select({
-        driveId: driveGoogleFormLinks.driveId,
-        responderUri: driveGoogleFormLinks.responderUri,
-      })
-      .from(driveGoogleFormLinks)
-      .where(and(eq(driveGoogleFormLinks.tenantId, actor.tenantId!), eq(driveGoogleFormLinks.syncStatus, "active")))
-      .orderBy(desc(driveGoogleFormLinks.updatedAt));
     const formUrlMap = new Map<string, string>();
     for (const fl of formLinks) {
       if (fl.responderUri && !formUrlMap.has(fl.driveId)) {
@@ -588,43 +623,6 @@ dashboardsRouter.get("/student", requirePermission("students:passport_own"), asy
     const computedCompletenessPct = Math.round(
       (completenessCheckpoints.filter(Boolean).length / completenessCheckpoints.length) * 100
     );
-
-    const tenantDepartments = await tx
-      .select({ id: departments.id, code: departments.code, name: departments.name })
-      .from(departments)
-      .where(eq(departments.tenantId, actor.tenantId!))
-      .orderBy(asc(departments.code));
-    const tenantBatches = await tx
-      .select({ id: batches.id, label: batches.label, graduationYear: batches.graduationYear })
-      .from(batches)
-      .where(eq(batches.tenantId, actor.tenantId!))
-      .orderBy(desc(batches.graduationYear));
-
-    const since7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    const recentNudges = await tx
-      .select({
-        id: driveNudges.id,
-        driveId: driveNudges.driveId,
-        nudgeKind: driveNudges.nudgeKind,
-        customMessage: driveNudges.customMessage,
-        createdAt: driveNudges.createdAt,
-        driveTitle: drives.title,
-        companyName: companies.name,
-        registrationEndAt: drives.registrationEndAt,
-      })
-      .from(driveNudges)
-      .innerJoin(drives, eq(driveNudges.driveId, drives.id))
-      .innerJoin(companies, eq(drives.companyId, companies.id))
-      .where(
-        and(
-          eq(driveNudges.tenantId, actor.tenantId!),
-          eq(driveNudges.studentId, profile.student.id),
-          eq(drives.status, "registration_open"),
-          gte(driveNudges.createdAt, since7d)
-        )
-      )
-      .orderBy(desc(driveNudges.createdAt))
-      .limit(15);
 
     const appliedDriveIds = new Set(myApps.filter((a) => a.status !== "withdrawn").map((a) => a.driveId));
     const pendingNudges: Array<{

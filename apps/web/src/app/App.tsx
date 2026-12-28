@@ -1,5 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { DataLoadingView } from "../components/ui/primitives.js";
 import { AuthProvider, getHomeRouteForRole, useAuth } from "./AuthContext.js";
 import { ProtectedRoute } from "./ProtectedRoute.js";
 import { ActivateInvitePage } from "../features/auth/ActivateInvitePage.js";
@@ -7,23 +9,60 @@ import { LoginPage } from "../features/auth/LoginPage.js";
 import { PlatformLoginPage } from "../features/auth/PlatformLoginPage.js";
 import { RecruiterLoginPage } from "../features/auth/RecruiterLoginPage.js";
 import { RegisterCollegePage } from "../features/auth/RegisterCollegePage.js";
-import { CoordinatorDashboard } from "../features/coordinator/CoordinatorDashboard.js";
 import { PrivacyPolicyPage } from "../features/legal/PrivacyPolicyPage.js";
 import { TermsOfServicePage } from "../features/legal/TermsOfServicePage.js";
-import { SuperAdminDashboard } from "../features/platform/SuperAdminDashboard.js";
-import { RecruiterDashboard } from "../features/recruiter/RecruiterDashboard.js";
-import { DriveRegistrationPage } from "../features/student/DriveRegistrationPage.js";
-import { StudentDashboard } from "../features/student/StudentDashboard.js";
-import { CompaniesPage } from "../features/tpo/CompaniesPage.js";
-import { DrivesPage } from "../features/tpo/DrivesPage.js";
-import { IntegrationsPage } from "../features/tpo/IntegrationsPage.js";
-import { OrgSetupPage } from "../features/tpo/OrgSetupPage.js";
-import { StaffPage } from "../features/tpo/StaffPage.js";
-import { StudentsPage } from "../features/tpo/StudentsPage.js";
-import { TpoDashboard } from "../features/tpo/TpoDashboard.js";
-import { TpoEngagementPage } from "../features/tpo/TpoEngagementPage.js";
+import { workspaceRouteLoaders } from "../lib/route-prefetch.js";
 
-const queryClient = new QueryClient();
+const CoordinatorDashboard = lazy(() =>
+  workspaceRouteLoaders["/coordinator"]().then((m) => ({ default: m.CoordinatorDashboard }))
+);
+const SuperAdminDashboard = lazy(() =>
+  workspaceRouteLoaders["/platform"]().then((m) => ({ default: m.SuperAdminDashboard }))
+);
+const RecruiterDashboard = lazy(() =>
+  workspaceRouteLoaders["/recruiter"]().then((m) => ({ default: m.RecruiterDashboard }))
+);
+const DriveRegistrationPage = lazy(() =>
+  workspaceRouteLoaders["/apply"]().then((m) => ({ default: m.DriveRegistrationPage }))
+);
+const StudentDashboard = lazy(() =>
+  workspaceRouteLoaders["/student"]().then((m) => ({ default: m.StudentDashboard }))
+);
+const CompaniesPage = lazy(() =>
+  workspaceRouteLoaders["/tpo/companies"]().then((m) => ({ default: m.CompaniesPage }))
+);
+const DrivesPage = lazy(() =>
+  workspaceRouteLoaders["/tpo/drives"]().then((m) => ({ default: m.DrivesPage }))
+);
+const IntegrationsPage = lazy(() =>
+  workspaceRouteLoaders["/tpo/integrations"]().then((m) => ({ default: m.IntegrationsPage }))
+);
+const OrgSetupPage = lazy(() =>
+  workspaceRouteLoaders["/tpo/organization"]().then((m) => ({ default: m.OrgSetupPage }))
+);
+const StaffPage = lazy(() =>
+  workspaceRouteLoaders["/tpo/staff"]().then((m) => ({ default: m.StaffPage }))
+);
+const StudentsPage = lazy(() =>
+  workspaceRouteLoaders["/tpo/students"]().then((m) => ({ default: m.StudentsPage }))
+);
+const TpoDashboard = lazy(() =>
+  workspaceRouteLoaders["/tpo"]().then((m) => ({ default: m.TpoDashboard }))
+);
+const TpoEngagementPage = lazy(() =>
+  workspaceRouteLoaders["/tpo/engagement"]().then((m) => ({ default: m.TpoEngagementPage }))
+);
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 25_000,
+      gcTime: 5 * 60_000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
 
 function RootRedirect() {
   const { session } = useAuth();
@@ -35,7 +74,14 @@ function RootRedirect() {
 
 export function AppRoutes() {
   return (
-    <Routes>
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-slate-50">
+          <DataLoadingView label="Loading workspace..." />
+        </div>
+      }
+    >
+      <Routes>
       {/* Public / College Login (Student & Staff tabs only) */}
       <Route path="/" element={<RootRedirect />} />
       <Route path="/login" element={<LoginPage />} />
@@ -151,6 +197,7 @@ export function AppRoutes() {
 
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
   );
 }
 

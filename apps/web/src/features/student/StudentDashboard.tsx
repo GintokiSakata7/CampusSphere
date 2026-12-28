@@ -22,7 +22,7 @@ import {
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
-import { apiRequest } from "../../lib/api.js";
+import { apiRequest, apiRequestCached, peekCachedApiResponse } from "../../lib/api.js";
 import { formatBatchStanding, formatCtcRange, formatDate, formatDateTime, formatInr, formatLabel } from "../../lib/format.js";
 import { validateNewPassword, validateOtpCode } from "../../lib/password.js";
 import { openStudentAsset, uploadStudentAsset } from "../../lib/student-files.js";
@@ -274,10 +274,16 @@ export function StudentDashboard() {
   const returnTo = searchParams.get("returnTo");
   const tab = resolveStudentSection(location.pathname);
 
-  const [data, setData] = useState<StudentDashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [announcements, setAnnouncements] = useState<StudentAnnouncement[]>([]);
-  const [mockTests, setMockTests] = useState<StudentMockTest[]>([]);
+  const cachedDash = peekCachedApiResponse<{ data: StudentDashboardData }>("/api/v1/dashboards/student")?.data.data;
+  const cachedAnns = peekCachedApiResponse<{ data: StudentAnnouncement[] }>("/api/v1/announcements")?.data.data;
+  const cachedTests = peekCachedApiResponse<{ data: StudentMockTest[] }>("/api/v1/mock-tests")?.data.data;
+
+  const [data, setData] = useState<StudentDashboardData | null>(() => cachedDash ?? null);
+  const [loading, setLoading] = useState(() => !cachedDash);
+  const [announcements, setAnnouncements] = useState<StudentAnnouncement[]>(() =>
+    Array.isArray(cachedAnns) ? cachedAnns : []
+  );
+  const [mockTests, setMockTests] = useState<StudentMockTest[]>(() => (Array.isArray(cachedTests) ? cachedTests : []));
   const [radarFilter, setRadarFilter] = useState<"all" | "eligible" | "open" | "applied">("all");
   const [radarSearch, setRadarSearch] = useState("");
   const [expandedDriveId, setExpandedDriveId] = useState<string | null>(null);
@@ -295,21 +301,21 @@ export function StudentDashboard() {
   const [declineReason, setDeclineReason] = useState("");
 
   // Student self-profile completion fields
-  const [profName, setProfName] = useState("");
-  const [profRoll, setProfRoll] = useState("");
-  const [profPhone, setProfPhone] = useState("");
+  const [profName, setProfName] = useState(() => cachedDash?.profile?.full_name ?? "");
+  const [profRoll, setProfRoll] = useState(() => cachedDash?.profile?.roll_number ?? "");
+  const [profPhone, setProfPhone] = useState(() => cachedDash?.profile?.phone ?? "");
   const [profGender, setProfGender] = useState<StudentGender | "">(
     () => getStudentOnboardingPrefs(session?.membership?.tenant_id, session?.user.id).gender ?? ""
   );
-  const [profDeptId, setProfDeptId] = useState("");
-  const [profBatchId, setProfBatchId] = useState("");
-  const [profSection, setProfSection] = useState("");
-  const [profTenth, setProfTenth] = useState("");
-  const [profTwelfth, setProfTwelfth] = useState("");
-  const [profDiploma, setProfDiploma] = useState("");
-  const [profLinkedin, setProfLinkedin] = useState("");
-  const [profGithub, setProfGithub] = useState("");
-  const [profPortfolio, setProfPortfolio] = useState("");
+  const [profDeptId, setProfDeptId] = useState(() => cachedDash?.profile?.department_id ?? "");
+  const [profBatchId, setProfBatchId] = useState(() => cachedDash?.profile?.batch_id ?? "");
+  const [profSection, setProfSection] = useState(() => cachedDash?.profile?.class_section ?? "");
+  const [profTenth, setProfTenth] = useState(() => cachedDash?.profile?.tenth_pct ?? "");
+  const [profTwelfth, setProfTwelfth] = useState(() => cachedDash?.profile?.twelfth_pct ?? "");
+  const [profDiploma, setProfDiploma] = useState(() => cachedDash?.profile?.diploma_pct ?? "");
+  const [profLinkedin, setProfLinkedin] = useState(() => cachedDash?.profile?.linkedin_url ?? "");
+  const [profGithub, setProfGithub] = useState(() => cachedDash?.profile?.github_url ?? "");
+  const [profPortfolio, setProfPortfolio] = useState(() => cachedDash?.profile?.portfolio_url ?? "");
 
   // OTP password update state
   const [otpRequested, setOtpRequested] = useState(false);
@@ -322,11 +328,12 @@ export function StudentDashboard() {
   const { error, notice, busy, setBusy, showError, showNotice } = useActionFeedback();
 
   const load = useCallback(() => {
-    setLoading(true);
+    const hasCached = Boolean(peekCachedApiResponse("/api/v1/dashboards/student"));
+    setLoading(!hasCached);
     Promise.all([
-      apiRequest<{ data: StudentDashboardData }>("/api/v1/dashboards/student"),
-      apiRequest<{ data: StudentAnnouncement[] }>("/api/v1/announcements"),
-      apiRequest<{ data: StudentMockTest[] }>("/api/v1/mock-tests"),
+      apiRequestCached<{ data: StudentDashboardData }>("/api/v1/dashboards/student", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: StudentAnnouncement[] }>("/api/v1/announcements", undefined, { silent: hasCached }),
+      apiRequestCached<{ data: StudentMockTest[] }>("/api/v1/mock-tests", undefined, { silent: hasCached }),
     ])
       .then(([dash, ann, mt]) => {
         setData(dash.data);

@@ -1,5 +1,5 @@
 import { Download, FileText, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { DriveFormField } from "./DriveFormFieldBuilder.js";
 import { GoogleFormResponsesPanel, type GoogleFormLinkSummary } from "./GoogleFormResponsesPanel.js";
 import { RecruitmentKanbanBoard, type KanbanStage } from "./RecruitmentKanbanBoard.js";
@@ -195,9 +195,17 @@ export function DriveRegisteredStudentsPanel({
       .finally(() => setLoadingForms(false));
   }, [drive.id, onReloadAll]);
 
+  const fetchedFormsDriveIdRef = useRef<string | null>(null);
   useEffect(() => {
-    loadFormResponses();
-  }, [loadFormResponses]);
+    fetchedFormsDriveIdRef.current = null;
+  }, [drive.id]);
+
+  useEffect(() => {
+    if (subView === "form_responses" && fetchedFormsDriveIdRef.current !== drive.id) {
+      fetchedFormsDriveIdRef.current = drive.id;
+      void loadFormResponses();
+    }
+  }, [subView, drive.id, loadFormResponses]);
 
   const deptOptions = useMemo(() => {
     const set = new Set<string>();

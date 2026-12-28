@@ -69,7 +69,12 @@ app.use("/api/*", async (c, next) => {
   try {
     await next();
   } finally {
-    await client.end({ timeout: 2 }).catch(() => undefined);
+    const closeTask = client.end({ timeout: 2 }).catch(() => undefined);
+    try {
+      c.executionCtx.waitUntil(closeTask);
+    } catch {
+      await closeTask;
+    }
   }
 });
 

@@ -837,7 +837,7 @@ export function TpoEngagementPage() {
                   return (
                     <div
                       key={qIdx}
-                      className="p-4 rounded-lg bg-[#F6FAF8] border border-emerald-950/10 space-y-2.5"
+                      className="p-4 rounded-lg bg-slate-50/60 border border-slate-200/80 space-y-2.5"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -907,7 +907,7 @@ export function TpoEngagementPage() {
                 }
 
                 return (
-                  <div key={qIdx} className="p-4 rounded-lg bg-[#F6FAF8] border border-[#04786E]/30 space-y-2.5">
+                  <div key={qIdx} className="p-4 rounded-lg bg-white border border-[#04786E]/35 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[#0A2E2B]">
                         Editing Question {qIdx + 1}
@@ -1153,16 +1153,16 @@ export function TpoEngagementPage() {
 
   return (
     <WorkspaceLayout navItems={TPO_NAV}>
-      <div className="max-w-5xl">
+      <div className="w-full">
       <PageHeader
         title="Mock Tests & Announcements"
         description="Publish practice mock tests and target placement announcements to students."
         actions={
-          <>
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
             <Button
               type="button"
               variant="secondary"
-              className="px-3 py-1.5 sm:py-1.5 text-xs sm:text-sm whitespace-nowrap"
+              className="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
               onClick={() => {
                 clear();
                 setActiveView("create-announcement");
@@ -1173,7 +1173,7 @@ export function TpoEngagementPage() {
             </Button>
             <Button
               type="button"
-              className="px-3 py-1.5 sm:py-1.5 text-xs sm:text-sm whitespace-nowrap"
+              className="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
               onClick={() => {
                 clear();
                 setActiveView("create-test");
@@ -1182,7 +1182,7 @@ export function TpoEngagementPage() {
               <ClipboardList className="w-3.5 h-3.5" />
               Create Mock Test
             </Button>
-          </>
+          </div>
         }
       />
 
@@ -1238,19 +1238,19 @@ export function TpoEngagementPage() {
                         </div>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0 w-full md:w-auto pt-1 md:pt-0 [&>button:not(:first-child)]:flex-1 md:[&>button:not(:first-child)]:flex-initial">
                       <button
                         type="button"
                         title={`View Questions (${t.questionCount})`}
                         aria-label={`View Questions for ${t.title}`}
                         onClick={() => openViewQuestionsPage(t.id)}
-                        className="h-8 w-8 rounded-md border border-slate-300 bg-white text-[#0A2E2B] hover:bg-emerald-50/60 hover:border-teal-300 transition cursor-pointer inline-flex items-center justify-center"
+                        className="h-9 w-9 sm:h-8 sm:w-8 rounded-md border border-slate-200 bg-white text-[#0A2E2B] hover:bg-slate-50 transition cursor-pointer inline-flex items-center justify-center shrink-0"
                       >
                         <Eye className="w-4 h-4" />
                       </button>
                       <Button
                         variant="secondary"
-                        className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                        className="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
                         onClick={() => handleInspectAttempts(t.id)}
                       >
                         <Users className="w-3.5 h-3.5" />
@@ -1259,7 +1259,7 @@ export function TpoEngagementPage() {
                       {t.status !== "published" ? (
                         <Button
                           variant="primary"
-                          className="h-8 px-3.5 py-0 sm:py-0 text-xs whitespace-nowrap"
+                          className="h-9 sm:h-8 px-3.5 py-0 sm:py-0 text-xs whitespace-nowrap"
                           onClick={() => handleToggleTestStatus(t.id, "published")}
                         >
                           Publish
@@ -1267,7 +1267,7 @@ export function TpoEngagementPage() {
                       ) : (
                         <Button
                           variant="secondary"
-                          className="h-8 px-3.5 py-0 sm:py-0 text-xs whitespace-nowrap"
+                          className="h-9 sm:h-8 px-3.5 py-0 sm:py-0 text-xs whitespace-nowrap"
                           onClick={() => handleToggleTestStatus(t.id, "archived")}
                         >
                           Archive

@@ -420,13 +420,13 @@ export function OrgSetupPage() {
               description="Set up your college batches, departments, retention rules, and security."
               actions={
                 tab === "batches" ? (
-                  <Button onClick={openAddBatchPage}>
-                    <Plus className="w-4 h-4" />
+                  <Button onClick={openAddBatchPage} className="w-full sm:w-auto h-9 sm:h-8 px-3.5 py-0 sm:py-0 text-xs">
+                    <Plus className="w-3.5 h-3.5" />
                     Add Batch
                   </Button>
                 ) : tab === "departments" ? (
-                  <Button onClick={openAddDepartmentPage}>
-                    <Plus className="w-4 h-4" />
+                  <Button onClick={openAddDepartmentPage} className="w-full sm:w-auto h-9 sm:h-8 px-3.5 py-0 sm:py-0 text-xs">
+                    <Plus className="w-3.5 h-3.5" />
                     Add Department
                   </Button>
                 ) : undefined
@@ -439,7 +439,7 @@ export function OrgSetupPage() {
               <div
                 role="tablist"
                 aria-label="Organization sections"
-                className="flex sm:inline-flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 rounded-xl bg-emerald-950/[0.04] border border-emerald-950/10 max-w-full overflow-x-auto no-scrollbar"
+                className="flex sm:inline-flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 max-w-full overflow-x-auto no-scrollbar"
               >
                 {tabItems.map((item) => {
                   const active = item.id === tab;
@@ -498,22 +498,22 @@ export function OrgSetupPage() {
                         }
                       />
                     ) : (
-                      <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                      <ul className="mt-2 divide-y divide-slate-100">
                         {batches.map((b) => (
-                          <div
+                          <li
                             key={b.id}
-                            className="p-4 rounded-xl bg-[#F6FAF8]/80 border border-emerald-950/10 flex flex-col gap-2.5"
+                            className="py-3 flex flex-wrap items-center justify-between gap-2"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-mono text-base font-semibold text-[#0A2E2B]">{b.label}</span>
-                              <Badge tone="info">{formatBatchStanding(b.graduationYear)}</Badge>
+                            <div className="flex items-center gap-3">
+                              <span className="font-mono text-sm sm:text-base font-semibold text-[#0A2E2B]">{b.label}</span>
+                              <span className="text-xs text-slate-500">
+                                {b.graduationYear - 4} intake &bull; Passes out {b.graduationYear}
+                              </span>
                             </div>
-                            <div className="text-xs text-slate-500">
-                              {b.graduationYear - 4} intake &bull; Passes out {b.graduationYear}
-                            </div>
-                          </div>
+                            <Badge tone="info">{formatBatchStanding(b.graduationYear)}</Badge>
+                          </li>
                         ))}
-                      </div>
+                      </ul>
                     )}
                   </Card>
                 )}
@@ -539,21 +539,21 @@ export function OrgSetupPage() {
                         }
                       />
                     ) : (
-                      <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <ul className="mt-2 divide-y divide-slate-100">
                         {departments.map((d) => (
-                          <div
+                          <li
                             key={d.id}
-                            className="px-4 py-3.5 rounded-xl bg-[#F6FAF8]/80 border border-emerald-950/10 flex items-center gap-3 min-w-0"
+                            className="py-3 flex items-center gap-3 min-w-0"
                           >
-                            <span className="px-2.5 py-1 rounded-md bg-white border border-slate-200 font-mono text-xs font-semibold text-[#0A2E2B] shrink-0">
+                            <span className="px-2.5 py-0.5 rounded bg-slate-100 font-mono text-xs font-semibold text-[#0A2E2B] shrink-0">
                               {d.code}
                             </span>
                             <span className="text-sm font-medium text-slate-800 truncate" title={d.name}>
                               {d.name}
                             </span>
-                          </div>
+                          </li>
                         ))}
-                      </div>
+                      </ul>
                     )}
                   </Card>
                 )}
@@ -574,7 +574,7 @@ export function OrgSetupPage() {
                       )}
                     </div>
 
-                    <div className="p-4 rounded-xl bg-[#F6FAF8] border border-emerald-950/10 space-y-4">
+                    <div className="pt-4 border-t border-slate-100 space-y-4">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                         <div>
                           <FieldLabel htmlFor="retention-years">Retention Period</FieldLabel>

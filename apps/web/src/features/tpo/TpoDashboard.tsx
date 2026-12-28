@@ -16,10 +16,9 @@ import { Link } from "react-router-dom";
 import {
   Alert,
   Badge,
-  Button,
-  Card,
   DashboardSkeleton,
   EmptyState,
+  MetricStrip,
   PageHeader,
 } from "../../components/ui/primitives.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
@@ -56,6 +55,22 @@ interface TpoDashboardData {
 function formatAuditRole(role: string): string {
   if (role.toLowerCase() === "tpo") return "TPO";
   return formatLabel(role);
+}
+
+function formatAuditSummary(action: string): string {
+  const parts = action.split(".").map(formatLabel);
+  const joined = parts.join(" ");
+  const overrides: Record<string, string> = {
+    "auth.login": "Signed in to portal",
+    "google.connected": "Google Workspace connected",
+    "google.disconnected": "Google Workspace disconnected",
+    "file.scan_completed": "Document security scan passed",
+    "student.self_profile_updated": "Student updated profile",
+    "student.academics_updated": "Student academics updated",
+    "drive.registration_closed": "Drive registration closed",
+    "drive.published": "Placement drive published",
+  };
+  return overrides[action.toLowerCase()] ?? joined;
 }
 
 export function TpoDashboard() {
@@ -160,34 +175,34 @@ export function TpoDashboard() {
           title="Placement Cell Overview"
           description="Monitor students, drives, offers, and recent cell activity."
           actions={
-            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
               <Link
                 to="/tpo/drives?tab=create"
-                className="inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-md text-xs font-medium bg-[#0A2E2B] hover:bg-[#0F423E] text-white transition whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-3.5 rounded-md text-xs font-medium bg-[#0A2E2B] hover:bg-[#0F423E] text-white transition whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
                 New Drive
               </Link>
               {data && (
-                <>
-                  <Button
-                    variant="secondary"
-                    className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                <div className="grid grid-cols-2 sm:inline-flex items-center rounded-md border border-slate-200/90 bg-white divide-x divide-slate-200/80 overflow-hidden">
+                  <button
+                    type="button"
                     disabled={exportingPdf}
                     onClick={handleExportPdf}
+                    className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0A2E2B] disabled:opacity-50 cursor-pointer whitespace-nowrap transition"
                   >
-                    <FileText className="w-3.5 h-3.5" />
-                    {exportingPdf ? "Generating PDF..." : "Download Summary PDF"}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                    <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span className="truncate">{exportingPdf ? "Generating PDF..." : "Download Summary PDF"}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleExportSummary}
+                    className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0A2E2B] cursor-pointer whitespace-nowrap transition"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    Export CSV
-                  </Button>
-                </>
+                    <Download className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span>Export CSV</span>
+                  </button>
+                </div>
               )}
             </div>
           }
@@ -202,127 +217,144 @@ export function TpoDashboard() {
         {loading && !data ? (
           <DashboardSkeleton label="Loading placement cell overview..." />
         ) : (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="space-y-5">
+            {/* Unified KPI summary bar — single hairline strip instead of floating boxes */}
+            <MetricStrip>
               <Link
                 to="/tpo/students"
-                className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+                className="px-4 py-4 sm:px-5 sm:py-4.5 hover:bg-slate-50/80 transition group min-w-0 block"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                     Students
                   </span>
-                  <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <span className="w-7 h-7 rounded-lg bg-emerald-50/90 text-[#04786E] flex items-center justify-center shrink-0">
                     <GraduationCap className="w-3.5 h-3.5" />
                   </span>
                 </div>
-                <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                <div className="text-2xl sm:text-[28px] font-semibold text-[#0A2E2B] mt-1.5 leading-none tabular-nums group-hover:text-[#04786E] transition-colors">
                   {m?.students ?? 0}
                 </div>
-                <div className="text-xs text-slate-500 mt-0.5">{m?.placed_students ?? 0} placed</div>
+                <div className="text-xs text-slate-500 mt-2">
+                  {m?.placed_students ?? 0} placed
+                  {(m?.students ?? 0) > 0
+                    ? ` · ${Math.round(((m?.placed_students ?? 0) / (m?.students ?? 1)) * 100)}% rate`
+                    : ""}
+                </div>
               </Link>
 
               <Link
                 to="/tpo/organization"
-                className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+                className="px-4 py-4 sm:px-5 sm:py-4.5 hover:bg-slate-50/80 transition group min-w-0 block"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                     Departments
                   </span>
-                  <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <span className="w-7 h-7 rounded-lg bg-emerald-50/90 text-[#04786E] flex items-center justify-center shrink-0">
                     <Building2 className="w-3.5 h-3.5" />
                   </span>
                 </div>
-                <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                <div className="text-2xl sm:text-[28px] font-semibold text-[#0A2E2B] mt-1.5 leading-none tabular-nums group-hover:text-[#04786E] transition-colors">
                   {m?.departments ?? 0}
                 </div>
-                <div className="text-xs text-slate-500 mt-0.5">{m?.batches ?? 0} batches</div>
+                <div className="text-xs text-slate-500 mt-2">{m?.batches ?? 0} graduation batches</div>
               </Link>
 
               <Link
                 to="/tpo/drives"
-                className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+                className="px-4 py-4 sm:px-5 sm:py-4.5 hover:bg-slate-50/80 transition group min-w-0 block"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                     Drives
                   </span>
-                  <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <span className="w-7 h-7 rounded-lg bg-emerald-50/90 text-[#04786E] flex items-center justify-center shrink-0">
                     <CalendarCheck className="w-3.5 h-3.5" />
                   </span>
                 </div>
-                <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                <div className="text-2xl sm:text-[28px] font-semibold text-[#0A2E2B] mt-1.5 leading-none tabular-nums group-hover:text-[#04786E] transition-colors">
                   {m?.drives ?? 0}
                 </div>
-                <div className="text-xs text-slate-500 mt-0.5">
+                <div className="text-xs text-slate-500 mt-2">
                   {m?.open_drives ?? 0} open &bull; {m?.companies ?? 0} companies
                 </div>
               </Link>
 
               <Link
                 to="/tpo/drives"
-                className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+                className="px-4 py-4 sm:px-5 sm:py-4.5 hover:bg-slate-50/80 transition group min-w-0 block"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                     Official Offers
                   </span>
-                  <span className="w-7 h-7 rounded-lg bg-emerald-50 text-[#04786E] flex items-center justify-center shrink-0">
+                  <span className="w-7 h-7 rounded-lg bg-emerald-50/90 text-[#04786E] flex items-center justify-center shrink-0">
                     <Award className="w-3.5 h-3.5" />
                   </span>
                 </div>
-                <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+                <div className="text-2xl sm:text-[28px] font-semibold text-[#0A2E2B] mt-1.5 leading-none tabular-nums group-hover:text-[#04786E] transition-colors">
                   {m?.offers_released ?? 0}
                 </div>
-                <div className="text-xs text-slate-500 mt-0.5">
+                <div className="text-xs text-slate-500 mt-2">
                   {m?.offers_accepted ?? 0} accepted &bull; {m?.applications_total ?? 0} applications
                 </div>
               </Link>
-            </div>
+            </MetricStrip>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-              <Card className="lg:col-span-6 p-4 flex flex-col">
-                <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-slate-100">
+            {/* Clean two-pane split surface with flush divided rows instead of nested boxes */}
+            <div className="bg-white border border-slate-200/85 rounded-xl grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 overflow-hidden">
+              <section className="lg:col-span-6 flex flex-col">
+                <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-[#0A2E2B]">Placement Setup Checklist</h2>
                   <Badge tone={readyCount === readinessSteps.length ? "success" : "info"}>
                     {readyCount}/{readinessSteps.length} Ready
                   </Badge>
                 </div>
-                <div className="flex-1 flex flex-col justify-between gap-1.5">
+                <div className="divide-y divide-slate-100 flex-1">
                   {readinessSteps.map((item) => (
                     <Link
                       key={item.step}
                       to={item.to}
-                      className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg bg-[#F6FAF8]/70 hover:bg-emerald-50/70 border border-emerald-950/10 transition group"
+                      className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-slate-50/80 transition group"
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex items-center gap-3 min-w-0">
                         <span
                           className={`w-5 h-5 rounded-full text-[11px] font-semibold flex items-center justify-center shrink-0 ${
                             item.done
                               ? "bg-emerald-100 text-[#04786E]"
-                              : "bg-slate-200/80 text-slate-600"
+                              : "bg-slate-100 text-slate-600"
                           }`}
                         >
                           {item.done ? <Check className="w-3 h-3" /> : item.step}
                         </span>
-                        <span className="text-xs sm:text-sm font-medium text-slate-800 group-hover:text-[#0A2E2B] truncate">
+                        <span className="text-sm font-medium text-slate-800 group-hover:text-[#0A2E2B] truncate">
                           {item.label}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Badge tone={item.badgeTone}>{item.badgeText}</Badge>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`text-xs font-medium tabular-nums ${
+                            item.badgeTone === "success"
+                              ? "text-emerald-700"
+                              : item.badgeTone === "warn"
+                                ? "text-amber-700"
+                                : "text-slate-500"
+                          }`}
+                        >
+                          {item.badgeText}
+                        </span>
                         <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#04786E] transition" />
                       </div>
                     </Link>
                   ))}
                 </div>
-              </Card>
+              </section>
 
-              <Card className="lg:col-span-6 p-4 flex flex-col">
-                <div className="flex items-center justify-between gap-2 pb-2.5 mb-1.5 border-b border-slate-100">
+              <section className="lg:col-span-6 flex flex-col">
+                <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-[#0A2E2B]">Recent Activity</h2>
-                  <span className="text-[11px] text-slate-400 tabular-nums">
+                  <span className="text-xs text-slate-400 tabular-nums">
                     {(data?.recent_audit ?? []).length} updates
                   </span>
                 </div>
@@ -337,14 +369,16 @@ export function TpoDashboard() {
                       {(showAllActivity ? data!.recent_audit : data!.recent_audit.slice(0, 5)).map((a) => (
                         <li
                           key={a.id}
-                          className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3"
+                          className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3"
                         >
-                          <div className="min-w-0 flex items-center gap-2">
+                          <div className="min-w-0 flex items-center gap-2.5">
                             <span className="w-1.5 h-1.5 rounded-full bg-[#04786E] shrink-0" aria-hidden="true" />
-                            <span className="font-medium text-slate-900 truncate">
-                              {a.action.split(".").map(formatLabel).join(" · ")}
+                            <span className="font-medium text-slate-800 truncate">
+                              {formatAuditSummary(a.action)}
                             </span>
-                            <span className="text-slate-400 shrink-0">({formatAuditRole(a.actorRole)})</span>
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-medium text-slate-500 shrink-0">
+                              {formatAuditRole(a.actorRole)}
+                            </span>
                           </div>
                           <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0 pl-3.5 sm:pl-0 tabular-nums">
                             {formatDateTime(a.createdAt)}
@@ -353,7 +387,7 @@ export function TpoDashboard() {
                       ))}
                     </ul>
                     {data!.recent_audit.length > 5 && (
-                      <div className="pt-2 mt-1.5 border-t border-slate-100 flex justify-center">
+                      <div className="px-5 py-2.5 border-t border-slate-100 flex justify-center">
                         <button
                           type="button"
                           onClick={() => setShowAllActivity((v) => !v)}
@@ -375,7 +409,7 @@ export function TpoDashboard() {
                     )}
                   </div>
                 )}
-              </Card>
+              </section>
             </div>
           </div>
         )}

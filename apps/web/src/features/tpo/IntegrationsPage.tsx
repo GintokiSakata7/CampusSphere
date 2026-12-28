@@ -4,7 +4,6 @@ import {
   FileSpreadsheet,
   FolderSync,
   History,
-  Link2,
   MailPlus,
   RefreshCw,
   Upload,
@@ -21,7 +20,9 @@ import {
   FieldLabel,
   Input,
   LoadingCard,
+  MonogramAvatar,
   PageHeader,
+  StatusDot,
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
@@ -319,48 +320,50 @@ export function IntegrationsPage() {
         ) : (
           <div className="space-y-4">
             {/* Compact Full-Width Google Account Strip */}
-            <Card className="p-4 sm:px-5 sm:py-4 space-y-3">
+            <Card className="p-4 sm:px-5 sm:py-4 space-y-2.5">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="flex items-start sm:items-center gap-3.5 min-w-0">
                   <div
                     className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
                       isGoogleConnected
                         ? "bg-emerald-50 border-emerald-200/80 text-[#04786E]"
-                        : "bg-slate-50 border-slate-200 text-slate-400"
+                        : statusData?.connection
+                          ? "bg-amber-50 border-amber-200/80 text-amber-700"
+                          : "bg-slate-50 border-slate-200 text-slate-400"
                     }`}
                   >
                     <CheckCircle2 className="w-5 h-5" />
                   </div>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
                       <h2 className="text-sm sm:text-base font-semibold text-[#0A2E2B]">College Google Account</h2>
-                      <Badge tone={isGoogleConnected ? "success" : "neutral"}>
-                        {isGoogleConnected ? "Connected" : "Not Connected"}
-                      </Badge>
-                      {statusData?.connection && (
-                        <>
-                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-[11px] font-medium text-slate-600">
-                            Google Forms
-                          </span>
-                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-[11px] font-medium text-slate-600">
-                            Google Sheets
-                          </span>
-                        </>
-                      )}
+                      <StatusDot
+                        tone={isGoogleConnected ? "success" : statusData?.connection ? "warn" : "neutral"}
+                      >
+                        {isGoogleConnected
+                          ? "Connected"
+                          : statusData?.connection
+                            ? formatLabel(statusData.connection.status)
+                            : "Not Connected"}
+                      </StatusDot>
                     </div>
                     {statusData?.connection ? (
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
-                        <span className="font-semibold text-slate-900 break-all">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                        <span className="font-medium text-slate-900 break-all">
                           {statusData.connection.googleEmail}
                         </span>
                         <span className="text-slate-300 hidden sm:inline">&bull;</span>
-                        <span className="text-slate-500">
-                          {formatLabel(statusData.connection.status)} &bull; Updated {formatDateTime(statusData.connection.updatedAt)}
-                        </span>
+                        <span>Updated {formatDateTime(statusData.connection.updatedAt)}</span>
+                        {statusData.can_generate_forms === false && (
+                          <>
+                            <span className="text-slate-300 hidden sm:inline">&bull;</span>
+                            <span className="text-amber-700 font-medium">Reconnect to enable auto form creation</span>
+                          </>
+                        )}
                       </div>
                     ) : (
                       <p className="text-xs text-slate-500">
-                        Generates drive registration forms and syncs student responses automatically.
+                        Connect once to generate drive registration forms and sync student responses.
                       </p>
                     )}
                   </div>
@@ -380,7 +383,7 @@ export function IntegrationsPage() {
                         {busy === "add-google" ? "Redirecting..." : "Add Mail"}
                       </Button>
                       <Button
-                        variant="secondary"
+                        variant={!isGoogleConnected || statusData.can_generate_forms === false ? "primary" : "secondary"}
                         disabled={busy !== null || !statusData.oauth_configured}
                         onClick={() => void handleConnectGoogle("reconnect")}
                         className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
@@ -388,10 +391,10 @@ export function IntegrationsPage() {
                         {busy === "connect-google" ? "Redirecting..." : "Reconnect"}
                       </Button>
                       <Button
-                        variant="danger"
+                        variant="ghost"
                         disabled={busy !== null}
                         onClick={handleDisconnectGoogle}
-                        className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                        className="h-8 px-2.5 py-0 sm:py-0 text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 whitespace-nowrap"
                       >
                         Disconnect
                       </Button>
@@ -410,25 +413,14 @@ export function IntegrationsPage() {
               </div>
 
               {statusData && !statusData.oauth_configured && (
-                <Alert tone="info">
-                  Google OAuth keys are not configured yet. CSV sheet uploads and built-in drive forms still work normally.
-                </Alert>
+                <p className="text-xs text-slate-500 pt-1">
+                  Google OAuth keys are not configured yet — CSV uploads and built-in drive forms still work normally.
+                </p>
               )}
-
-              {statusData?.connection && statusData.can_generate_forms === false && (
-                <Alert tone="info">
-                  Click <span className="font-semibold">Reconnect</span> to allow automatic Google Form creation for new drives.
-                </Alert>
-              )}
-
-              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                <span>Generates drive registration forms and syncs student responses automatically.</span>
-                <span>Credentials are encrypted and strictly isolated to your college workspace.</span>
-              </div>
             </Card>
 
             <Card className="overflow-hidden">
-              <div className="px-4 sm:px-5 py-3 border-b border-slate-200/80 bg-[#F6FAF8]/70 flex flex-wrap items-center justify-between gap-2">
+              <div className="px-4 sm:px-5 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <FolderSync className="w-4 h-4 text-[#04786E]" />
                   <h3 className="text-sm font-semibold text-[#0A2E2B]">
@@ -464,18 +456,18 @@ export function IntegrationsPage() {
                         className="px-4 sm:px-5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-[#F6FAF8]/40 transition-colors"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-8 h-8 rounded-lg bg-teal-50 border border-teal-200/80 text-[#04786E] flex items-center justify-center shrink-0">
-                            <Link2 className="w-4 h-4" />
-                          </div>
+                          <MonogramAvatar name={displayTitle} size="sm" />
                           <div className="min-w-0">
                             <div className="font-medium text-slate-900 truncate">{displayTitle}</div>
                             {showFormSubtitle && (
                               <div className="text-xs text-slate-600 truncate mt-0.5">{l.formTitle}</div>
                             )}
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-0.5">
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-500 mt-0.5">
                               <span>Match by {formatLabel(l.matchKey)}</span>
                               <span>&bull;</span>
-                              <span>{l.lastSyncedAt ? `Last synced ${formatDateTime(l.lastSyncedAt)}` : "Not synced yet"}</span>
+                              <StatusDot tone={l.lastSyncedAt ? "success" : "neutral"}>
+                                {l.lastSyncedAt ? `Synced ${formatDateTime(l.lastSyncedAt)}` : "Not synced yet"}
+                              </StatusDot>
                             </div>
                           </div>
                         </div>
@@ -503,17 +495,17 @@ export function IntegrationsPage() {
               )}
             </Card>
 
-            {/* Quick Contextual Navigation Strip */}
-            <Card className="p-4 sm:p-5 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+            {/* Quick Contextual Navigation Strip — flush divided two-column footer */}
+            <Card className="overflow-hidden">
+              <div className="px-4 sm:px-5 py-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                 <h2 className="text-sm font-semibold text-[#0A2E2B]">Where Workflows Live Now</h2>
                 <p className="text-xs text-slate-500">
                   Manage forms and spreadsheets directly inside a drive or student roster.
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
-                <div className="p-3 rounded-lg bg-[#F6FAF8] border border-emerald-950/10 flex flex-col justify-between gap-2.5">
+              <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-100 text-xs">
+                <div className="p-4 sm:px-5 flex flex-col justify-between gap-2.5">
                   <div>
                     <div className="font-semibold text-slate-900">Drive Forms &amp; HR Sheet Matching</div>
                     <p className="text-slate-600 mt-0.5">
@@ -547,7 +539,7 @@ export function IntegrationsPage() {
                   )}
                 </div>
 
-                <div className="p-3 rounded-lg bg-slate-50/80 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div>
                     <div className="font-semibold text-slate-900">Student Directory Import</div>
                     <p className="text-slate-600 mt-0.5">Import or validate student batches via CSV or Google Sheets.</p>
@@ -657,8 +649,8 @@ export function IntegrationsPage() {
             </div>
 
             <form onSubmit={handleCombineSheets} className="space-y-5">
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="p-4 rounded-lg bg-[#F6FAF8] border border-emerald-950/10 space-y-3">
+              <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 border border-slate-200/80 rounded-lg overflow-hidden">
+                <div className="p-4 sm:p-5 space-y-3 bg-white">
                   <div className="text-xs font-semibold uppercase tracking-wide text-[#04786E]">1. First Sheet</div>
                   <div>
                     <FieldLabel>Sheet Name</FieldLabel>
@@ -694,7 +686,7 @@ export function IntegrationsPage() {
                   </div>
                 </div>
 
-                <div className="p-4 rounded-lg bg-[#F6FAF8] border border-emerald-950/10 space-y-3">
+                <div className="p-4 sm:p-5 space-y-3 bg-white">
                   <div className="text-xs font-semibold uppercase tracking-wide text-[#04786E]">2. Second Sheet</div>
                   <div>
                     <FieldLabel>Sheet Name</FieldLabel>

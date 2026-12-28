@@ -10,8 +10,9 @@ import {
   FeedbackBanners,
   FieldLabel,
   Input,
+  MetricCell,
+  MetricStrip,
   PageHeader,
-  StatCard,
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
@@ -181,7 +182,7 @@ export function SuperAdminDashboard() {
     <WorkspaceLayout navItems={[{ label: "Platform Operations", to: "/platform", icon: <ShieldCheck className="w-4 h-4" /> }]}>
       <PageHeader
         title="Platform Operations"
-        description="Verify institution registrations, provision college tenants, and review platform governance logs."
+        description="Verify institution registrations, manage provisioned tenants, and monitor audit activity."
       />
 
       <FeedbackBanners error={error} notice={notice} />
@@ -190,12 +191,12 @@ export function SuperAdminDashboard() {
         <DashboardSkeleton label="Loading platform overview..." />
       ) : (
         <>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatCard label="Pending Requests" value={overview?.metrics.pending_requests ?? 0} />
-        <StatCard label="Active Colleges" value={overview?.metrics.active_tenants ?? 0} />
-        <StatCard label="Total Provisioned" value={overview?.metrics.total_tenants ?? 0} />
-        <StatCard label="Recent Audit Events" value={auditLogs.length} />
-      </div>
+      <MetricStrip className="mb-6">
+        <MetricCell label="Pending Requests" value={overview?.metrics.pending_requests ?? 0} />
+        <MetricCell label="Active Colleges" value={overview?.metrics.active_tenants ?? 0} />
+        <MetricCell label="Total Provisioned" value={overview?.metrics.total_tenants ?? 0} />
+        <MetricCell label="Recent Audit Events" value={auditLogs.length} />
+      </MetricStrip>
 
       <Tabs
         activeId={tab}

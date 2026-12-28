@@ -19,8 +19,10 @@ import {
   FieldLabel,
   Input,
   LoadingCard,
+  MonogramAvatar,
   PageHeader,
   SlideOverDrawer,
+  StatusDot,
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
@@ -423,7 +425,7 @@ export function StaffPage() {
               </div>
 
               {role === "coordinator" && (
-                <div className="p-4 rounded-lg bg-[#F6FAF8] border border-emerald-950/10 space-y-3">
+                <div className="pt-4 border-t border-slate-100 space-y-3">
                   <div className="text-xs font-semibold uppercase tracking-wide text-[#04786E]">
                     Coordinator Scope Assignment
                   </div>
@@ -628,17 +630,24 @@ export function StaffPage() {
             title="Staff & Coordinators"
             description="Invite faculty Coordinators (scoped by department or batch) or Additional TPOs (full institutional authority)."
             actions={
-              <>
-                <Button variant="secondary" onClick={() => setActiveView("ownership")}>
-                  <ShieldCheck className="w-4 h-4" />
+              <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+                <Button
+                  variant="secondary"
+                  className="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                  onClick={() => setActiveView("ownership")}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
                   Primary Ownership
                   {pendingTransfer && <span className="w-2 h-2 rounded-full bg-amber-500" aria-label="Pending transfer" />}
                 </Button>
-                <Button onClick={() => setActiveView("invite")}>
-                  <UserPlus className="w-4 h-4" />
+                <Button
+                  className="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                  onClick={() => setActiveView("invite")}
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
                   Invite Staff
                 </Button>
-              </>
+              </div>
             }
           />
 
@@ -655,7 +664,7 @@ export function StaffPage() {
 
           {tab === "members" && (
             <Card className="overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200/80 bg-[#F6FAF8]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1 min-w-0">
                   <div className="relative flex-1 sm:max-w-xs">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -719,19 +728,11 @@ export function StaffPage() {
                       {filteredMembers.map((m) => (
                         <tr
                           key={m.membershipId}
-                          className="block md:table-row p-4 md:p-0 space-y-3 md:space-y-0 hover:bg-[#F6FAF8]/50 transition-colors"
+                          className="block md:table-row p-4 md:p-0 space-y-3 md:space-y-0 hover:bg-slate-50/75 transition-colors"
                         >
                           <td className="block md:table-cell p-0 md:px-4 md:py-3.5">
                             <div className="flex items-center gap-3 min-w-0">
-                              <div
-                                className={`w-9 h-9 rounded-full text-xs font-semibold flex items-center justify-center shrink-0 border ${
-                                  m.isPrimaryOwner
-                                    ? "bg-teal-50 text-[#04786E] border-teal-200"
-                                    : "bg-emerald-50/80 text-[#0A2E2B] border-emerald-200/80"
-                                }`}
-                              >
-                                {getInitials(m.fullName)}
-                              </div>
+                              <MonogramAvatar name={m.fullName} size="sm" />
                               <div className="min-w-0">
                                 <div className="font-medium text-slate-900 truncate">{m.fullName}</div>
                                 <div className="text-xs text-slate-500 truncate">{m.email}</div>
@@ -758,7 +759,9 @@ export function StaffPage() {
                             )}
                           </td>
                           <td className="inline-block md:table-cell p-0 md:px-4 md:py-3.5">
-                            <Badge tone={m.status === "active" ? "success" : "danger"}>{formatLabel(m.status)}</Badge>
+                            <StatusDot tone={m.status === "active" ? "success" : "danger"}>
+                              {formatLabel(m.status)}
+                            </StatusDot>
                           </td>
                           <td className="flex md:table-cell items-center justify-end gap-2 pt-2.5 border-t border-slate-100 md:border-t-0 md:pt-3.5 md:px-4 md:py-3.5 md:text-right">
                             {m.isPrimaryOwner ? (

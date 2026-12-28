@@ -26,8 +26,10 @@ import {
   FieldLabel,
   Input,
   LoadingCard,
+  MonogramAvatar,
   PageHeader,
   SlideOverDrawer,
+  StatusDot,
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
@@ -917,12 +919,12 @@ export function DrivesPage() {
               : ""
           }`}
           actions={
-            <>
-              <Button variant="secondary" className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap" onClick={exitDriveWorkspace}>
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <Button variant="secondary" className="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap" onClick={exitDriveWorkspace}>
                 <ArrowLeft className="w-3.5 h-3.5" />
                 All Drives
               </Button>
-              <Badge
+              <StatusDot
                 tone={
                   selectedDrive.status === "registration_open"
                     ? "info"
@@ -934,16 +936,16 @@ export function DrivesPage() {
                 }
               >
                 {formatLabel(selectedDrive.status)}
-              </Badge>
+              </StatusDot>
               {selectedDrive.status === "draft" && (
-                <Button className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap" disabled={busy !== null} onClick={() => handlePublish(selectedDrive.id)}>
+                <Button className="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap" disabled={busy !== null} onClick={() => handlePublish(selectedDrive.id)}>
                   {busy === "publish" ? "Publishing..." : "Publish Drive"}
                 </Button>
               )}
               {selectedDrive.status === "registration_open" && (
                 <Button
                   variant="secondary"
-                  className="h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
+                  className="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
                   disabled={busy !== null}
                   onClick={() => handleCloseRegistration(selectedDrive.id)}
                 >
@@ -954,6 +956,7 @@ export function DrivesPage() {
                 <ActionMenu
                   label="Manage"
                   icon={<MoreHorizontal className="w-3.5 h-3.5" />}
+                  buttonClassName="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
                   items={[
                     {
                       label: showEditDrive ? "Close Drive Editor" : "Edit Drive Details",
@@ -974,14 +977,18 @@ export function DrivesPage() {
                   ]}
                 />
               )}
-            </>
+            </div>
           }
         />
       ) : (
         <PageHeader
           title="Placement Drives"
           description="Select a drive to view registered students, edit structure, or add a new drive."
-          actions={<Button onClick={openCreateDrive}>+ New Drive</Button>}
+          actions={
+            <Button onClick={openCreateDrive} className="w-full sm:w-auto h-9 sm:h-8 px-3.5 py-0 sm:py-0 text-xs">
+              + New Drive
+            </Button>
+          }
         />
       )}
 
@@ -1443,62 +1450,69 @@ export function DrivesPage() {
               />
             ) : (
               <div className="divide-y divide-slate-100">
-                {visibleDrives.map((d) => (
-                  <div
-                    key={d.id}
-                    onClick={() => openDrivePanel(d, "students")}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        void openDrivePanel(d, "students");
-                      }
-                    }}
-                    className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F6FAF8]/50 transition cursor-pointer"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-sm text-[#0A2E2B]">
-                          {d.company_name} &mdash; {d.title}
+                {visibleDrives.map((d) => {
+                  const pct = d.eligible_count > 0 ? Math.min(100, Math.round((d.applicants_count / d.eligible_count) * 100)) : 0;
+                  const statusTone =
+                    d.status === "registration_open"
+                      ? "info"
+                      : d.status === "completed"
+                        ? "success"
+                        : d.status === "cancelled"
+                          ? "danger"
+                          : "neutral";
+                  return (
+                    <div
+                      key={d.id}
+                      onClick={() => openDrivePanel(d, "students")}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void openDrivePanel(d, "students");
+                        }
+                      }}
+                      className="p-4 sm:px-5 grid grid-cols-1 lg:grid-cols-12 items-start lg:items-center gap-3 hover:bg-slate-50/80 transition cursor-pointer group"
+                    >
+                      <div className="lg:col-span-5 flex items-center gap-3.5 min-w-0">
+                        <MonogramAvatar name={d.company_name} />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-sm text-[#0A2E2B] group-hover:text-[#04786E] transition-colors truncate">
+                            {d.company_name} &mdash; {d.title}
+                          </div>
+                          <div className="text-xs text-slate-500 mt-0.5 truncate">
+                            {formatLabel(d.jobType)} &bull; {formatLabel(d.workMode)}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="lg:col-span-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 tabular-nums">
+                        <span className="font-medium text-slate-800">
+                          {d.ctcMax ? `CTC ${formatInr(d.ctcMax)}` : d.stipendMonthly ? `${formatInr(d.stipendMonthly)}/mo` : "Compensation TBD"}
                         </span>
-                        <Badge
-                          tone={
-                            d.status === "registration_open"
-                              ? "info"
-                              : d.status === "completed"
-                                ? "success"
-                                : d.status === "cancelled"
-                                  ? "danger"
-                                  : "neutral"
-                          }
-                        >
-                          {formatLabel(d.status)}
-                        </Badge>
+                        {d.driveDate && <span className="text-slate-500">{formatDateTime(d.driveDate)}</span>}
+                        <StatusDot tone={statusTone}>{formatLabel(d.status)}</StatusDot>
                       </div>
-                      <div className="text-xs text-slate-500">
-                        {formatLabel(d.jobType)} &bull; {formatLabel(d.workMode)}
-                        {d.ctcMax ? ` • CTC ${formatInr(d.ctcMax)}` : ""}
-                        {d.stipendMonthly ? ` • Stipend ${formatInr(d.stipendMonthly)}/mo` : ""}
-                        {d.driveDate ? ` • Drive ${formatDateTime(d.driveDate)}` : ""}
-                        {" • "}
-                        <span className="font-medium text-slate-700">{d.applicants_count} registered</span>
-                        {" / "}
-                        <span>{d.eligible_count} eligible</span>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 pt-1 sm:pt-0 shrink-0" onClick={(e) => e.stopPropagation()}>
-                      {d.status === "draft" && (
-                        <Button className="flex-1 sm:flex-initial h-8 px-3 py-0 sm:py-0 text-xs" disabled={busy !== null} onClick={() => handlePublish(d.id)}>
-                          {busy === "publish" ? "Publishing..." : "Publish"}
+                      <div className="lg:col-span-3 flex items-center lg:justify-end gap-2 pt-1 lg:pt-0 shrink-0 w-full lg:w-auto" onClick={(e) => e.stopPropagation()}>
+                        <div className="hidden xl:flex items-center gap-2 text-xs text-slate-500 tabular-nums mr-1">
+                          <div className="w-14 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                            <div className="h-full bg-[#04786E] rounded-full" style={{ width: `${pct}%` }} />
+                          </div>
+                          <span>
+                            <strong className="font-medium text-slate-700">{d.applicants_count}</strong>/{d.eligible_count}
+                          </span>
+                        </div>
+                        {d.status === "draft" && (
+                          <Button className="flex-1 lg:flex-initial h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs" disabled={busy !== null} onClick={() => handlePublish(d.id)}>
+                            {busy === "publish" ? "Publishing..." : "Publish"}
+                          </Button>
+                        )}
+                        <Button className="flex-1 lg:flex-initial h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs" variant="secondary" onClick={() => openDrivePanel(d, "students")}>
+                          Open &rarr;
                         </Button>
-                      )}
-                      <Button className="flex-1 sm:flex-initial h-8 px-3 py-0 sm:py-0 text-xs" variant="secondary" onClick={() => openDrivePanel(d, "students")}>
-                        Open &rarr;
-                      </Button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>

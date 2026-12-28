@@ -2,20 +2,55 @@ import { ChevronDown, Loader2, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <div className={`bg-white border border-emerald-950/10 rounded-xl shadow-[0_1px_2px_rgba(10,46,43,0.04)] ${className}`}>{children}</div>;
+  return <div className={`bg-white border border-slate-200/85 rounded-xl ${className}`}>{children}</div>;
+}
+
+export function MetricStrip({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return (
+    <div
+      className={`bg-white border border-slate-200/85 rounded-xl grid grid-cols-2 lg:grid-cols-4 [&>*]:border-slate-200/75 [&>*:nth-child(2n)]:border-l lg:[&>*:nth-child(2n)]:border-l-0 [&>*:nth-child(n+3)]:border-t lg:[&>*:nth-child(n+3)]:border-t-0 lg:[&>*:not(:first-child)]:border-l overflow-hidden ${className}`}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function MetricCell({
+  label,
+  value,
+  hint,
+  icon,
+}: {
+  label: string;
+  value: string | number;
+  hint?: string;
+  icon?: ReactNode;
+}) {
+  return (
+    <div className="px-4 py-3.5 sm:px-5 sm:py-4 min-w-0">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 truncate">{label}</span>
+        {icon}
+      </div>
+      <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1 tabular-nums">{value}</div>
+      {hint && <div className="text-xs text-slate-500 mt-0.5 truncate">{hint}</div>}
+    </div>
+  );
 }
 
 export function Button({
   variant = "primary",
   className = "",
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "danger" }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "danger" | "ghost" }) {
   const styles =
     variant === "primary"
-      ? "bg-[#0A2E2B] hover:bg-[#0F423E] text-white border border-[#0A2E2B] shadow-2xs"
+      ? "bg-[#0A2E2B] hover:bg-[#0F423E] text-white border border-[#0A2E2B]"
       : variant === "danger"
         ? "bg-white hover:bg-rose-50 text-rose-700 border border-rose-200"
-        : "bg-white hover:bg-emerald-50/60 text-[#0A2E2B] border border-slate-300 hover:border-teal-300";
+        : variant === "ghost"
+          ? "bg-transparent hover:bg-slate-100/90 text-slate-600 hover:text-[#0A2E2B] border border-transparent"
+          : "bg-white hover:bg-slate-50 text-[#0A2E2B] border border-slate-200 hover:border-slate-300";
 
   return (
     <button
@@ -25,18 +60,72 @@ export function Button({
   );
 }
 
+export function MonogramAvatar({
+  name,
+  size = "md",
+}: {
+  name: string;
+  size?: "sm" | "md";
+}) {
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+  const sizeClass = size === "sm" ? "w-8 h-8 text-[11px] rounded-lg" : "w-9 h-9 text-xs rounded-lg";
+  return (
+    <div
+      aria-hidden="true"
+      className={`${sizeClass} bg-emerald-50/90 border border-emerald-200/70 text-[#0A2E2B] font-semibold flex items-center justify-center shrink-0 select-none`}
+    >
+      {initials || "•"}
+    </div>
+  );
+}
+
+export function StatusDot({
+  tone = "neutral",
+  children,
+}: {
+  tone?: "neutral" | "success" | "warn" | "danger" | "info";
+  children: ReactNode;
+}) {
+  const dotColors = {
+    neutral: "bg-slate-400",
+    success: "bg-emerald-500",
+    warn: "bg-amber-500",
+    danger: "bg-rose-500",
+    info: "bg-[#04786E]",
+  };
+  const textColors = {
+    neutral: "text-slate-600",
+    success: "text-emerald-700",
+    warn: "text-amber-700",
+    danger: "text-rose-700",
+    info: "text-[#04786E]",
+  };
+  return (
+    <span className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${textColors[tone]}`}>
+      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColors[tone]}`} aria-hidden="true" />
+      {children}
+    </span>
+  );
+}
+
 export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
       {...props}
-      className={`w-full px-3 py-2.5 sm:py-2 bg-white border border-slate-300 rounded-lg sm:rounded-md text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-[#04786E] disabled:bg-slate-50 disabled:text-slate-500 ${className}`}
+      className={`w-full px-3 py-2.5 sm:py-2 bg-white border border-slate-200/95 rounded-lg sm:rounded-md text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-[#04786E] disabled:bg-slate-50 disabled:text-slate-500 ${className}`}
     />
   );
 }
 
 export function FieldLabel({ children, htmlFor }: { children: ReactNode; htmlFor?: string }) {
   return (
-    <label htmlFor={htmlFor} className="block text-sm font-medium text-slate-700 mb-1.5">
+    <label htmlFor={htmlFor} className="block text-xs font-medium text-slate-600 mb-1.5">
       {children}
     </label>
   );
@@ -66,17 +155,17 @@ export function Badge({
 export function Alert({ tone = "info", children }: { tone?: "info" | "success" | "danger"; children: ReactNode }) {
   const styles =
     tone === "success"
-      ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+      ? "bg-emerald-50/70 border-emerald-200/80 border-l-[3px] border-l-emerald-500 text-emerald-950"
       : tone === "danger"
-        ? "bg-rose-50 border-rose-200 text-rose-900"
-        : "bg-teal-50/50 border-teal-200 text-[#0A2E2B]";
-  return <div className={`p-3.5 rounded-md border text-sm leading-relaxed break-words ${styles}`}>{children}</div>;
+        ? "bg-rose-50/70 border-rose-200/80 border-l-[3px] border-l-rose-500 text-rose-950"
+        : "bg-slate-50/90 border-slate-200/85 border-l-[3px] border-l-[#04786E] text-slate-800";
+  return <div className={`px-3.5 py-3 rounded-lg border text-xs sm:text-sm leading-relaxed break-words ${styles}`}>{children}</div>;
 }
 
 export function FeedbackBanners({ error, notice }: { error: string | null; notice: string | null }) {
   if (!error && !notice) return null;
   return (
-    <div className="mb-5">
+    <div className="mb-4">
       {error ? <Alert tone="danger">{error}</Alert> : <Alert tone="success">{notice}</Alert>}
     </div>
   );
@@ -92,10 +181,10 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   return (
-    <div className="mb-4 sm:mb-6 flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
+    <div className="mb-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
       <div className="min-w-0">
-        <h1 className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] tracking-tight break-words">{title}</h1>
-        {description && <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">{description}</p>}
+        <h1 className="text-xl sm:text-[22px] font-semibold text-[#0A2E2B] tracking-tight break-words">{title}</h1>
+        {description && <p className="text-xs sm:text-[13px] text-slate-500 mt-0.5 leading-relaxed">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2 min-w-0 w-full lg:w-auto lg:shrink-0">{actions}</div>}
     </div>
@@ -328,12 +417,14 @@ export function ActionMenu({
   items,
   variant = "secondary",
   align = "right",
+  buttonClassName = "",
 }: {
   label: string;
   icon?: ReactNode;
   items: ActionMenuItem[];
   variant?: "primary" | "secondary";
   align?: "left" | "right";
+  buttonClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -364,6 +455,7 @@ export function ActionMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
+        className={buttonClassName}
       >
         {icon}
         <span>{label}</span>

@@ -9,8 +9,11 @@ import {
   FeedbackBanners,
   FieldLabel,
   Input,
+  MetricCell,
+  MetricStrip,
+  MonogramAvatar,
   PageHeader,
-  StatCard,
+  StatusDot,
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
@@ -347,7 +350,7 @@ export function CoordinatorDashboard() {
     <WorkspaceLayout navItems={[{ label: "Coordinator Workspace", to: "/coordinator", icon: <Users className="w-4 h-4" /> }]}>
       <PageHeader
         title="Coordinator Workspace"
-        description="Monitor your assigned cohort, track resume readiness, onboard scoped students, and review open drive applicants."
+        description="Track assigned cohorts, resume readiness, and open drive participation."
         actions={
           <div className="flex flex-wrap gap-1.5">
             {(data?.scopes ?? []).map((s, idx) => (
@@ -365,12 +368,12 @@ export function CoordinatorDashboard() {
         <DashboardSkeleton label="Loading coordinator workspace..." />
       ) : (
         <>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatCard label="Assigned Students" value={data?.metrics.assigned_students ?? 0} />
-        <StatCard label="Placed Students" value={data?.metrics.placed_students ?? 0} />
-        <StatCard label="Missing Resume" value={data?.metrics.missing_resumes ?? 0} />
-        <StatCard label="Open Drives" value={data?.metrics.active_drives ?? 0} />
-      </div>
+      <MetricStrip className="mb-6">
+        <MetricCell label="Assigned Students" value={data?.metrics.assigned_students ?? 0} />
+        <MetricCell label="Placed Students" value={data?.metrics.placed_students ?? 0} />
+        <MetricCell label="Missing Resume" value={data?.metrics.missing_resumes ?? 0} />
+        <MetricCell label="Open Drives" value={data?.metrics.active_drives ?? 0} />
+      </MetricStrip>
 
       <Tabs
         activeId={tab}
@@ -493,26 +496,33 @@ export function CoordinatorDashboard() {
 
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                  <thead className="bg-slate-50/75 border-b border-slate-200 text-[11px] text-slate-500 uppercase tracking-wider">
                     <tr>
-                      <th className="px-4 py-3 font-medium">Roll No</th>
-                      <th className="px-4 py-3 font-medium">Name</th>
+                      <th className="px-4 py-3 font-medium">Student</th>
                       <th className="px-4 py-3 font-medium">Academics</th>
                       <th className="px-4 py-3 font-medium">Resume</th>
-                      <th className="px-4 py-3 font-medium">Placement</th>
+                      <th className="px-4 py-3 font-medium">Status</th>
                       <th className="px-4 py-3 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredStudents.map((s) => (
-                      <tr key={s.id}>
-                        <td className="px-4 py-3 font-mono text-xs">{s.rollNumber}</td>
+                      <tr key={s.id} className="hover:bg-slate-50/75 transition-colors">
                         <td className="px-4 py-3">
-                          <div className="font-medium text-slate-900">{s.fullName}</div>
-                          <div className="text-xs text-slate-500">{s.email}</div>
+                          <div className="flex items-center gap-3 min-w-0">
+                            <MonogramAvatar name={s.fullName} size="sm" />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-semibold text-[#0A2E2B]">{s.fullName}</span>
+                                <span className="font-mono text-[11px] text-slate-500">{s.rollNumber}</span>
+                              </div>
+                              <div className="text-xs text-slate-500 truncate max-w-[240px]">{s.email}</div>
+                            </div>
+                          </div>
                         </td>
-                        <td className="px-4 py-3 tabular-nums text-slate-700">
-                          {s.currentCgpa ?? "0.00"} CGPA &bull; {s.activeBacklogs ?? 0} backlogs
+                        <td className="px-4 py-3 tabular-nums">
+                          <div className="text-xs font-semibold text-[#0A2E2B]">{s.currentCgpa ?? "0.00"} CGPA</div>
+                          <div className="text-[11px] text-slate-500">{s.activeBacklogs ?? 0} backlogs</div>
                         </td>
                         <td className="px-4 py-3">
                           {s.primaryResumeFileId ? (
@@ -524,13 +534,13 @@ export function CoordinatorDashboard() {
                               View PDF
                             </button>
                           ) : (
-                            <Badge tone="warn">Missing</Badge>
+                            <StatusDot tone="warn">Missing</StatusDot>
                           )}
                         </td>
                         <td className="px-4 py-3">
-                          <Badge tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
+                          <StatusDot tone={s.placementStatus === "unplaced" ? "neutral" : "success"}>
                             {formatLabel(s.placementStatus)}
-                          </Badge>
+                          </StatusDot>
                         </td>
                         <td className="px-4 py-3 text-right">
                           <button

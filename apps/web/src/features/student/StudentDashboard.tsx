@@ -1,6 +1,7 @@
 import { Award, CalendarCheck, CheckCircle2, Compass, ExternalLink, Search, UserCheck } from "lucide-react";
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useAuth } from "../../app/AuthContext.js";
 import { MfaSecurityCard } from "../../components/MfaSecurityCard.js";
 import { PasswordConfirmationFields } from "../../components/PasswordConfirmationFields.js";
 import { ResumeAtsAnalyzerCard } from "../../components/ResumeAtsAnalyzerCard.js";
@@ -14,7 +15,10 @@ import {
   FeedbackBanners,
   FieldLabel,
   Input,
+  MetricStrip,
+  MonogramAvatar,
   PageHeader,
+  StatusDot,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
@@ -22,6 +26,7 @@ import { apiRequest } from "../../lib/api.js";
 import { formatBatchStanding, formatCtcRange, formatDate, formatDateTime, formatInr, formatLabel } from "../../lib/format.js";
 import { validateNewPassword, validateOtpCode } from "../../lib/password.js";
 import { openStudentAsset, uploadStudentAsset } from "../../lib/student-files.js";
+import { getStudentOnboardingPrefs, saveStudentOnboardingPrefs, type StudentGender } from "../../lib/student-onboarding.js";
 import { buildStudentNavItems } from "./student-nav.js";
 
 interface StudentOfferItem {
@@ -262,8 +267,11 @@ function getDriveStatusTone(status: string): "success" | "info" | "warn" | "neut
 }
 
 export function StudentDashboard() {
+  const { session } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const returnTo = searchParams.get("returnTo");
   const tab = resolveStudentSection(location.pathname);
 
   const [data, setData] = useState<StudentDashboardData | null>(null);
@@ -290,6 +298,9 @@ export function StudentDashboard() {
   const [profName, setProfName] = useState("");
   const [profRoll, setProfRoll] = useState("");
   const [profPhone, setProfPhone] = useState("");
+  const [profGender, setProfGender] = useState<StudentGender | "">(
+    () => getStudentOnboardingPrefs(session?.membership?.tenant_id, session?.user.id).gender ?? ""
+  );
   const [profDeptId, setProfDeptId] = useState("");
   const [profBatchId, setProfBatchId] = useState("");
   const [profSection, setProfSection] = useState("");
@@ -397,6 +408,11 @@ export function StudentDashboard() {
 
   async function handleApply(driveId: string) {
     if (busy) return;
+    if (!hasPhone) {
+      showError(null, "Complete your one-time contact phone & student details before applying.");
+      navigate(`/student/profile?returnTo=${encodeURIComponent(`/apply/${driveId}`)}`);
+      return;
+    }
     setBusy(driveId);
     try {
       await apiRequest(`/api/v1/applications/drives/${driveId}/apply`, { method: "POST" });
@@ -499,7 +515,15 @@ export function StudentDashboard() {
           portfolio_url: profPortfolio.trim(),
         }),
       });
-      showNotice("Profile details updated.");
+      if (profGender) {
+        saveStudentOnboardingPrefs(session?.membership?.tenant_id, session?.user.id, { gender: profGender });
+      }
+      if (returnTo && returnTo.startsWith("/apply/")) {
+        showNotice("One-time profile saved. Redirecting back to drive application...");
+        navigate(returnTo);
+        return;
+      }
+      showNotice("One-time student profile saved.");
       load();
     } catch (err) {
       showError(err, "Failed to update profile details.");
@@ -625,13 +649,16 @@ export function StudentDashboard() {
       <div key={d.drive_id} className="p-4 sm:p-5 space-y-4">
         {/* Card Header: Role/Company on left, Status Badges only on right */}
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-500">
-              <span className="uppercase tracking-wide text-slate-600 font-semibold">{d.company_name}</span>
-              {d.company_tier && <span>&bull; {d.company_tier}</span>}
-              {d.company_sector && <span>&bull; {d.company_sector}</span>}
+          <div className="flex items-start gap-3 min-w-0">
+            <MonogramAvatar name={d.company_name} />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-500">
+                <span className="uppercase tracking-wide text-slate-600 font-semibold">{d.company_name}</span>
+                {d.company_tier && <span>&bull; {d.company_tier}</span>}
+                {d.company_sector && <span>&bull; {d.company_sector}</span>}
+              </div>
+              <h3 className="text-base font-semibold text-slate-900 mt-0.5">{d.title}</h3>
             </div>
-            <h3 className="text-base font-semibold text-slate-900 mt-0.5">{d.title}</h3>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -657,7 +684,7 @@ export function StudentDashboard() {
         </div>
 
         {/* Structured Key Facts Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 rounded-md bg-slate-50 border border-slate-200/80 p-3 text-xs">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 border-y border-slate-100 py-3 text-xs">
           <div>
             <div className="text-slate-500">Compensation</div>
             <div className="font-semibold text-slate-900 mt-0.5">
@@ -712,9 +739,11 @@ export function StudentDashboard() {
         {((d.stages && d.stages.length > 0) || (d.required_skills && d.required_skills.length > 0)) && (
           <div className="space-y-2">
             {d.stages && d.stages.length > 0 && (
-              <div className="text-xs text-slate-600">
-                <span className="font-medium text-slate-700">Rounds: </span>
-                {d.stages.map((s) => s.stage_name).join(" → ")}
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                <span className="font-medium text-slate-700">Rounds:</span>
+                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-medium">
+                  {d.stages.map((s) => s.stage_name).join(" → ")}
+                </span>
               </div>
             )}
             {d.required_skills && d.required_skills.length > 0 && (
@@ -786,7 +815,7 @@ export function StudentDashboard() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 shrink-0 [&>button]:flex-1 sm:[&>button]:flex-initial [&>a]:flex-1 sm:[&>a]:flex-initial [&>a>button]:w-full sm:[&>a>button]:w-auto [&>label]:flex-1 sm:[&>label]:flex-initial">
             <Button
               type="button"
               variant="secondary"
@@ -889,14 +918,14 @@ export function StudentDashboard() {
         }
         actions={
           p && (
-            <>
-              <Badge tone={p.placement_status === "unplaced" ? "info" : "success"}>
+            <div className="flex items-center gap-3">
+              <StatusDot tone={p.placement_status === "unplaced" ? "info" : "success"}>
                 {formatLabel(p.placement_status)}
-              </Badge>
+              </StatusDot>
               <Badge tone={(p.profile_completeness_pct ?? 0) >= 80 ? "success" : "warn"}>
                 Profile {p.profile_completeness_pct ?? 0}%
               </Badge>
-            </>
+            </div>
           )
         }
       />
@@ -909,19 +938,110 @@ export function StudentDashboard() {
         <>
 
       {p && missingChecklistItems.length > 0 && tab !== "profile" && (
-        <div className="mb-5">
-          <Alert tone="info">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>
-                Action required for 1-Click Auto-Apply ({p.profile_completeness_pct ?? 0}% complete) &mdash; missing:{" "}
-                <span className="font-medium text-slate-900">{missingChecklistItems.join(", ")}</span>.
-              </span>
-              <Button type="button" variant="secondary" onClick={() => navigate("/student/profile")}>
-                Complete Profile
-              </Button>
+        <Card className="mb-5 overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-emerald-50/40">
+            <div>
+              <div className="text-sm font-semibold text-[#0A2E2B]">
+                One-Time Student Registration ({p.profile_completeness_pct ?? 0}% complete)
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Save your details once — future job applications will only ask to review and click Apply.
+              </p>
             </div>
-          </Alert>
-        </div>
+            <Badge tone="warn">Missing: {missingChecklistItems.join(", ")}</Badge>
+          </div>
+          <form onSubmit={handleSaveSelfProfile} className="p-5 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <FieldLabel>Full Name *</FieldLabel>
+                <Input required value={profName} onChange={(e) => setProfName(e.target.value)} />
+              </div>
+              <div>
+                <FieldLabel>Roll Number *</FieldLabel>
+                <Input required value={profRoll} onChange={(e) => setProfRoll(e.target.value)} placeholder="23CSE001" />
+              </div>
+              <div>
+                <FieldLabel>Gender *</FieldLabel>
+                <select
+                  required={!profGender}
+                  value={profGender}
+                  onChange={(e) => setProfGender(e.target.value as StudentGender | "")}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-md text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-[#04786E]"
+                >
+                  <option value="">Select gender...</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+              <div>
+                <FieldLabel>Mobile Number *</FieldLabel>
+                <Input
+                  type="tel"
+                  required
+                  minLength={8}
+                  value={profPhone}
+                  onChange={(e) => setProfPhone(e.target.value)}
+                  placeholder="10-digit mobile"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <FieldLabel>10th Percentage (%)</FieldLabel>
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="100"
+                  value={profTenth}
+                  onChange={(e) => setProfTenth(e.target.value)}
+                  placeholder="e.g. 92.4"
+                />
+              </div>
+              <div>
+                <FieldLabel>12th Percentage (%)</FieldLabel>
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="100"
+                  value={profTwelfth}
+                  onChange={(e) => setProfTwelfth(e.target.value)}
+                  placeholder="e.g. 89.0"
+                />
+              </div>
+              <div className="flex items-end justify-between gap-2">
+                <div className="flex-1 text-xs">
+                  <div className="text-slate-600 font-medium mb-1">Resume PDF</div>
+                  <label className="inline-flex items-center justify-center w-full px-3 py-2 rounded-md border border-slate-200 bg-white font-medium text-[#0A2E2B] hover:bg-slate-50 cursor-pointer">
+                    {busy === "upload" ? "Uploading..." : hasResume ? "Resume Ready (Replace)" : "Upload Resume PDF"}
+                    <input
+                      type="file"
+                      accept="application/pdf"
+                      disabled={busy !== null}
+                      onChange={handleResumeUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <span className="text-xs text-slate-500">
+                Verified CGPA ({p.current_cgpa}) &amp; Backlogs ({p.active_backlogs}) are synced automatically.
+              </span>
+              <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+                <Button type="button" variant="secondary" onClick={() => navigate("/student/profile")} className="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs">
+                  Complete Profile
+                </Button>
+                <Button type="submit" disabled={busy !== null} className="h-9 sm:h-8 px-3.5 py-0 sm:py-0 text-xs">
+                  {busy === "save-profile" ? "Saving..." : "Save & Continue"}
+                </Button>
+              </div>
+            </div>
+          </form>
+        </Card>
       )}
 
       {tab === "overview" && (data?.pending_nudges ?? []).length > 0 && (
@@ -949,18 +1069,16 @@ export function StudentDashboard() {
 
       {tab === "overview" && (
         <div className="space-y-5">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <MetricStrip>
             <Link
               to="/student/profile"
-              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+              className="px-4 py-3.5 sm:px-5 sm:py-4 hover:bg-slate-50/80 transition group min-w-0 block"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Verified CGPA</span>
-                <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
-                  <Award className="w-3.5 h-3.5" />
-                </span>
+                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">Verified CGPA</span>
+                <Award className="w-4 h-4 text-[#04786E]/80 shrink-0" />
               </div>
-              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1 tabular-nums group-hover:text-[#04786E] transition-colors">
                 {p?.current_cgpa ?? "0.00"}
               </div>
               <div className="text-xs text-slate-500 mt-0.5 truncate">
@@ -970,15 +1088,13 @@ export function StudentDashboard() {
 
             <Link
               to="/student/drives"
-              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+              className="px-4 py-3.5 sm:px-5 sm:py-4 hover:bg-slate-50/80 transition group min-w-0 block"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Eligible Drives</span>
-                <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
-                  <Compass className="w-3.5 h-3.5" />
-                </span>
+                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">Eligible Drives</span>
+                <Compass className="w-4 h-4 text-[#04786E]/80 shrink-0" />
               </div>
-              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1 tabular-nums group-hover:text-[#04786E] transition-colors">
                 {eligibleCount}
               </div>
               <div className="text-xs text-slate-500 mt-0.5 truncate">
@@ -988,15 +1104,13 @@ export function StudentDashboard() {
 
             <Link
               to="/student/applications"
-              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+              className="px-4 py-3.5 sm:px-5 sm:py-4 hover:bg-slate-50/80 transition group min-w-0 block"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Applications</span>
-                <span className="w-7 h-7 rounded-lg bg-teal-50 text-[#04786E] flex items-center justify-center shrink-0">
-                  <CalendarCheck className="w-3.5 h-3.5" />
-                </span>
+                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">Applications</span>
+                <CalendarCheck className="w-4 h-4 text-[#04786E]/80 shrink-0" />
               </div>
-              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1 tabular-nums group-hover:text-[#04786E] transition-colors">
                 {appliedDrives.length}
               </div>
               <div className="text-xs text-slate-500 mt-0.5 truncate">
@@ -1006,63 +1120,63 @@ export function StudentDashboard() {
 
             <Link
               to="/student/profile"
-              className="block rounded-xl bg-white border border-emerald-950/10 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(10,46,43,0.04)] hover:border-[#04786E]/40 transition group"
+              className="px-4 py-3.5 sm:px-5 sm:py-4 hover:bg-slate-50/80 transition group min-w-0 block"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Readiness</span>
-                <span className="w-7 h-7 rounded-lg bg-emerald-50 text-[#04786E] flex items-center justify-center shrink-0">
-                  <UserCheck className="w-3.5 h-3.5" />
-                </span>
+                <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">Readiness</span>
+                <UserCheck className="w-4 h-4 text-[#04786E]/80 shrink-0" />
               </div>
-              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1.5 tabular-nums group-hover:text-[#04786E] transition-colors">
+              <div className="text-xl sm:text-2xl font-semibold text-[#0A2E2B] mt-1 tabular-nums group-hover:text-[#04786E] transition-colors">
                 {p?.profile_completeness_pct ?? 0}%
               </div>
               <div className="text-xs text-slate-500 mt-0.5 truncate">
                 Resume {hasResume ? "Ready" : "Missing"} &bull; Photo {hasPhoto ? "Ready" : "Missing"}
               </div>
             </Link>
-          </div>
+          </MetricStrip>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-            <Card className="p-4 sm:p-5 space-y-3.5 flex flex-col">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm sm:text-base font-semibold text-[#0A2E2B]">Placement Readiness Checklist</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Complete these items once so you can apply to drives in 1 click.
-                  </p>
+          <div className="bg-white border border-slate-200/85 rounded-xl grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 overflow-hidden">
+            <section className="flex flex-col">
+              <div className="px-5 py-4 border-b border-slate-100 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm sm:text-base font-semibold text-[#0A2E2B]">Placement Readiness Checklist</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Complete these items once so you can apply to drives in 1 click.
+                    </p>
+                  </div>
+                  <Badge tone={(p?.profile_completeness_pct ?? 0) >= 100 ? "success" : "info"}>
+                    {p?.profile_completeness_pct ?? 0}%
+                  </Badge>
                 </div>
-                <Badge tone={(p?.profile_completeness_pct ?? 0) >= 100 ? "success" : "info"}>
-                  {p?.profile_completeness_pct ?? 0}%
-                </Badge>
+
+                <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-[#04786E] to-[#16C952] transition-all"
+                    style={{ width: `${Math.min(100, Math.max(0, p?.profile_completeness_pct ?? 0))}%` }}
+                  />
+                </div>
               </div>
 
-              <div className="w-full h-2 bg-emerald-950/10 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-[#04786E] to-[#16C952] transition-all"
-                  style={{ width: `${Math.min(100, Math.max(0, p?.profile_completeness_pct ?? 0))}%` }}
-                />
-              </div>
-
-              <div className="space-y-2 text-sm">
+              <div className="divide-y divide-slate-100 text-sm">
                 <Link
                   to="/student/profile"
-                  className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 hover:bg-slate-50"
+                  className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-slate-50/80 transition"
                 >
-                  <span className="min-w-0 leading-snug">1. Roll Number &amp; Contact Phone</span>
+                  <span className="min-w-0 leading-snug text-slate-800">1. Roll Number &amp; Contact Phone</span>
                   <Badge tone={hasCustomRoll && hasPhone ? "success" : "warn"}>
                     {hasCustomRoll && hasPhone ? "Done" : "Pending"}
                   </Badge>
                 </Link>
                 <Link
                   to="/student/profile"
-                  className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 hover:bg-slate-50"
+                  className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-slate-50/80 transition"
                 >
-                  <span className="min-w-0 leading-snug">2. 10th &amp; 12th / Diploma Scores</span>
+                  <span className="min-w-0 leading-snug text-slate-800">2. 10th &amp; 12th / Diploma Scores</span>
                   <Badge tone={hasScores ? "success" : "warn"}>{hasScores ? "Done" : "Pending"}</Badge>
                 </Link>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-lg border border-slate-200">
-                  <span className="min-w-0 leading-snug">3. Primary Resume (PDF)</span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-5 py-3">
+                  <span className="min-w-0 leading-snug text-slate-800">3. Primary Resume (PDF)</span>
                   <div className="flex items-center justify-between sm:justify-end gap-2.5">
                     <div className="flex items-center gap-3">
                       {p?.primary_resume_file_id && (
@@ -1088,8 +1202,8 @@ export function StudentDashboard() {
                     <Badge tone={hasResume ? "success" : "warn"}>{hasResume ? "Ready" : "Missing"}</Badge>
                   </div>
                 </div>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-lg border border-slate-200">
-                  <span className="min-w-0 leading-snug">4. Passport Photo (JPG/PNG)</span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-5 py-3">
+                  <span className="min-w-0 leading-snug text-slate-800">4. Passport Photo (JPG/PNG)</span>
                   <div className="flex items-center justify-between sm:justify-end gap-2.5">
                     <div className="flex items-center gap-3">
                       {p?.photo_file_id && (
@@ -1117,16 +1231,16 @@ export function StudentDashboard() {
                 </div>
                 <Link
                   to="/student/profile"
-                  className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 hover:bg-slate-50"
+                  className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-slate-50/80 transition"
                 >
-                  <span className="min-w-0 leading-snug">5. LinkedIn / GitHub / Portfolio Links</span>
+                  <span className="min-w-0 leading-snug text-slate-800">5. LinkedIn / GitHub / Portfolio Links</span>
                   <Badge tone={hasLinks ? "success" : "neutral"}>{hasLinks ? "Added" : "Optional"}</Badge>
                 </Link>
               </div>
-            </Card>
+            </section>
 
-            <Card className="p-4 sm:p-5 space-y-3.5 flex flex-col">
-              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+            <section className="flex flex-col">
+              <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-2">
                 <h2 className="text-sm sm:text-base font-semibold text-[#0A2E2B]">Upcoming Interviews &amp; Notices</h2>
                 <Link to="/student/announcements" className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline whitespace-nowrap">
                   All Notices &rarr;
@@ -1139,9 +1253,9 @@ export function StudentDashboard() {
                   description="Assigned interview slots, assessments, and Placement Cell announcements will surface here."
                 />
               ) : (
-                <div className="space-y-3">
+                <div className="divide-y divide-slate-100">
                   {schedules.slice(0, 3).map(({ schedule: s, companyName, driveTitle }) => (
-                    <div key={s.id} className="p-3 rounded-md border border-slate-200 bg-slate-50/70 space-y-1">
+                    <div key={s.id} className="px-5 py-3.5 space-y-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-sm font-medium text-slate-900">
                           {companyName} &mdash; {s.title}
@@ -1154,7 +1268,7 @@ export function StudentDashboard() {
                     </div>
                   ))}
                   {announcements.slice(0, 3).map((a) => (
-                    <div key={a.id} className="p-3 rounded-md border border-slate-200 space-y-1">
+                    <div key={a.id} className="px-5 py-3.5 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-medium text-slate-900">{a.title}</span>
                         {a.isPinned && <Badge tone="warn">Pinned</Badge>}
@@ -1167,7 +1281,7 @@ export function StudentDashboard() {
                   ))}
                 </div>
               )}
-            </Card>
+            </section>
           </div>
 
           <Card className="overflow-hidden">
@@ -1597,78 +1711,75 @@ export function StudentDashboard() {
       )}
       {tab === "profile" && p && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <Card className="p-5 space-y-3">
+          {returnTo && (
+            <Alert tone="info">
+              Complete your one-time profile details below — once saved, you will be redirected back to apply with one click.
+            </Alert>
+          )}
+          <div className="bg-white border border-slate-200/85 rounded-xl grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 overflow-hidden">
+            <section className="p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-900">Verified Academic Record</h2>
-                <Badge tone="info">{formatLabel(p.academic_status ?? "active")}</Badge>
+                <h2 className="text-sm font-semibold text-[#0A2E2B]">Verified Academic Record</h2>
+                <StatusDot tone="info">{formatLabel(p.academic_status ?? "active")}</StatusDot>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-                <div className="p-2.5 rounded bg-slate-50 border border-slate-100">
-                  <div className="text-slate-500">Verified CGPA</div>
-                  <div className="text-base font-semibold text-slate-900 mt-0.5">{p.current_cgpa}</div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-5 gap-y-4 pt-2 border-t border-slate-100 text-xs">
+                <div>
+                  <div className="text-slate-400 font-medium">Verified CGPA</div>
+                  <div className="text-lg font-semibold text-[#0A2E2B] mt-0.5 tabular-nums">{p.current_cgpa}</div>
                 </div>
-                <div className="p-2.5 rounded bg-slate-50 border border-slate-100">
-                  <div className="text-slate-500">Active Backlogs</div>
-                  <div className="text-base font-semibold text-slate-900 mt-0.5">{p.active_backlogs}</div>
+                <div>
+                  <div className="text-slate-400 font-medium">Active Backlogs</div>
+                  <div className="text-lg font-semibold text-[#0A2E2B] mt-0.5 tabular-nums">{p.active_backlogs}</div>
                 </div>
-                <div className="p-2.5 rounded bg-slate-50 border border-slate-100">
-                  <div className="text-slate-500">Total Backlogs</div>
-                  <div className="text-base font-semibold text-slate-900 mt-0.5">{p.total_backlogs ?? 0}</div>
+                <div>
+                  <div className="text-slate-400 font-medium">Total Backlogs</div>
+                  <div className="text-lg font-semibold text-[#0A2E2B] mt-0.5 tabular-nums">{p.total_backlogs ?? 0}</div>
                 </div>
-                <div className="p-2.5 rounded bg-slate-50 border border-slate-100">
-                  <div className="text-slate-500">Placement Status</div>
+                <div>
+                  <div className="text-slate-400 font-medium">Placement Status</div>
                   <div className="font-medium text-slate-900 mt-0.5">{formatLabel(p.placement_status)}</div>
                 </div>
-                <div className="p-2.5 rounded bg-slate-50 border border-slate-100 col-span-2">
-                  <div className="text-slate-500">Cohort &amp; Standing</div>
+                <div className="col-span-2">
+                  <div className="text-slate-400 font-medium">Cohort &amp; Standing</div>
                   <div className="font-medium text-slate-900 mt-0.5">
                     {p.batch ?? "—"}
                     {standingLabel ? ` (${standingLabel})` : ""}
                   </div>
                 </div>
               </div>
-            </Card>
+            </section>
 
-            <Card className="p-5 space-y-3">
+            <section className="p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-900">Document Vault</h2>
+                <h2 className="text-sm font-semibold text-[#0A2E2B]">Document Vault</h2>
                 <span className="inline-flex items-center gap-1 text-xs text-slate-500">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-slate-400" /> Used for 1-Click Auto-Apply
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#04786E]" /> Attached to all applications
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="p-3 rounded-md border border-slate-200 bg-slate-50/70 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-700">Primary Resume (PDF)</span>
-                    <div className="flex items-center gap-1.5">
-                      {p.primary_resume_file_id && scanMap[p.primary_resume_file_id] && (
-                        <Badge
-                          tone={
-                            scanMap[p.primary_resume_file_id]!.scan_status === "clean"
-                              ? "success"
-                              : scanMap[p.primary_resume_file_id]!.scan_status === "flagged"
-                                ? "danger"
-                                : "info"
-                          }
-                        >
-                          Scan: {scanMap[p.primary_resume_file_id]!.scan_status}
-                        </Badge>
-                      )}
-                      <Badge tone={hasResume ? "success" : "warn"}>{hasResume ? "Ready" : "Missing"}</Badge>
+              <div className="divide-y divide-slate-100 border-t border-slate-100 text-xs">
+                <div className="py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 font-medium text-slate-800">
+                      <span>Primary Resume (PDF)</span>
+                      <StatusDot tone={hasResume ? "success" : "warn"}>{hasResume ? "Ready" : "Missing"}</StatusDot>
                     </div>
+                    {p.primary_resume_file_id && scanMap[p.primary_resume_file_id] && (
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        Security Scan: {scanMap[p.primary_resume_file_id]!.scan_status}
+                      </div>
+                    )}
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 shrink-0">
                     {p.primary_resume_file_id && (
                       <button
                         type="button"
                         onClick={() => handleViewResume(p.primary_resume_file_id!)}
-                        className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
+                        className="font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                       >
                         View PDF
                       </button>
                     )}
-                    <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                    <label className="px-2.5 py-1 rounded-md border border-slate-200 bg-white font-medium text-slate-800 hover:bg-slate-50 cursor-pointer">
                       {busy === "upload" ? "Uploading..." : hasResume ? "Replace PDF" : "Upload PDF"}
                       <input
                         type="file"
@@ -1681,37 +1792,29 @@ export function StudentDashboard() {
                   </div>
                 </div>
 
-                <div className="p-3 rounded-md border border-slate-200 bg-slate-50/70 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-700">Passport Photo (JPG/PNG)</span>
-                    <div className="flex items-center gap-1.5">
-                      {p.photo_file_id && scanMap[p.photo_file_id] && (
-                        <Badge
-                          tone={
-                            scanMap[p.photo_file_id]!.scan_status === "clean"
-                              ? "success"
-                              : scanMap[p.photo_file_id]!.scan_status === "flagged"
-                                ? "danger"
-                                : "info"
-                          }
-                        >
-                          Scan: {scanMap[p.photo_file_id]!.scan_status}
-                        </Badge>
-                      )}
-                      <Badge tone={hasPhoto ? "success" : "warn"}>{hasPhoto ? "Ready" : "Required"}</Badge>
+                <div className="py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 font-medium text-slate-800">
+                      <span>Passport Photo (JPG/PNG)</span>
+                      <StatusDot tone={hasPhoto ? "success" : "warn"}>{hasPhoto ? "Ready" : "Required"}</StatusDot>
                     </div>
+                    {p.photo_file_id && scanMap[p.photo_file_id] && (
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        Security Scan: {scanMap[p.photo_file_id]!.scan_status}
+                      </div>
+                    )}
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 shrink-0">
                     {p.photo_file_id && (
                       <button
                         type="button"
                         onClick={() => handleViewResume(p.photo_file_id!)}
-                        className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
+                        className="font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline cursor-pointer"
                       >
                         View Photo
                       </button>
                     )}
-                    <label className="text-xs font-medium text-slate-900 hover:underline cursor-pointer">
+                    <label className="px-2.5 py-1 rounded-md border border-slate-200 bg-white font-medium text-slate-800 hover:bg-slate-50 cursor-pointer">
                       {busy === "upload-photo" ? "Uploading..." : hasPhoto ? "Replace Photo" : "Upload Photo"}
                       <input
                         type="file"
@@ -1724,7 +1827,7 @@ export function StudentDashboard() {
                   </div>
                 </div>
               </div>
-            </Card>
+            </section>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -1761,14 +1864,28 @@ export function StudentDashboard() {
                   />
                 </div>
                 <div>
-                  <FieldLabel>Phone Number</FieldLabel>
+                  <FieldLabel>Phone Number *</FieldLabel>
                   <Input
                     type="tel"
+                    required
                     minLength={8}
                     value={profPhone}
                     onChange={(e) => setProfPhone(e.target.value)}
                     placeholder="10-digit mobile number"
                   />
+                </div>
+                <div>
+                  <FieldLabel>Gender</FieldLabel>
+                  <select
+                    value={profGender}
+                    onChange={(e) => setProfGender(e.target.value as StudentGender | "")}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-md text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-[#04786E]"
+                  >
+                    <option value="">Select gender...</option>
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
+                    <option value="Other">Other</option>
+                  </select>
                 </div>
                 <div>
                   <FieldLabel>Class / Section</FieldLabel>
@@ -1886,7 +2003,11 @@ export function StudentDashboard() {
                   Verified CGPA ({p.current_cgpa}) &amp; Active Backlogs ({p.active_backlogs}) are managed by your Placement Cell.
                 </span>
                 <Button type="submit" disabled={busy !== null}>
-                  {busy === "save-profile" ? "Saving..." : "Save Profile Details"}
+                  {busy === "save-profile"
+                    ? "Saving..."
+                    : returnTo
+                      ? "Save Profile & Continue to Apply"
+                      : "Save Profile Details"}
                 </Button>
               </div>
             </form>

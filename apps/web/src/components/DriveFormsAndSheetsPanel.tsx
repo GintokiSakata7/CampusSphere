@@ -1,3 +1,4 @@
+import { Check, Copy, ExternalLink, FileSpreadsheet, Link2, RefreshCw } from "lucide-react";
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -8,7 +9,7 @@ import {
   type DriveFormField,
   type DriveFormFieldDraft,
 } from "./DriveFormFieldBuilder.js";
-import { ActionMenu, Alert, Badge, Button, Card, EmptyState, FieldLabel, Input } from "./ui/primitives.js";
+import { ActionMenu, Alert, Badge, Button, Card, EmptyState, FieldLabel, Input, StatusDot } from "./ui/primitives.js";
 import { apiRequest } from "../lib/api.js";
 import { downloadCsv, formatDateTime, parseCsvRecords } from "../lib/format.js";
 
@@ -157,8 +158,33 @@ export function DriveFormsAndSheetsPanel({
   const driveFormLinks = (googleStatus?.form_links ?? []).filter(
     (l) => l.driveId === drive.id && l.syncStatus === "active"
   );
+  const otherWorkspaceLinks = (googleStatus?.form_links ?? []).filter(
+    (l) => l.driveId !== drive.id && l.syncStatus === "active"
+  );
   const activeFormLink = driveFormLinks[0] ?? null;
   const googleFormUrl = activeFormLink?.responderUri || drive.google_form_url || null;
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const myDriveLinksCount =
+    (googleFormUrl ? 1 : 0) +
+    (drive.externalFormUrl ? 1 : 0) +
+    (lastSheetUrl ? 1 : 0) +
+    driveFormLinks.filter((l) => l.id !== activeFormLink?.id).length;
+
+  async function handleCopyUrl(key: string, url: string, label: string) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
+        onSuccess(`Copied ${label} to clipboard.`);
+        return;
+      }
+      window.prompt(`Copy ${label}`, url);
+    } catch {
+      window.prompt(`Copy ${label}`, url);
+    }
+  }
 
   async function handleSaveFormConfig(e: FormEvent) {
     e.preventDefault();
@@ -448,7 +474,7 @@ export function DriveFormsAndSheetsPanel({
   return (
     <div className="space-y-5">
       <div
-        className="flex sm:inline-flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 rounded-xl bg-emerald-950/[0.04] border border-emerald-950/10 max-w-full overflow-x-auto no-scrollbar"
+        className="flex sm:inline-flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100/90 border border-slate-200/80 max-w-full overflow-x-auto no-scrollbar"
         role="tablist"
         aria-label="Drive registration and Google integrations"
       >
@@ -456,7 +482,7 @@ export function DriveFormsAndSheetsPanel({
           [
             ["registration", "1. Share Form & Sheet"],
             ["reconcile", "2. Match Company Sheet"],
-            ["external", `3. Link Another Form (${driveFormLinks.length})`],
+            ["external", `3. My Drive Links (${myDriveLinksCount})`],
           ] as const
         ).map(([section, label]) => (
           <button
@@ -482,23 +508,22 @@ export function DriveFormsAndSheetsPanel({
           <Card className="p-5 space-y-4 bg-white">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <h3 className="text-sm font-semibold text-slate-900">Shareable Google Form Link</h3>
-                  {googleFormUrl ? (
-                    <Badge tone="success">Google Form Ready</Badge>
-                  ) : (
-                    <Badge tone="warn">Google Form Not Generated Yet</Badge>
-                  )}
+                  <StatusDot tone={googleFormUrl ? "success" : "warn"}>
+                    {googleFormUrl ? "Form Ready" : "Not Generated"}
+                  </StatusDot>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Send this normal Google Form link to students to fill or update manually, OR let verified students use 1-Click Auto-Apply inside CampusSphere using their stored college profile.
+                  Share this form link with students or let eligible students 1-click apply inside CampusSphere.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 {googleFormUrl ? (
                   <>
                     <Button
                       type="button"
+                      className="flex-1 sm:flex-initial h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
                       onClick={() => handleShareLink(googleFormUrl, "Google Form link")}
                     >
                       Share Google Form Link
@@ -506,6 +531,7 @@ export function DriveFormsAndSheetsPanel({
                     <Button
                       type="button"
                       variant="secondary"
+                      className="flex-1 sm:flex-initial h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
                       onClick={() => window.open(googleFormUrl, "_blank", "noopener,noreferrer")}
                     >
                       Open Form
@@ -514,6 +540,7 @@ export function DriveFormsAndSheetsPanel({
                       <Button
                         type="button"
                         variant="secondary"
+                        className="flex-1 sm:flex-initial h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
                         disabled={busy !== null || !isGoogleConnected}
                         onClick={() => handleSyncExistingLink(activeFormLink.id)}
                       >
@@ -522,6 +549,7 @@ export function DriveFormsAndSheetsPanel({
                     )}
                     <ActionMenu
                       label="More"
+                      buttonClassName="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
                       items={[
                         ...(activeFormLink
                           ? [
@@ -1040,57 +1068,316 @@ export function DriveFormsAndSheetsPanel({
 
       {activePanelSection === "external" && (
         <div className="space-y-4">
-          {/* 3. Linked Google Forms for This Drive */}
-          <Card className="p-5 space-y-4">
+          {/* 3A. All Active Links for This Drive */}
+          <Card className="overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0A2E2B]">My Links for {drive.title}</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  All registration forms, external portals, and synced sheets attached to this drive.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                className="h-8 px-3 py-0 sm:py-0 text-xs"
+                onClick={() => {
+                  setActivePanelSection("registration");
+                  setShowBuilder(true);
+                }}
+              >
+                {drive.externalFormUrl ? "Edit External URL" : "+ Attach External URL"}
+              </Button>
+            </div>
+
+            {myDriveLinksCount === 0 ? (
+              <EmptyState
+                title="No links attached to this drive yet"
+                description="Generate a Google Form in Tab 1, attach an external portal link, or link an existing Google Form below."
+              />
+            ) : (
+              <div className="divide-y divide-slate-100 text-xs">
+                {googleFormUrl && (
+                  <div className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200/70 text-[#04786E] flex items-center justify-center shrink-0">
+                        <Link2 className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-sm text-[#0A2E2B]">
+                            {activeFormLink?.formTitle || `${drive.company_name} — Registration Form`}
+                          </span>
+                          <StatusDot tone="success">Drive Form</StatusDot>
+                        </div>
+                        <a
+                          href={googleFormUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-mono text-xs text-[#04786E] hover:underline break-all mt-0.5 inline-block"
+                        >
+                          {googleFormUrl}
+                        </a>
+                        {activeFormLink && (
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            Match by {activeFormLink.matchKey} &bull;{" "}
+                            {activeFormLink.lastSyncedAt ? `Last synced ${formatDateTime(activeFormLink.lastSyncedAt)}` : "Not synced yet"}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 sm:justify-end">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="h-8 px-2.5 py-0 sm:py-0 text-xs"
+                        onClick={() => void handleCopyUrl("drive-form", googleFormUrl, "Google Form link")}
+                      >
+                        {copiedKey === "drive-form" ? <Check className="w-3.5 h-3.5 text-[#04786E]" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedKey === "drive-form" ? "Copied" : "Copy"}
+                      </Button>
+                      <a
+                        href={googleFormUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-slate-200 bg-white text-xs font-medium text-[#0A2E2B] hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open
+                      </a>
+                      {activeFormLink && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          className="h-8 px-2.5 py-0 sm:py-0 text-xs"
+                          disabled={busy !== null || !isGoogleConnected}
+                          onClick={() => handleSyncExistingLink(activeFormLink.id)}
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${busy === `sync-${activeFormLink.id}` ? "animate-spin" : ""}`} />
+                          {busy === `sync-${activeFormLink.id}` ? "Syncing..." : "Sync"}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {drive.externalFormUrl && (
+                  <div className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 flex items-center justify-center shrink-0">
+                        <ExternalLink className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-sm text-[#0A2E2B]">External Company Application Portal</span>
+                          <StatusDot tone="info">
+                            {drive.requiresExternalConfirmation ? "Confirmation Tracked" : "External Link"}
+                          </StatusDot>
+                        </div>
+                        <a
+                          href={drive.externalFormUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-mono text-xs text-[#04786E] hover:underline break-all mt-0.5 inline-block"
+                        >
+                          {drive.externalFormUrl}
+                        </a>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 sm:justify-end">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="h-8 px-2.5 py-0 sm:py-0 text-xs"
+                        onClick={() => void handleCopyUrl("ext-form", drive.externalFormUrl!, "External application link")}
+                      >
+                        {copiedKey === "ext-form" ? <Check className="w-3.5 h-3.5 text-[#04786E]" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedKey === "ext-form" ? "Copied" : "Copy"}
+                      </Button>
+                      <a
+                        href={drive.externalFormUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-slate-200 bg-white text-xs font-medium text-[#0A2E2B] hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open
+                      </a>
+                    </div>
+                  </div>
+                )}
+
+                {lastSheetUrl && (
+                  <div className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200/70 text-[#04786E] flex items-center justify-center shrink-0">
+                        <FileSpreadsheet className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-sm text-[#0A2E2B]">
+                            Placement Workbook{lastSheetTab ? ` (${lastSheetTab})` : ""}
+                          </span>
+                          <StatusDot tone="success">Google Sheet</StatusDot>
+                        </div>
+                        <a
+                          href={lastSheetUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-mono text-xs text-[#04786E] hover:underline break-all mt-0.5 inline-block"
+                        >
+                          {lastSheetUrl}
+                        </a>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 sm:justify-end">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="h-8 px-2.5 py-0 sm:py-0 text-xs"
+                        onClick={() => void handleCopyUrl("sheet-url", lastSheetUrl, "Google Sheet link")}
+                      >
+                        {copiedKey === "sheet-url" ? <Check className="w-3.5 h-3.5 text-[#04786E]" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedKey === "sheet-url" ? "Copied" : "Copy"}
+                      </Button>
+                      <a
+                        href={lastSheetUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-slate-200 bg-white text-xs font-medium text-[#0A2E2B] hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open
+                      </a>
+                    </div>
+                  </div>
+                )}
+
+                {driveFormLinks
+                  .filter((l) => l.id !== activeFormLink?.id)
+                  .map((l) => {
+                    const linkTarget = l.responderUri || `https://docs.google.com/forms/d/${encodeURIComponent(l.formId)}/viewform`;
+                    return (
+                      <div key={l.id} className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 text-[#04786E] flex items-center justify-center shrink-0">
+                            <Link2 className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-sm text-[#0A2E2B]">{l.formTitle}</div>
+                            <a
+                              href={linkTarget}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-mono text-xs text-[#04786E] hover:underline break-all mt-0.5 inline-block"
+                            >
+                              {linkTarget}
+                            </a>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              Match by {l.matchKey} &bull; {l.lastSyncedAt ? `Last synced ${formatDateTime(l.lastSyncedAt)}` : "Never synced"}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0 sm:justify-end">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            className="h-8 px-2.5 py-0 sm:py-0 text-xs"
+                            onClick={() => void handleCopyUrl(`link-${l.id}`, linkTarget, "Google Form link")}
+                          >
+                            {copiedKey === `link-${l.id}` ? <Check className="w-3.5 h-3.5 text-[#04786E]" /> : <Copy className="w-3.5 h-3.5" />}
+                            {copiedKey === `link-${l.id}` ? "Copied" : "Copy"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            className="h-8 px-2.5 py-0 sm:py-0 text-xs"
+                            disabled={busy !== null || !isGoogleConnected}
+                            onClick={() => handleSyncExistingLink(l.id)}
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${busy === `sync-${l.id}` ? "animate-spin" : ""}`} />
+                            {busy === `sync-${l.id}` ? "Syncing..." : "Sync"}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </Card>
+
+          {/* 3B. Link Another Google Form + Quick-Pick From Workspace Links */}
+          <Card className="p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-slate-900">Google Form Auto-Sync for {drive.title}</h3>
+                <h3 className="text-sm font-semibold text-[#0A2E2B]">Link Existing Google Form</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Pull responses from an existing college Google Form directly into this drive&apos;s verified applicant list.
+                  Paste any college Google Form link or pick one of your existing Google Workspace forms below.
                 </p>
               </div>
               {!isGoogleConnected && (
-                <Link to="/tpo/integrations" className="text-xs font-medium text-[#04786E] hover:text-[#0A2E2B] hover:underline">
-                  Connect Google Workspace &rarr;
+                <Link
+                  to="/tpo/integrations"
+                  className="inline-flex items-center gap-1 h-8 px-3 rounded-md bg-[#0A2E2B] text-white text-xs font-medium hover:bg-[#0F423E] whitespace-nowrap"
+                >
+                  {googleStatus?.connection ? "Reconnect Google Account" : "Connect Google Workspace"}
                 </Link>
               )}
             </div>
 
-            {driveFormLinks.length > 0 && (
-              <div className="divide-y divide-slate-100 border border-slate-200 rounded-md px-3 bg-slate-50/60 text-xs">
-                {driveFormLinks.map((l) => (
-                  <div key={l.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="font-medium text-slate-900">{l.formTitle}</div>
-                      <div className="text-slate-500">
-                        Match by {l.matchKey} &bull; Last synced:{" "}
-                        {l.lastSyncedAt ? formatDateTime(l.lastSyncedAt) : "Never"}
+            {otherWorkspaceLinks.length > 0 && (
+              <div className="border border-slate-200/85 rounded-lg overflow-hidden">
+                <div className="px-3.5 py-2 bg-slate-50/80 border-b border-slate-200/75 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Other Google Forms in Your Workspace ({otherWorkspaceLinks.length})
+                </div>
+                <div className="divide-y divide-slate-100 text-xs max-h-56 overflow-y-auto">
+                  {otherWorkspaceLinks.map((l) => {
+                    const targetUrl =
+                      l.responderUri || `https://docs.google.com/forms/d/${encodeURIComponent(l.formId)}/edit`;
+                    return (
+                      <div key={l.id} className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50/60">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900 truncate">{l.driveTitle}</div>
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5">{targetUrl}</div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            className="h-7 px-2.5 py-0 sm:py-0 text-[11px]"
+                            onClick={() => void handleCopyUrl(`ws-${l.id}`, targetUrl, "Google Form link")}
+                          >
+                            {copiedKey === `ws-${l.id}` ? "Copied" : "Copy"}
+                          </Button>
+                          <a
+                            href={targetUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center h-7 px-2.5 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-[#0A2E2B] hover:bg-slate-50"
+                          >
+                            Open
+                          </a>
+                          {isGoogleConnected && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              className="h-7 px-2.5 py-0 sm:py-0 text-[11px]"
+                              onClick={() => setFormUrl(targetUrl)}
+                            >
+                              Select
+                            </Button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={busy !== null || !isGoogleConnected}
-                      onClick={() => handleSyncExistingLink(l.id)}
-                    >
-                      {busy === `sync-${l.id}` ? "Syncing..." : "Sync Now"}
-                    </Button>
-                  </div>
-                ))}
+                    );
+                  })}
+                </div>
               </div>
             )}
 
-            {!isGoogleConnected ? (
-              <Alert tone="info">
-                Connect your TPO Google Account in{" "}
-                <Link to="/tpo/integrations" className="underline font-medium">
-                  Google Workspace
-                </Link>{" "}
-                to link and sync live Google Forms into this drive. (CSV Reconciliation and Native Share Link work without OAuth.)
-              </Alert>
-            ) : (
-              <form onSubmit={handleLinkAndSyncForm} className="space-y-3">
-                <div className="flex gap-2 items-end">
+            {isGoogleConnected && (
+              <form onSubmit={handleLinkAndSyncForm} className="space-y-3 pt-1">
+                <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
                   <div className="flex-1">
                     <FieldLabel>Google Form Edit URL or Form ID</FieldLabel>
                     <Input
@@ -1110,14 +1397,14 @@ export function DriveFormsAndSheetsPanel({
                 </div>
 
                 {formQuestions.length > 0 && (
-                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-3">
+                  <div className="p-3.5 bg-slate-50/70 border border-slate-200 rounded-lg space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <FieldLabel>Match Students By</FieldLabel>
                         <select
                           value={formMatchKey}
                           onChange={(e) => setFormMatchKey(e.target.value as "email" | "roll_number")}
-                          className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                          className="w-full px-3 py-2 border border-slate-200 rounded-md text-sm bg-white"
                         >
                           <option value="email">Email Address</option>
                           <option value="roll_number">Roll Number</option>
@@ -1128,7 +1415,7 @@ export function DriveFormsAndSheetsPanel({
                         <select
                           value={identityQuestionId}
                           onChange={(e) => setIdentityQuestionId(e.target.value)}
-                          className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                          className="w-full px-3 py-2 border border-slate-200 rounded-md text-sm bg-white"
                         >
                           <option value="">Use Google Form respondent email</option>
                           {formQuestions.map((q) => (

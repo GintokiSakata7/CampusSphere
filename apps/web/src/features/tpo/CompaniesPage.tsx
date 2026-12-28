@@ -11,7 +11,9 @@ import {
   FieldLabel,
   Input,
   LoadingCard,
+  MonogramAvatar,
   PageHeader,
+  StatusDot,
   Tabs,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
@@ -632,7 +634,7 @@ export function CompaniesPage() {
               </label>
 
               {inviteHrNow && (
-                <div className="p-4 rounded-lg bg-[#F6FAF8] border border-emerald-950/10 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <FieldLabel>HR / Recruiter Name</FieldLabel>
                     <Input name="hr_name" required={inviteHrNow} placeholder="Rohan Kulkarni" />
@@ -718,7 +720,7 @@ export function CompaniesPage() {
 
         <Card className="p-5 sm:p-6 max-w-3xl">
           <form onSubmit={handleInviteRecruiter} className="space-y-5">
-            <div className="space-y-3 p-4 rounded-lg bg-[#F6FAF8] border border-emerald-950/10">
+            <div className="space-y-3 pb-4 border-b border-slate-100">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <FieldLabel>Company</FieldLabel>
                 {companies.length > 0 && (
@@ -1200,10 +1202,11 @@ export function CompaniesPage() {
         title="Companies & Recruiters"
         description="Manage hiring partner companies and authorized HR contacts."
         actions={
-          <>
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
             <Button
               type="button"
               variant="secondary"
+              className="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
               onClick={() => {
                 clear();
                 setActiveView("add-company");
@@ -1214,6 +1217,7 @@ export function CompaniesPage() {
             </Button>
             <Button
               type="button"
+              className="h-9 sm:h-8 px-3 py-0 sm:py-0 text-xs whitespace-nowrap"
               onClick={() => {
                 clear();
                 setActiveView("invite-recruiter");
@@ -1222,7 +1226,7 @@ export function CompaniesPage() {
               <UserPlus className="w-3.5 h-3.5" />
               Invite Recruiter
             </Button>
-          </>
+          </div>
         }
       />
 
@@ -1293,12 +1297,6 @@ export function CompaniesPage() {
             ) : (
               <div className="divide-y divide-slate-100">
                 {filteredCompanies.map((c) => {
-                  const initials = c.name
-                    .split(/\s+/)
-                    .filter(Boolean)
-                    .slice(0, 2)
-                    .map((w) => w[0]!.toUpperCase())
-                    .join("");
                   const drivesLabel = `${c.drives_count} ${c.drives_count === 1 ? "drive" : "drives"}`;
                   return (
                     <button
@@ -1311,19 +1309,20 @@ export function CompaniesPage() {
                         setCompanyDetailTab("drives");
                         setActiveView("company-detail");
                       }}
-                      className="w-full text-left px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F6FAF8] transition cursor-pointer group"
+                      className="w-full text-left px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 transition cursor-pointer group"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-lg bg-[#E6F4EF] text-[#0A2E2B] font-semibold text-xs flex items-center justify-center shrink-0">
-                          {initials || <Building2 className="w-4 h-4" />}
-                        </div>
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <MonogramAvatar name={c.name} />
                         <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                             <span className="font-semibold text-sm text-[#0A2E2B] group-hover:text-[#04786E] truncate">
                               {c.name}
                             </span>
-                            <Badge tone="neutral">{c.tier}</Badge>
-                            {c.sector && <Badge tone="info">{c.sector}</Badge>}
+                            <span className="text-xs text-slate-400">&bull;</span>
+                            <span className="text-xs font-medium text-slate-500">
+                              {c.tier}
+                              {c.sector ? ` • ${c.sector}` : ""}
+                            </span>
                           </div>
                           {(c.website || c.notes) && (
                             <div className="text-xs text-slate-500 truncate mt-0.5">
@@ -1333,7 +1332,7 @@ export function CompaniesPage() {
                         </div>
                       </div>
                       <div className="flex items-center gap-2.5 shrink-0">
-                        <Badge tone={c.drives_count > 0 ? "info" : "neutral"}>{drivesLabel}</Badge>
+                        <span className="text-xs font-medium text-slate-600 tabular-nums">{drivesLabel}</span>
                         <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-[#04786E] transition" />
                       </div>
                     </button>
@@ -1372,26 +1371,27 @@ export function CompaniesPage() {
           ) : (
             <div className="divide-y divide-slate-100">
               {filteredRecruiters.map((r) => (
-                <div key={r.recruiterId} className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-sm text-[#0A2E2B]">{r.fullName}</span>
-                      <Badge tone={r.membershipStatus === "active" ? "success" : "neutral"}>
-                        {formatLabel(r.membershipStatus)}
-                      </Badge>
-                    </div>
-                    <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="font-medium text-slate-700">{r.companyName}</span>
-                      {r.designation && <span>&bull; {r.designation}</span>}
-                      <span className="inline-flex items-center gap-1 break-all">
-                        &bull; <Mail className="w-3 h-3" /> {r.email}
-                      </span>
+                <div key={r.recruiterId} className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <MonogramAvatar name={r.fullName} />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="font-medium text-sm text-[#0A2E2B]">{r.fullName}</span>
+                        <StatusDot tone={r.membershipStatus === "active" ? "success" : "neutral"}>
+                          {formatLabel(r.membershipStatus)}
+                        </StatusDot>
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-medium text-slate-700">{r.companyName}</span>
+                        {r.designation && <span>&bull; {r.designation}</span>}
+                        <span className="inline-flex items-center gap-1 break-all">
+                          &bull; <Mail className="w-3 h-3" /> {r.email}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                  <div className="shrink-0">
-                    <Badge tone="info">
-                      {r.assigned_drives_count} assigned {r.assigned_drives_count === 1 ? "drive" : "drives"}
-                    </Badge>
+                  <div className="shrink-0 text-xs font-medium text-slate-600 tabular-nums">
+                    {r.assigned_drives_count} assigned {r.assigned_drives_count === 1 ? "drive" : "drives"}
                   </div>
                 </div>
               ))}

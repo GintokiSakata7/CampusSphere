@@ -108,20 +108,18 @@ export function WorkspaceLayout({
   );
 
   return (
-    <div className="min-h-screen bg-[#F6FAF8] flex flex-col md:flex-row">
+    <div className="min-h-screen bg-[#F8FAFC] flex flex-col md:flex-row">
       {/* Sticky Mobile Top Bar */}
-      <header className="sticky top-0 z-30 md:hidden bg-white/95 backdrop-blur-sm border-b border-emerald-950/10 px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+      <header className="sticky top-0 z-30 md:hidden bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-4 py-2.5 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <BrandLogo size="sm" />
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <BrandWordmark className="text-sm" />
-              <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 text-[#04786E] border border-emerald-200/70 font-medium truncate">
-                {getRoleSubtitle(session?.role, session?.membership?.is_primary_owner)}
-              </span>
+            <div className="text-sm font-semibold text-[#0A2E2B] truncate leading-tight">
+              {session?.membership?.tenant_name ?? "CampusSphere"}
             </div>
-            <div className="text-xs font-semibold text-slate-800 truncate mt-0.5">
-              {session?.membership?.tenant_name ?? "Platform Operations"}
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#04786E] truncate mt-0.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
+              <span className="truncate">{getRoleSubtitle(session?.role, session?.membership?.is_primary_owner) || "Workspace"}</span>
             </div>
           </div>
         </div>
@@ -130,7 +128,7 @@ export function WorkspaceLayout({
           onClick={() => setMobileOpen(true)}
           aria-label="Toggle navigation"
           aria-expanded={mobileOpen}
-          className="inline-flex items-center justify-center w-10 h-10 rounded-lg border border-slate-200 bg-white text-[#0A2E2B] hover:bg-emerald-50/60 active:bg-emerald-50 cursor-pointer shrink-0 transition"
+          className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 bg-white text-[#0A2E2B] hover:bg-slate-50 active:bg-slate-100 cursor-pointer shrink-0 transition"
         >
           <Menu className="w-5 h-5" />
         </button>
@@ -234,7 +232,9 @@ export function WorkspaceLayout({
         </div>
       </aside>
 
-      <main className="flex-1 min-w-0 overflow-x-clip px-3.5 pt-4 pb-10 sm:p-5 lg:px-6 lg:py-5 max-w-7xl w-full">{children}</main>
+      <main className="flex-1 min-w-0 overflow-x-clip px-4 pt-4 pb-16 sm:p-6 lg:px-8 lg:py-6 max-w-7xl w-full">
+        {children}
+      </main>
     </div>
   );
 }

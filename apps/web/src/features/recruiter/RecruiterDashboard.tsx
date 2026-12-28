@@ -10,8 +10,11 @@ import {
   FeedbackBanners,
   Input,
   LoadingCard,
+  MetricCell,
+  MetricStrip,
+  MonogramAvatar,
   PageHeader,
-  StatCard,
+  StatusDot,
 } from "../../components/ui/primitives.js";
 import { useActionFeedback } from "../../hooks/useActionFeedback.js";
 import { WorkspaceLayout } from "../../layouts/WorkspaceLayout.js";
@@ -207,18 +210,18 @@ export function RecruiterDashboard() {
     <WorkspaceLayout navItems={[{ label: "Assigned Drives", to: "/recruiter", icon: <Briefcase className="w-4 h-4" /> }]}>
       <PageHeader
         title={data?.company_name ? `${data.company_name} — Recruiter Portal` : "Recruiter Portal"}
-        description="Restricted external access: inspect permitted applicants on TPO-assigned drives, update authorized stages, and submit provisional shortlists."
+        description="Review assigned placement drives, update applicant stages, and submit provisional shortlists."
       />
 
       <FeedbackBanners error={error} notice={notice} />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatCard label="Assigned Drives" value={loading && !data ? "—" : assignedDrives.length} />
-        <StatCard
+      <MetricStrip className="mb-6">
+        <MetricCell label="Assigned Drives" value={loading && !data ? "—" : assignedDrives.length} />
+        <MetricCell
           label="Total Applicants"
           value={loading && !data ? "—" : assignedDrives.reduce((acc, d) => acc + d.applicants_count, 0)}
         />
-        <StatCard
+        <MetricCell
           label="Results Submitted"
           value={
             loading && !data
@@ -226,11 +229,11 @@ export function RecruiterDashboard() {
               : assignedDrives.filter((d) => d.results_submitted_at && !d.results_confirmed_at).length
           }
         />
-        <StatCard
+        <MetricCell
           label="Confirmed by TPO"
           value={loading && !data ? "—" : assignedDrives.filter((d) => d.results_confirmed_at).length}
         />
-      </div>
+      </MetricStrip>
 
       <Card className="overflow-hidden mb-6">
         <div className="px-4 py-3 border-b border-slate-200">
@@ -245,22 +248,25 @@ export function RecruiterDashboard() {
         ) : (
           <div className="divide-y divide-slate-100">
             {assignedDrives.map((d) => (
-              <div key={d.drive_id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="font-medium text-slate-900">{d.title}</div>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    {d.applicants_count} applicants &bull; Permissions:{" "}
-                    {[
-                      d.can_update_stages ? "Stage updates" : null,
-                      d.can_schedule_interviews ? "Interview scheduling" : null,
-                      d.can_export_applicants ? "Applicant export" : null,
-                    ]
-                      .filter(Boolean)
-                      .join(", ") || "Read-only"}
+              <div key={d.drive_id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 transition">
+                <div className="flex items-start gap-3 min-w-0">
+                  <MonogramAvatar name={d.title} size="sm" />
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-900">{d.title}</div>
+                    <div className="text-xs text-slate-500 mt-0.5">
+                      {d.applicants_count} applicants &bull;{" "}
+                      {[
+                        d.can_update_stages ? "Stage updates" : null,
+                        d.can_schedule_interviews ? "Interview scheduling" : null,
+                        d.can_export_applicants ? "Applicant export" : null,
+                      ]
+                        .filter(Boolean)
+                        .join(", ") || "View only"}
+                    </div>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone="info">{formatLabel(d.status)}</Badge>
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  <StatusDot tone="info">{formatLabel(d.status)}</StatusDot>
                   {d.results_confirmed_at ? (
                     <Badge tone="success">TPO Confirmed</Badge>
                   ) : d.results_submitted_at ? (
@@ -269,6 +275,7 @@ export function RecruiterDashboard() {
                   <Button
                     type="button"
                     variant={selectedDriveId === d.drive_id ? "primary" : "secondary"}
+                    className="h-8 px-3 py-0 sm:py-0 text-xs"
                     onClick={() => loadDriveApplicants(d.drive_id)}
                   >
                     {selectedDriveId === d.drive_id ? "Inspecting" : "Manage Applicants"}
@@ -431,17 +438,22 @@ export function RecruiterDashboard() {
                           />
                         </td>
                         <td className="py-2.5 px-3">
-                          <div className="font-medium text-slate-900">{a.fullName}</div>
-                          <div className="text-xs text-slate-500">
-                            {a.rollNumber} &bull; {a.email}
+                          <div className="flex items-center gap-2.5">
+                            <MonogramAvatar name={a.fullName} size="sm" />
+                            <div>
+                              <div className="font-medium text-slate-900">{a.fullName}</div>
+                              <div className="text-xs text-slate-500">
+                                {a.rollNumber} &bull; {a.email}
+                              </div>
+                            </div>
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-700">
+                        <td className="py-2.5 px-3 text-xs text-slate-700 tabular-nums">
                           CGPA {a.currentCgpa ?? "—"} &bull; {a.activeBacklogs ?? 0} backlogs
                         </td>
                         <td className="py-2.5 px-3 text-xs text-slate-700">{a.current_stage_name ?? "Registered"}</td>
                         <td className="py-2.5 px-3">
-                          <Badge
+                          <StatusDot
                             tone={
                               a.status === "selected"
                                 ? "success"
@@ -451,7 +463,7 @@ export function RecruiterDashboard() {
                             }
                           >
                             {formatLabel(a.status)}
-                          </Badge>
+                          </StatusDot>
                         </td>
                         <td className="py-2.5 px-3">
                           {a.resumeFileId ? (
